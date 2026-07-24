@@ -34,9 +34,14 @@ from memmachine_server.common.episode_store import (
 from memmachine_server.common.filter.filter_parser import (
     Comparison as FilterComparison,
 )
+from memmachine_server.common.metrics_factory import MetricsFactory
 from memmachine_server.common.partition_registry import PartitionRegistry, Registration
 from memmachine_server.common.property_keys import reserved_property_key
 from memmachine_server.common.vector_store import VectorStore, VectorStoreSchema
+from memmachine_server.episodic_memory.episodic_memory import (
+    EpisodicMemory,
+    EpisodicMemoryParams,
+)
 from memmachine_server.episodic_memory.event_memory.deriver.text_deriver import (
     WholeTextDeriver,
 )
@@ -606,6 +611,30 @@ async def test_score_threshold_none_keeps_all_results_under_euclidean():
 
     scored = await ltm.query("abc", num_episodes_limit=10)
     assert [ep.uid for _, ep in scored] == [_uid("only")]
+
+
+async def test_episodic_query_memory_default_keeps_euclidean_results():
+    """An omitted threshold keeps matching episodes even for Euclidean distance."""
+    episodes = [_episode("only", "abc")]
+    ltm = await _make_ltm(
+        FakeEmbedder(similarity_metric=SimilarityMetric.EUCLIDEAN), episodes
+    )
+    await ltm.add_episodes(episodes)
+    memory = EpisodicMemory(
+        EpisodicMemoryParams(
+            session_key="sess1",
+            metrics_factory=create_autospec(MetricsFactory, instance=True),
+            long_term_memory=ltm,
+        )
+    )
+
+    response = await memory.query_memory(
+        "abc",
+        mode=EpisodicMemory.QueryMode.LONG_TERM_ONLY,
+    )
+
+    assert response is not None
+    assert [ep.uid for ep in response.long_term_memory.episodes] == [_uid("only")]
 
 
 def _timeline_episode(uid: str, content: str, minute: int) -> Episode:
