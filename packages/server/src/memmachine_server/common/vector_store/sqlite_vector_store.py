@@ -205,7 +205,12 @@ async def _save_partition_index(
 
 
 class SQLiteVectorStorePartition(VectorStorePartition):
-    """A partition backed by SQLite + a pluggable vector search engine."""
+    """A partition backed by SQLite + a pluggable vector search engine.
+
+    Reads run freely. Writes are serialized by `write_lock`, which the store
+    shares among every handle on one partition, so the engine sees a
+    partition's writes in the order SQLite committed them.
+    """
 
     class _KeyFilter:
         """Per-candidate SQL filter using a sync SQLAlchemy session."""
@@ -262,6 +267,7 @@ class SQLiteVectorStorePartition(VectorStorePartition):
         records_table: Table,
         search_engine: VectorSearchEngine,
         engine_lock: AsyncRWLock,
+        write_lock: asyncio.Lock,
         vector_store_name: str,
         partition_uuid: UUID,
         store_schema: VectorStoreSchema,
@@ -274,6 +280,7 @@ class SQLiteVectorStorePartition(VectorStorePartition):
         self._records_table = records_table
         self._search_engine = search_engine
         self._engine_lock = engine_lock
+        self._write_lock = write_lock
 
         self._vector_store_name = vector_store_name
         self._partition_uuid = partition_uuid
@@ -284,7 +291,12 @@ class SQLiteVectorStorePartition(VectorStorePartition):
         self._save_threshold = save_threshold
 
     async def _maybe_save_index(self) -> None:
-        """Save the index to disk if applied pending operations exceed the threshold."""
+        """Save the index to disk if applied pending operations exceed the threshold.
+
+        Call with the write lock held: saving trims every applied operation
+        from the log, and the log is the only other copy of a vector applied
+        after the index was written.
+        """
         if self._index_path is None:
             return
 
@@ -321,66 +333,68 @@ class SQLiteVectorStorePartition(VectorStorePartition):
         if not records:
             return
 
-        async with write_session(self._create_session) as session:
-            insert_records = sqlite_insert(self._records_table)
-            upsert_records = insert_records.on_conflict_do_update(
-                index_elements=[self._records_table.c.uuid],
-                # Every column but the row id takes the new version's value,
-                # so a declared key the record no longer holds becomes NULL;
-                # the uuid, rewritten to itself, keeps the SET list nonempty
-                # for a store that declares no keys.
-                set_={
-                    column.name: insert_records.excluded[column.name]
-                    for column in self._records_table.columns
-                    if column.name != "row_id"
-                },
-            ).returning(self._records_table.c.uuid, self._records_table.c.row_id)
-            rows = (
-                await session.execute(
-                    upsert_records,
-                    [
-                        {
-                            "uuid": record.uuid,
-                            **property_column_values(
-                                record.properties, self._store_schema.indexed_properties
-                            ),
-                        }
-                        for record in records
-                    ],
-                )
-            ).all()
-            uuid_to_row_id: dict[UUID, int] = {row.uuid: row.row_id for row in rows}
-
-            pending_operation_values = [
-                {
-                    "vector_store_name": self._vector_store_name,
-                    "partition_uuid": self._partition_uuid,
-                    "record_row_id": uuid_to_row_id[record.uuid],
-                    "operation_type": "upsert",
-                    "vector": np.array(record.vector, dtype=np.float32).tobytes(),
-                    "applied": False,
-                }
-                for record in records
-            ]
-            if pending_operation_values:
-                upsert_pending_operation = sqlite_insert(_PendingOperationRow)
-                await session.execute(
-                    upsert_pending_operation.on_conflict_do_update(
-                        index_elements=[
-                            "vector_store_name",
-                            "partition_uuid",
-                            "record_row_id",
+        async with self._write_lock:
+            async with write_session(self._create_session) as session:
+                insert_records = sqlite_insert(self._records_table)
+                upsert_records = insert_records.on_conflict_do_update(
+                    index_elements=[self._records_table.c.uuid],
+                    # Every column but the row id takes the new version's value,
+                    # so a declared key the record no longer holds becomes NULL;
+                    # the uuid, rewritten to itself, keeps the SET list nonempty
+                    # for a store that declares no keys.
+                    set_={
+                        column.name: insert_records.excluded[column.name]
+                        for column in self._records_table.columns
+                        if column.name != "row_id"
+                    },
+                ).returning(self._records_table.c.uuid, self._records_table.c.row_id)
+                rows = (
+                    await session.execute(
+                        upsert_records,
+                        [
+                            {
+                                "uuid": record.uuid,
+                                **property_column_values(
+                                    record.properties,
+                                    self._store_schema.indexed_properties,
+                                ),
+                            }
+                            for record in records
                         ],
-                        set_={
-                            "operation_type": upsert_pending_operation.excluded.operation_type,
-                            "vector": upsert_pending_operation.excluded.vector,
-                            "applied": upsert_pending_operation.excluded.applied,
-                        },
-                    ),
-                    pending_operation_values,
-                )
+                    )
+                ).all()
+                uuid_to_row_id: dict[UUID, int] = {row.uuid: row.row_id for row in rows}
 
-        await self._apply_engine_upserts(records, uuid_to_row_id)
+                pending_operation_values = [
+                    {
+                        "vector_store_name": self._vector_store_name,
+                        "partition_uuid": self._partition_uuid,
+                        "record_row_id": uuid_to_row_id[record.uuid],
+                        "operation_type": "upsert",
+                        "vector": np.array(record.vector, dtype=np.float32).tobytes(),
+                        "applied": False,
+                    }
+                    for record in records
+                ]
+                if pending_operation_values:
+                    upsert_pending_operation = sqlite_insert(_PendingOperationRow)
+                    await session.execute(
+                        upsert_pending_operation.on_conflict_do_update(
+                            index_elements=[
+                                "vector_store_name",
+                                "partition_uuid",
+                                "record_row_id",
+                            ],
+                            set_={
+                                "operation_type": upsert_pending_operation.excluded.operation_type,
+                                "vector": upsert_pending_operation.excluded.vector,
+                                "applied": upsert_pending_operation.excluded.applied,
+                            },
+                        ),
+                        pending_operation_values,
+                    )
+
+            await self._apply_engine_upserts(records, uuid_to_row_id)
 
     async def _apply_engine_upserts(
         self,
@@ -517,71 +531,72 @@ class SQLiteVectorStorePartition(VectorStorePartition):
         if not record_uuids:
             return
 
-        async with write_session(self._create_session) as session:
-            rows = []
-            for batch in batched(record_uuids, _MAX_IN_LIST_SIZE):
-                rows.extend(
-                    (
-                        await session.execute(
-                            select(self._records_table.c.row_id).where(
-                                self._records_table.c.uuid.in_(batch),
+        async with self._write_lock:
+            async with write_session(self._create_session) as session:
+                rows = []
+                for batch in batched(record_uuids, _MAX_IN_LIST_SIZE):
+                    rows.extend(
+                        (
+                            await session.execute(
+                                select(self._records_table.c.row_id).where(
+                                    self._records_table.c.uuid.in_(batch),
+                                )
                             )
-                        )
-                    ).all()
-                )
-            if not rows:
-                return
+                        ).all()
+                    )
+                if not rows:
+                    return
 
-            record_row_ids = [row.row_id for row in rows]
+                record_row_ids = [row.row_id for row in rows]
 
-            upsert_pending_operation = sqlite_insert(_PendingOperationRow)
-            await session.execute(
-                upsert_pending_operation.on_conflict_do_update(
-                    index_elements=[
-                        "vector_store_name",
-                        "partition_uuid",
-                        "record_row_id",
+                upsert_pending_operation = sqlite_insert(_PendingOperationRow)
+                await session.execute(
+                    upsert_pending_operation.on_conflict_do_update(
+                        index_elements=[
+                            "vector_store_name",
+                            "partition_uuid",
+                            "record_row_id",
+                        ],
+                        set_={
+                            "operation_type": upsert_pending_operation.excluded.operation_type,
+                            "applied": upsert_pending_operation.excluded.applied,
+                        },
+                    ),
+                    [
+                        {
+                            "vector_store_name": self._vector_store_name,
+                            "partition_uuid": self._partition_uuid,
+                            "record_row_id": record_row_id,
+                            "operation_type": "delete",
+                            "applied": False,
+                        }
+                        for record_row_id in record_row_ids
                     ],
-                    set_={
-                        "operation_type": upsert_pending_operation.excluded.operation_type,
-                        "applied": upsert_pending_operation.excluded.applied,
-                    },
-                ),
-                [
-                    {
-                        "vector_store_name": self._vector_store_name,
-                        "partition_uuid": self._partition_uuid,
-                        "record_row_id": record_row_id,
-                        "operation_type": "delete",
-                        "applied": False,
-                    }
-                    for record_row_id in record_row_ids
-                ],
-            )
-
-            for batch in batched(record_uuids, _MAX_IN_LIST_SIZE):
-                await session.execute(
-                    delete(self._records_table).where(
-                        self._records_table.c.uuid.in_(batch),
-                    )
                 )
 
-        async with self._engine_lock.write_lock():
-            await self._search_engine.remove(record_row_ids)
-        async with write_session(self._create_session) as session:
-            for batch in batched(record_row_ids, _MAX_IN_LIST_SIZE):
-                await session.execute(
-                    update(_PendingOperationRow)
-                    .where(
-                        _PendingOperationRow.vector_store_name
-                        == self._vector_store_name,
-                        _PendingOperationRow.partition_uuid == self._partition_uuid,
-                        _PendingOperationRow.record_row_id.in_(batch),
-                        _PendingOperationRow.applied.is_(False),
+                for batch in batched(record_uuids, _MAX_IN_LIST_SIZE):
+                    await session.execute(
+                        delete(self._records_table).where(
+                            self._records_table.c.uuid.in_(batch),
+                        )
                     )
-                    .values(applied=True)
-                )
-        await self._maybe_save_index()
+
+            async with self._engine_lock.write_lock():
+                await self._search_engine.remove(record_row_ids)
+            async with write_session(self._create_session) as session:
+                for batch in batched(record_row_ids, _MAX_IN_LIST_SIZE):
+                    await session.execute(
+                        update(_PendingOperationRow)
+                        .where(
+                            _PendingOperationRow.vector_store_name
+                            == self._vector_store_name,
+                            _PendingOperationRow.partition_uuid == self._partition_uuid,
+                            _PendingOperationRow.record_row_id.in_(batch),
+                            _PendingOperationRow.applied.is_(False),
+                        )
+                        .values(applied=True)
+                    )
+            await self._maybe_save_index()
 
 
 VectorSearchEngineFactory = Callable[[int, SimilarityMetric], VectorSearchEngine]
@@ -680,6 +695,7 @@ class SQLiteVectorStore(VectorStore):
         )
         self._search_engines: dict[UUID, VectorSearchEngine] = {}
         self._engine_locks: dict[UUID, AsyncRWLock] = {}
+        self._write_locks: dict[UUID, asyncio.Lock] = {}
         self._sa_metadata = MetaData()
 
         self._sync_sqlalchemy_engine = create_engine(
@@ -796,16 +812,21 @@ class SQLiteVectorStore(VectorStore):
             for partition_uuid, search_engine in self._search_engines.items():
                 path = self._index_path(partition_uuid)
                 assert path is not None
-                await _save_partition_index(
-                    create_session=self._create_session,
-                    vector_store_name=self._vector_store_name,
-                    partition_uuid=partition_uuid,
-                    search_engine=search_engine,
-                    engine_lock=self._engine_lock_for(partition_uuid),
-                    path=path,
-                )
+                # Hold the partition's write lock for the whole save. A write
+                # that applied after the index file was written but before the
+                # trim would be absent from the file and trimmed from the log.
+                async with self._write_lock_for(partition_uuid):
+                    await _save_partition_index(
+                        create_session=self._create_session,
+                        vector_store_name=self._vector_store_name,
+                        partition_uuid=partition_uuid,
+                        search_engine=search_engine,
+                        engine_lock=self._engine_lock_for(partition_uuid),
+                        path=path,
+                    )
         self._search_engines.clear()
         self._engine_locks.clear()
+        self._write_locks.clear()
         self._sync_sqlalchemy_engine.dispose()
         self._started = False
 
@@ -844,6 +865,7 @@ class SQLiteVectorStore(VectorStore):
                 partition_uuid
             ),
             engine_lock=self._engine_lock_for(partition_uuid),
+            write_lock=self._write_lock_for(partition_uuid),
             vector_store_name=self._vector_store_name,
             partition_uuid=partition_uuid,
             store_schema=self._store_schema,
@@ -877,6 +899,7 @@ class SQLiteVectorStore(VectorStore):
         self._sa_metadata.remove(records_table)
         self._search_engines.pop(partition_uuid, None)
         self._engine_locks.pop(partition_uuid, None)
+        self._write_locks.pop(partition_uuid, None)
 
         # A save that this drop overtakes unlinks its own file.
         index_path = self._index_path(partition_uuid)
@@ -923,6 +946,17 @@ class SQLiteVectorStore(VectorStore):
         partition, and dropped with its engine when the partition is dropped.
         """
         return self._engine_locks.setdefault(partition_uuid, AsyncRWLock())
+
+    def _write_lock_for(self, partition_uuid: UUID) -> asyncio.Lock:
+        """Get or create the lock serializing a partition's writes.
+
+        Held from SQL commit through engine apply, mark-applied, and any save,
+        so the engine sees writes in commit order and a save's trim cannot land
+        between another write's apply and its bookkeeping. Shared by every
+        handle on the partition, and dropped with its engine when the
+        partition is dropped.
+        """
+        return self._write_locks.setdefault(partition_uuid, asyncio.Lock())
 
     def _index_path(self, partition_uuid: UUID) -> Path | None:
         """Return the on-disk index path for a partition, or None if in-memory."""
