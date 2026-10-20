@@ -8,8 +8,9 @@ replayed.
 """
 
 import asyncio
+import logging
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
 from itertools import batched
 from pathlib import Path
 from typing import override
@@ -76,6 +77,8 @@ from .vector_search_engine.index_persistence import (
     remove_stale_index_temp_file,
 )
 from .vector_store import VectorStore, VectorStoreParams, VectorStorePartition
+
+logger = logging.getLogger(__name__)
 
 # Maximum number of values bound in a single `IN (...)` clause, leaving room
 # for the statement's other parameters below SQLite's default limit.
@@ -224,7 +227,7 @@ async def _save_partition_index(
     vector would then be in neither the file nor the log.
     """
     async with engine_lock.write_lock():
-        await search_engine.save(path)
+        await _finish_despite_cancellation(search_engine.save(path))
 
     async with write_session(create_session) as session:
         # SQLite's write lock holds off a drop until this transaction commits,
@@ -260,6 +263,12 @@ class SQLiteVectorStorePartition(VectorStorePartition):
     every handle that shares `write_lock`, so the engine gets their changes in
     the order in which they committed. A `query` does not take that lock.
     While an `upsert` replaces a record, a `query` can leave that record out.
+
+    Once an `upsert` or a `delete` has committed, its change to the engine is
+    finished, the wait for the engine lock included, even if the call is
+    cancelled. Any call cancelled while the search engine works on its behalf
+    raises `CancelledError` once that work has finished, and runs nothing
+    after it.
     """
 
     class _KeyFilter:
@@ -458,7 +467,9 @@ class SQLiteVectorStorePartition(VectorStorePartition):
                     pending_operation_values,
                 )
 
-            await self._apply_engine_upserts(records, uuid_to_row_id, replaced_row_ids)
+            await _finish_despite_cancellation(
+                self._apply_engine_upserts(records, uuid_to_row_id, replaced_row_ids)
+            )
 
     async def _apply_engine_upserts(
         self,
@@ -469,7 +480,9 @@ class SQLiteVectorStorePartition(VectorStorePartition):
         """Replace the records' vectors in the engine after the SQLite commit.
 
         This also marks the operations as applied, and saves the index if the
-        threshold is reached.
+        threshold is reached. Call it through `_finish_despite_cancellation`,
+        because the upsert has committed and a cancellation must not leave the
+        engine behind SQLite.
         """
         vectors_by_row_id: dict[int, list[float]] = {
             uuid_to_row_id[record.uuid]: record.vector
@@ -530,8 +543,10 @@ class SQLiteVectorStorePartition(VectorStorePartition):
         key_filter = self._build_key_filter(property_filter)
 
         async with self._engine_lock.read_lock():
-            search_results = await self._search_engine.search(
-                query_vectors, limit=limit, allowed_keys=key_filter
+            search_results = await _finish_despite_cancellation(
+                self._search_engine.search(
+                    query_vectors, limit=limit, allowed_keys=key_filter
+                )
             )
 
         results: list[QueryResult] = []
@@ -654,22 +669,33 @@ class SQLiteVectorStorePartition(VectorStorePartition):
                         )
                     )
 
-            async with self._engine_lock.write_lock():
-                await self._search_engine.remove(record_row_ids)
-            async with write_session(self._create_session) as session:
-                for batch in batched(record_row_ids, _MAX_IN_LIST_SIZE):
-                    await session.execute(
-                        update(_PendingOperationRow)
-                        .where(
-                            _PendingOperationRow.vector_store_name
-                            == self._vector_store_name,
-                            _PendingOperationRow.partition_uuid == self._partition_uuid,
-                            _PendingOperationRow.record_row_id.in_(batch),
-                            _PendingOperationRow.applied.is_(False),
-                        )
-                        .values(applied=True)
+            await _finish_despite_cancellation(
+                self._apply_engine_deletes(record_row_ids)
+            )
+
+    async def _apply_engine_deletes(self, record_row_ids: Sequence[int]) -> None:
+        """Apply a committed delete to the search engine, then mark it applied.
+
+        SQLite already holds the delete, so call through
+        `_finish_despite_cancellation`: a cancellation must not leave the
+        engine behind SQLite.
+        """
+        async with self._engine_lock.write_lock():
+            await self._search_engine.remove(record_row_ids)
+        async with write_session(self._create_session) as session:
+            for batch in batched(record_row_ids, _MAX_IN_LIST_SIZE):
+                await session.execute(
+                    update(_PendingOperationRow)
+                    .where(
+                        _PendingOperationRow.vector_store_name
+                        == self._vector_store_name,
+                        _PendingOperationRow.partition_uuid == self._partition_uuid,
+                        _PendingOperationRow.record_row_id.in_(batch),
+                        _PendingOperationRow.applied.is_(False),
                     )
-            await self._maybe_save_index()
+                    .values(applied=True)
+                )
+        await self._maybe_save_index()
 
 
 VectorSearchEngineFactory = Callable[[int, SimilarityMetric], VectorSearchEngine]
@@ -747,6 +773,9 @@ class SQLiteVectorStore(VectorStore):
     `startup` raises `PendingOperationCorruptError` if an operation in the log
     cannot be replayed. `startup` and `get_partition` raise `IndexLoadError` if
     a partition's saved index cannot be loaded.
+
+    A call cancelled while a search engine works on its behalf raises
+    `CancelledError` once that work has finished, and runs nothing after it.
     """
 
     def __init__(self, params: SQLiteVectorStoreParams) -> None:
@@ -898,9 +927,9 @@ class SQLiteVectorStore(VectorStore):
             return
 
         async with self._engine_lock_for(partition_uuid).write_lock():
-            await search_engine.remove(all_row_ids)
-            if upserted_vectors:
-                await search_engine.add(upserted_vectors)
+            await _finish_despite_cancellation(
+                _remove_then_add(search_engine, all_row_ids, upserted_vectors)
+            )
 
         async with write_session(self._create_session) as session:
             for batch in batched(all_row_ids, _MAX_IN_LIST_SIZE):
@@ -1055,8 +1084,11 @@ class SQLiteVectorStore(VectorStore):
         """Get or create the lock that guards a partition's search engine.
 
         A search takes the read side, and every other engine call takes the
-        write side. Every handle on the partition shares the lock. It is
-        removed together with the engine, by `drop_partition` and `shutdown`.
+        write side. The holder keeps the lock until its engine calls have
+        finished, threads included, even if it is cancelled (see
+        `_finish_despite_cancellation`). Every handle on the partition shares
+        the lock. It is removed together with the engine, by `drop_partition`
+        and `shutdown`.
         """
         return self._engine_locks.setdefault(partition_uuid, AsyncRWLock())
 
@@ -1107,7 +1139,9 @@ class SQLiteVectorStore(VectorStore):
                 # every `Exception`.
                 try:
                     async with self._engine_lock_for(partition_uuid).write_lock():
-                        await search_engine.load(index_path)
+                        await _finish_despite_cancellation(
+                            search_engine.load(index_path)
+                        )
                 except Exception as e:
                     raise IndexLoadError(
                         self._vector_store_name, partition_uuid, index_path
@@ -1116,3 +1150,47 @@ class SQLiteVectorStore(VectorStore):
         # Every handle on a partition shares one engine: concurrent calls
         # that each build an engine all return the engine cached first.
         return self._search_engines.setdefault(partition_uuid, search_engine)
+
+
+async def _finish_despite_cancellation[T](work: Coroutine[None, None, T]) -> T:
+    """Await `work` to its end, then propagate any cancellation of the caller.
+
+    A search engine call may do its work in a thread, which a cancelled
+    `await` leaves running. `work` runs in a task of its own, which no
+    cancellation of the caller reaches, however often one arrives, so a lock
+    held around this call stays held until `work` has finished, and every
+    thread it awaited with it.
+
+    A caller cancelled meanwhile then raises `CancelledError` instead of
+    returning. Nothing here uncancels the caller, so `Task.cancelling()`
+    counts every cancellation, and `asyncio.timeout` and task groups read the
+    outcome as they would any other. A failure of `work` after such a
+    cancellation is logged rather than raised.
+    """
+    task = asyncio.create_task(work)
+    cancellation: asyncio.CancelledError | None = None
+    while not task.done():
+        try:
+            await asyncio.wait([task])
+        except asyncio.CancelledError as cancelled:
+            cancellation = cancelled
+    if cancellation is None:
+        return task.result()
+    if not task.cancelled() and (failure := task.exception()) is not None:
+        logger.error(
+            "A search engine operation failed after its caller was cancelled",
+            exc_info=failure,
+        )
+    raise cancellation
+
+
+async def _remove_then_add(
+    search_engine: VectorSearchEngine,
+    keys: Sequence[int],
+    vectors: Mapping[int, Sequence[float]],
+) -> None:
+    """Remove `keys` from the search engine, then add `vectors`, skipping either if empty."""
+    if keys:
+        await search_engine.remove(keys)
+    if vectors:
+        await search_engine.add(vectors)
