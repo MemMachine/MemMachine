@@ -21,31 +21,22 @@ WORKDIR /app
 # Copy dependency files
 COPY pyproject.toml uv.lock ./
 
-# Install every extra except sqlite-vec and hnswlib, vector search for the
-# SQLite vector stores of single-user setups. The gpu extra is installed only
-# when GPU is true.
-ARG GPU="false"
 ARG SCM_VERSION="0.0.0"
 ENV SETUPTOOLS_SCM_PRETEND_VERSION=${SCM_VERSION}
 
-# Install dependencies into a virtual environment, but NOT the project itself
+# Install dependencies into a virtual environment, but NOT the project itself.
+# Every extra is installed except those for single-user setups: gpu (local
+# models), and sqlite-vec and hnswlib (vector search for the SQLite vector
+# stores).
 RUN --mount=type=cache,target=/root/.cache/uv \
-    if [ "$GPU" = "true" ]; then \
-        uv sync --frozen --package memmachine-server --no-install-workspace --no-editable --no-dev --all-extras --no-extra sqlite-vec --no-extra hnswlib; \
-    else \
-        uv sync --frozen --package memmachine-server --no-install-workspace --no-editable --no-dev --all-extras --no-extra gpu --no-extra sqlite-vec --no-extra hnswlib; \
-    fi
+    uv sync --frozen --package memmachine-server --no-install-workspace --no-editable --no-dev --all-extras --no-extra gpu --no-extra sqlite-vec --no-extra hnswlib
 
 # Copy the application source code
 COPY . /app
 
 # Install the project itself from the local source
 RUN --mount=type=cache,target=/root/.cache/uv \
-    if [ "$GPU" = "true" ]; then \
-        uv sync --frozen --package memmachine-server --no-editable --no-dev --all-extras --no-extra sqlite-vec --no-extra hnswlib; \
-    else \
-        uv sync --frozen --package memmachine-server --no-editable --no-dev --all-extras --no-extra gpu --no-extra sqlite-vec --no-extra hnswlib; \
-    fi
+    uv sync --frozen --package memmachine-server --no-editable --no-dev --all-extras --no-extra gpu --no-extra sqlite-vec --no-extra hnswlib
 
 #
 # Stage 2: Final
