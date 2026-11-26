@@ -2097,22 +2097,6 @@ async def test_a_listing_answers_the_namespaces_pending_and_live_partitions(
         ("live", live.partition_uuid, True),
         ("pending", pending.partition_uuid, False),
     ]
-    assert all(partition.reserved_at.tzinfo is not None for partition in listed)
-
-
-@pytest.mark.asyncio
-async def test_a_listed_partition_keeps_its_reservation_time_once_live(
-    sqlalchemy_engine, partition_namespace
-):
-    registry = await _registry(sqlalchemy_engine, partition_namespace)
-    reservation = await registry._reserve("a")
-    [pending] = await registry.list_partitions(limit=1)
-    await reservation.confirm()
-
-    [live] = await registry.list_partitions(limit=1)
-
-    assert (pending.live, live.live) == (False, True)
-    assert live.reserved_at == pending.reserved_at
 
 
 @pytest.mark.asyncio

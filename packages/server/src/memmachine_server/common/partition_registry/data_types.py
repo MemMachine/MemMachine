@@ -58,14 +58,11 @@ class ListedPartition:
         live (bool):
             Whether the partition's reservation was confirmed. A partition
             that is not live is pending.
-        reserved_at (datetime):
-            When the partition's name was reserved, on the database clock.
     """
 
     partition_name: str
     partition_uuid: UUID
     live: bool
-    reserved_at: datetime
 
 
 class PartitionAlreadyExistsError(Exception):

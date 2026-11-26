@@ -422,7 +422,6 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
                         PartitionRow.partition_name,
                         PartitionRow.partition_uuid,
                         PartitionRow.live,
-                        PartitionRow.registered_at,
                     )
                     .where(
                         PartitionRow.partition_namespace == self._partition_namespace,
@@ -439,7 +438,6 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
                 partition_name=row.partition_name,
                 partition_uuid=row.partition_uuid,
                 live=row.live,
-                reserved_at=ensure_tz_aware(row.registered_at),
             )
             for row in itertools.takewhile(
                 lambda row: row.partition_name.startswith(prefix), rows

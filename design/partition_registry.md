@@ -178,7 +178,7 @@ class Registration:  # partition_name, partition_uuid
     async def require_current(self) -> None: ...
 
 
-class ListedPartition:  # partition_name, partition_uuid, live, reserved_at
+class ListedPartition:  # partition_name, partition_uuid, live
     ...
 
 
@@ -334,7 +334,7 @@ namespace, keeps the schema static.
 | `partition_namespace`, `partition_name` | string, primary key | The name's place. The primary key arbitrates creation, and a listing reads one range of it: `partition_name` is ordered by bytes, which on PostgreSQL takes the `C` collation. |
 | `partition_uuid` | UUID, unique | The partition registered under the name. Its records carry it. |
 | `live` | boolean | Whether the partition's reservation is confirmed. A pending partition holds its name; only a live one is answered. |
-| `registered_at` | timestamp | When the partition was registered, on the database clock. An operator finds a partition stuck pending by it, and getting or listing a pending partition reports it. |
+| `registered_at` | timestamp | When the partition was registered, on the database clock. An operator finds a partition stuck pending by it, and getting a pending partition reports it. |
 
 `partition_registry_gc`, the purge queue, one row per deleted partition (its
 *tombstone*; see [purge](vector_store_purge.md)):
@@ -422,9 +422,8 @@ from the first name after `after`, at most `limit` of them. It is one read:
 the names with a prefix are one run of the primary key that begins at the
 prefix itself, so the read starts there, or after `after`, takes `limit`
 rows in order, and stops at the first name without the prefix. Each
-`ListedPartition` holds the partition's name, its UUID, whether it was live
-at that read, and when its name was reserved (the `registered_at` column,
-which confirming a reservation leaves as it is).
+`ListedPartition` holds the partition's name, its UUID, and whether it was
+live at that read.
 
 A prefix is the empty string, which every name starts with, or a string
 valid as a partition name: every non-empty start of a name is itself a valid
@@ -713,7 +712,7 @@ differs where a store is remote:
 - **A listing answers pending partitions with live ones.** A pending
   partition holds its name until it is deleted, and whether its creation was
   abandoned is its caller's decision, so whoever clears it has to find it:
-  the listing shows it, with when it was reserved.
+  the listing shows it.
 - **The listing is what a hierarchy of partitions takes of the registry.** A
   group with a lifecycle of its own is a partition of a namespace above its
   members', and its members' names begin with the group's UUID. A member is
@@ -875,6 +874,11 @@ differs where a store is remote:
   order a group's members end just before the group's prefix with its
   delimiter replaced by the next byte, so the next group is one read of the
   primary key from there, and such a listing takes no change to the tables.
+- **A listed partition's reservation time.** No caller reads one. The time
+  is the database clock's, so a holder that subtracts it from its own
+  clock's time measures the two clocks' difference with it. How long a
+  partition has been pending is for the database to subtract, in the
+  listing's read.
 - **A state of several values in place of the boolean**, as a string in a
   listing or a column in the table. One field for whether a partition is
   live and for how available it is would give "live" several values, which
