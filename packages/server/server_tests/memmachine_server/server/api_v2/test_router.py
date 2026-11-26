@@ -329,19 +329,16 @@ def test_get_episode_count(client, mock_memmachine):
 
 
 def test_list_projects(client, mock_memmachine):
-    reserved_at = datetime(2026, 1, 1, tzinfo=UTC)
     mock_memmachine.search_sessions.return_value = [
         ListedPartition(
             partition_name="org1/proj1",
             partition_uuid=uuid4(),
             live=True,
-            reserved_at=reserved_at,
         ),
         ListedPartition(
             partition_name="org1/proj2",
             partition_uuid=uuid4(),
             live=False,
-            reserved_at=reserved_at,
         ),
     ]
 
