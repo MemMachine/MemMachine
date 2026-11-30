@@ -390,8 +390,7 @@ class PartitionRegistry(ABC):
                 If None, the call starts at the first name that has the
                 prefix (default: None).
             limit (int):
-                Maximum number of partitions to return. Zero returns an
-                empty list.
+                Maximum number of partitions to return.
 
         Returns:
             list[ListedPartition]:
