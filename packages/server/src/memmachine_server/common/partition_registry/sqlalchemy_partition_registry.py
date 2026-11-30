@@ -10,7 +10,6 @@ transaction, and a purge claim is a lease on a tombstone, taken by one short
 write and ended by another.
 """
 
-import itertools
 import logging
 import sqlite3
 from dataclasses import dataclass, field
@@ -74,6 +73,8 @@ _MAX_MINT_ATTEMPTS = 10
 
 # The first SQLite with RETURNING, which the registry uses.
 _MIN_SQLITE_VERSION = (3, 35)
+
+_LAST_CODE_POINT = "\U0010ffff"
 
 
 class BasePartitionRegistry(DeclarativeBase):
@@ -408,13 +409,22 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
     async def _list_partitions(
         self, prefix: str, after: str | None, limit: int
     ) -> list[ListedPartition]:
-        # In byte order, the names that start with the prefix are one run
-        # that begins at the prefix itself. The read starts there, or after
-        # `after` when that is further on, and the listing stops at the
-        # first name without the prefix.
+        # Ordered by their UTF-8 bytes, the names that start with the prefix
+        # are one range of the primary key, from the prefix itself to the
+        # prefix's range end. The read starts at the prefix, or after `after`
+        # when that is further on.
         partition_name = _in_byte_order(
             self._engine.dialect.name, PartitionRow.partition_name
         )
+        conditions = [
+            PartitionRow.partition_namespace == self._partition_namespace,
+            partition_name > after
+            if after is not None and after >= prefix
+            else partition_name >= prefix,
+        ]
+        range_end = _prefix_range_end(prefix)
+        if range_end is not None:
+            conditions.append(partition_name < range_end)
         async with self._engine.connect() as connection:
             rows = (
                 await connection.execute(
@@ -423,12 +433,7 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
                         PartitionRow.partition_uuid,
                         PartitionRow.live,
                     )
-                    .where(
-                        PartitionRow.partition_namespace == self._partition_namespace,
-                        partition_name > after
-                        if after is not None and after >= prefix
-                        else partition_name >= prefix,
-                    )
+                    .where(*conditions)
                     .order_by(partition_name)
                     .limit(limit)
                 )
@@ -439,9 +444,7 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
                 partition_uuid=row.partition_uuid,
                 live=row.live,
             )
-            for row in itertools.takewhile(
-                lambda row: row.partition_name.startswith(prefix), rows
-            )
+            for row in rows
         ]
 
     @override
@@ -717,6 +720,26 @@ async def _unregister_where(
         )
     )
     return True
+
+
+def _prefix_range_end(prefix: str) -> str | None:
+    """
+    The least string ordered after every string that starts with a prefix, by UTF-8 bytes.
+
+    None when every string from the prefix on starts with it: the prefix is
+    empty or made of the last code point alone.
+    """
+    # Strings order by their UTF-8 bytes as they do by their code points, so
+    # the range ends at the prefix cut after its last code point that has a
+    # successor, with that code point replaced by its successor.
+    stem = prefix.rstrip(_LAST_CODE_POINT)
+    if not stem:
+        return None
+    successor = ord(stem[-1]) + 1
+    # The surrogates between U+D7FF and U+E000 are no characters.
+    if successor == 0xD800:
+        successor = 0xE000
+    return stem[:-1] + chr(successor)
 
 
 def _in_byte_order(

@@ -2119,6 +2119,42 @@ async def test_a_listing_answers_the_names_with_its_prefix_in_byte_order(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("prefix", "names", "expected"),
+    [
+        ("p/", ["p.", "p/", "p/a", "p0"], ["p/", "p/a"]),
+        (
+            "p\U0010ffff",
+            ["p\U0010fffe", "p\U0010ffff", "p\U0010ffffa", "q"],
+            ["p\U0010ffff", "p\U0010ffffa"],
+        ),
+        (
+            "p\ud7ff",
+            ["p\ud7fe", "p\ud7ff", "p\ud7ffa", "p\ue000"],
+            ["p\ud7ff", "p\ud7ffa"],
+        ),
+        (
+            "\U0010ffff",
+            ["z", "\U0010ffff", "\U0010ffffa"],
+            ["\U0010ffff", "\U0010ffffa"],
+        ),
+    ],
+)
+async def test_a_listing_ends_at_the_last_name_with_its_prefix(
+    sqlalchemy_engine, partition_namespace, prefix, names, expected
+):
+    registry = await _registry(sqlalchemy_engine, partition_namespace)
+    for name in names:
+        await registry._reserve(name)
+
+    listed = await registry.list_partitions(
+        prefix=prefix, limit=registry.max_list_limit
+    )
+
+    assert [partition.partition_name for partition in listed] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("after", "expected"),
     [
         ("a", ["p/1", "p/2", "p/3"]),
