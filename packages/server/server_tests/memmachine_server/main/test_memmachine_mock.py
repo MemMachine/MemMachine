@@ -1839,9 +1839,9 @@ async def test_search_sessions_lists_the_pending_and_live_sessions_with_a_key_pr
 
 @pytest.mark.asyncio
 async def test_search_sessions_reads_a_listing_longer_than_one_registry_read(
-    minimal_conf, patched_resource_manager, partition_registry
+    minimal_conf, patched_resource_manager, partition_registry, monkeypatch
 ):
-    partition_registry._max_list_limit = 2
+    monkeypatch.setattr(memmachine_module, "_SESSION_LIST_PAGE_SIZE", 2)
     machine, _ = _session_machine(minimal_conf, patched_resource_manager)
     session_keys = [f"org/{index}" for index in range(5)]
     for session_key in session_keys:
