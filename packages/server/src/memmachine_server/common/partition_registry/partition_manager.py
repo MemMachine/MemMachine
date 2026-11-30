@@ -115,11 +115,6 @@ class PartitionManager:
         async with self._tracker("resolve_partition"):
             return await self._partition_registry.resolve(partition_name)
 
-    @property
-    def max_list_limit(self) -> int:
-        """The most partitions one `list_partitions` call may ask for."""
-        return self._partition_registry.max_list_limit
-
     async def list_partitions(
         self,
         *,
@@ -147,7 +142,7 @@ class PartitionManager:
                 The name to list after, which need not be registered. None
                 lists from the first name with the prefix (default: None).
             limit (int):
-                The most partitions to return, at most `max_list_limit`.
+                The most partitions to return. A limit of zero returns none.
 
         Returns:
             list[ListedPartition]:
@@ -155,8 +150,8 @@ class PartitionManager:
 
         Raises:
             ValueError:
-                If the prefix or `after` is invalid, or the limit is not
-                between 1 and `max_list_limit`.
+                If the prefix or `after` is invalid, or the limit is
+                negative.
         """
         async with self._tracker("list_partitions"):
             return await self._partition_registry.list_partitions(

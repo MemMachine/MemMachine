@@ -148,16 +148,14 @@ class PartitionRegistry(ABC):
     async def reserve(self, partition_name: str) -> Reservation: ...
     async def resolve(self, partition_name: str) -> Registration | None: ...
 
-    max_list_limit: int
-
     async def list_partitions(
         self, *, prefix: str = "", after: str | None = None, limit: int
     ) -> list[ListedPartition]: ...
     async def unregister(self, partition_name: str) -> None: ...
     async def claim_tombstone(self) -> TombstoneClaim | None: ...
 
-    # Supplied by an implementation, with prepare, startup, max_list_limit,
-    # and claim_tombstone.
+    # Supplied by an implementation, with prepare, startup, and
+    # claim_tombstone.
     async def _reserve(self, partition_name: str) -> Reservation: ...
     async def _resolve(self, partition_name: str) -> UUID | None: ...
     def _registration(
@@ -202,8 +200,6 @@ class PartitionManager:
     ) -> None: ...
     async def create_partition(self, partition_name: str) -> None: ...
     async def resolve_partition(self, partition_name: str) -> Registration | None: ...
-
-    max_list_limit: int
 
     async def list_partitions(
         self, *, prefix: str = "", after: str | None = None, limit: int
@@ -430,10 +426,10 @@ A prefix is the empty string, which every name starts with, or a string
 valid as a partition name: every non-empty start of a name is itself a valid
 name, so the registry checks a prefix as one and has no further rule for
 prefixes. How long a group's prefix may be depends on the names under it,
-which is its owner's to decide. The limit is required and at most
-`max_list_limit`, which whoever builds the registry sets. A call with a
-larger limit, a prefix that is neither, or an `after` that is not valid as a
-partition name raises `ValueError` before it reads.
+which is its owner's to decide. The caller chooses the limit of every call,
+and a limit of zero returns nothing. A call with a negative limit, a prefix
+that is neither, or an `after` that is not valid as a partition name raises
+`ValueError` before it reads.
 
 `after` is a name and nothing more: the last name the previous call
 returned. The registry keeps no state for a listing, so a cursor never
@@ -725,10 +721,10 @@ differs where a store is remote:
   of the old one reaches none of its members. Every level of a hierarchy
   uses the same listing, and the registry holds no notion of a level.
 - **A listing is bounded and keeps no state.** Every call names its limit,
-  the registry caps it, and a call reads at most that many rows of the
-  primary key, so no call's cost grows with the namespace. A limit above the
-  cap is refused, so a call that returns fewer partitions than it asked for
-  has always reached the end. The cursor is the last name returned.
+  and a call reads at most that many rows of the primary key, so no call's
+  cost grows with the namespace. A call returns fewer partitions than its
+  limit only at the end of the listing. The cursor is the last name
+  returned.
 - **A listed partition is data, not a handle.** It reports whether the
   partition was live as one read found it, which a listing is for, and it
   offers no operation: acting on a partition takes resolving its name.
@@ -860,21 +856,30 @@ differs where a store is remote:
   as a listing may continue, and the cursor would expire with it.
 - **Matching the prefix with a pattern** (`LIKE`). A pattern needs its
   wildcards escaped in every name, matches without regard to case on
-  SQLite, and uses the primary key on PostgreSQL only under the same byte
-  order a range needs.
+  SQLite, and uses the primary key on PostgreSQL only under the same
+  collation a range needs.
 - **An opaque continuation token in place of `after`.** A token can hold
   more than a name, such as a place after a whole group or a snapshot to
   read, and its encoding can change behind it. The listing has one order
   and no snapshot, so a name is all a token would hold, and a name never
   expires and lets a caller start a listing anywhere.
-- **A limit above the cap answered with the cap's worth.** A caller that
-  asked for more would get fewer with partitions left to list, and could no
-  longer take a short answer for the end.
+- **A cap on the limit, set where the registry is built.** A required limit
+  already bounds every call, by its caller's choice. How large a page should
+  be depends on what the caller does with the page, and the registry has no
+  maximum of its own, so a cap would be a second bound, chosen by the layer
+  that knows less.
+- **A default limit.** A caller learns that a listing has ended from a call
+  that returns fewer partitions than its limit, so it has to know the limit
+  of every call. A default takes an answer that says whether more follow, in
+  a type of its own.
+- **A negative limit answered as zero.** An empty answer reads as nothing
+  left, so a caller's miscounted limit would pass for the end of its
+  listing.
 - **A delimiter that rolls names up into their groups**, answering each
-  group once in place of its members. No owner lists its groups. In byte
-  order a group's members end just before the group's prefix with its
-  delimiter replaced by the next byte, so the next group is one read of the
-  primary key from there, and such a listing takes no change to the tables.
+  group once in place of its members. No owner lists its groups. A group's
+  members end just before the group's prefix with its delimiter replaced by
+  the next character, so the next group is one read of the primary key from
+  there, and such a listing takes no change to the tables.
 - **A listed partition's reservation time.** No caller reads one. The time
   is the database clock's, so a holder that subtracts it from its own
   clock's time measures the two clocks' difference with it. How long a

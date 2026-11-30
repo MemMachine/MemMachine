@@ -823,7 +823,7 @@ async def test_a_partition_is_listed_from_its_creation_to_its_deletion(manager):
     await manager.create_partition(NAME)
     await manager.create_partition("q")
 
-    listed = await manager.list_partitions(limit=manager.max_list_limit)
+    listed = await manager.list_partitions(limit=100)
     assert [(partition.partition_name, partition.live) for partition in listed] == [
         (NAME, True),
         ("q", True),
@@ -831,5 +831,5 @@ async def test_a_partition_is_listed_from_its_creation_to_its_deletion(manager):
 
     await manager.delete_partition(NAME)
 
-    listed = await manager.list_partitions(limit=manager.max_list_limit)
+    listed = await manager.list_partitions(limit=100)
     assert [partition.partition_name for partition in listed] == ["q"]

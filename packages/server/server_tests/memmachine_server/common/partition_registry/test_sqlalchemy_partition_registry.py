@@ -87,7 +87,6 @@ async def _registry(
     tombstone_retention_seconds: int = RETENTION_SECONDS,
     purge_lease_seconds: int = int(PURGE_LEASE.total_seconds()),
     base_purge_retry_backoff_seconds: int = 30,
-    max_list_limit: int = 1000,
 ) -> SQLAlchemyPartitionRegistry:
     registry = SQLAlchemyPartitionRegistry(
         SQLAlchemyPartitionRegistryParams(
@@ -96,7 +95,6 @@ async def _registry(
             tombstone_retention_seconds=tombstone_retention_seconds,
             purge_lease_seconds=purge_lease_seconds,
             base_purge_retry_backoff_seconds=base_purge_retry_backoff_seconds,
-            max_list_limit=max_list_limit,
         ),
     )
     await registry.prepare()
@@ -2088,7 +2086,7 @@ async def test_a_listing_answers_the_namespaces_pending_and_live_partitions(
     await registry.unregister("deleted")
     await (await other_registry._reserve("elsewhere")).confirm()
 
-    listed = await registry.list_partitions(limit=registry.max_list_limit)
+    listed = await registry.list_partitions(limit=100)
 
     assert [
         (partition.partition_name, partition.partition_uuid, partition.live)
@@ -2146,9 +2144,7 @@ async def test_a_listing_ends_at_the_last_name_with_its_prefix(
     for name in names:
         await registry._reserve(name)
 
-    listed = await registry.list_partitions(
-        prefix=prefix, limit=registry.max_list_limit
-    )
+    listed = await registry.list_partitions(prefix=prefix, limit=100)
 
     assert [partition.partition_name for partition in listed] == expected
 
@@ -2199,8 +2195,7 @@ async def test_a_listing_continues_after_a_name_deleted_since(
 @pytest.mark.parametrize(
     "arguments",
     [
-        {"limit": 0},
-        {"limit": 6},
+        {"limit": -1},
         {"prefix": "a\x00", "limit": 1},
         {"prefix": "x" * 256, "limit": 1},
         {"after": "", "limit": 1},
@@ -2210,10 +2205,18 @@ async def test_a_listing_continues_after_a_name_deleted_since(
 async def test_a_listing_refuses_arguments_outside_its_bounds(
     sqlalchemy_engine, partition_namespace, arguments
 ):
-    registry = await _registry(sqlalchemy_engine, partition_namespace, max_list_limit=5)
+    registry = await _registry(sqlalchemy_engine, partition_namespace)
     await registry._reserve("a")
 
     with pytest.raises(ValueError, match=r"Limit|Partition name"):
         await registry.list_partitions(**arguments)
 
-    assert len(await registry.list_partitions(limit=registry.max_list_limit)) == 1
+
+@pytest.mark.asyncio
+async def test_a_listing_with_a_limit_of_zero_answers_no_partitions(
+    sqlalchemy_engine, partition_namespace
+):
+    registry = await _registry(sqlalchemy_engine, partition_namespace)
+    await registry._reserve("a")
+
+    assert await registry.list_partitions(limit=0) == []

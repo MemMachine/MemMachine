@@ -176,8 +176,6 @@ class SQLAlchemyPartitionRegistryParams(BaseModel):
             further attempt without progress (default: 30).
         max_purge_retry_backoff_seconds (int):
             The longest the purge retry backoff grows to (default: 86400).
-        max_list_limit (int):
-            The most partitions one listing call may ask for (default: 1000).
     """
 
     engine: InstanceOf[AsyncEngine] = Field(
@@ -224,9 +222,6 @@ class SQLAlchemyPartitionRegistryParams(BaseModel):
     )
     max_purge_retry_backoff_seconds: int = Field(
         86400, gt=0, description="The longest the purge retry backoff grows to"
-    )
-    max_list_limit: int = Field(
-        1000, gt=0, description="The most partitions one listing call may ask for"
     )
 
     @field_validator("engine")
@@ -277,7 +272,6 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
         self._purge_lease_seconds = params.purge_lease_seconds
         self._base_purge_retry_backoff_seconds = params.base_purge_retry_backoff_seconds
         self._max_purge_retry_backoff_seconds = params.max_purge_retry_backoff_seconds
-        self._max_list_limit = params.max_list_limit
 
     @override
     async def prepare(self) -> None:
@@ -399,11 +393,6 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
             engine=self._engine,
             partition_namespace=self._partition_namespace,
         )
-
-    @property
-    @override
-    def max_list_limit(self) -> int:
-        return self._max_list_limit
 
     @override
     async def _list_partitions(

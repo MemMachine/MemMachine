@@ -367,12 +367,6 @@ class PartitionRegistry(ABC):
         """
         raise NotImplementedError
 
-    @property
-    @abstractmethod
-    def max_list_limit(self) -> int:
-        """The most partitions one `list_partitions` call may ask for."""
-        raise NotImplementedError
-
     async def list_partitions(
         self,
         *,
@@ -401,7 +395,7 @@ class PartitionRegistry(ABC):
                 The name to list after, which need not be registered. None
                 lists from the first name with the prefix (default: None).
             limit (int):
-                The most partitions to return, at most `max_list_limit`.
+                The most partitions to return. A limit of zero returns none.
 
         Returns:
             list[ListedPartition]:
@@ -411,17 +405,17 @@ class PartitionRegistry(ABC):
             ValueError:
                 If the prefix is neither empty nor valid as a partition
                 name, `after` is invalid as a partition name, or the limit
-                is not between 1 and `max_list_limit`.
+                is negative.
         """
         # Every non-empty start of a partition name is a valid partition name.
         if prefix:
             validate_partition_name(prefix)
         if after is not None:
             validate_partition_name(after)
-        if not 1 <= limit <= self.max_list_limit:
-            raise ValueError(
-                f"Limit {limit} must be between 1 and {self.max_list_limit}"
-            )
+        if limit < 0:
+            raise ValueError(f"Limit {limit} must not be negative")
+        if limit == 0:
+            return []
         return await self._list_partitions(prefix, after, limit)
 
     @abstractmethod
@@ -433,8 +427,8 @@ class PartitionRegistry(ABC):
 
         Called by `list_partitions` with a prefix that is empty or valid as
         a partition name, an `after` that is None or valid as a partition
-        name, and a limit between 1 and `max_list_limit`, concurrently with
-        any other call on any process. One read of the registry decides the outcome,
+        name, and a limit of at least 1, concurrently with any other call on
+        any process. One read of the registry decides the outcome,
         reflecting every reservation, confirmation, and deletion committed
         before the read. Names are compared and ordered by their UTF-8
         bytes. It only reads, so a call that raises changes nothing.
