@@ -88,9 +88,10 @@ class SessionManagerConf(YamlSerializableMixin):
         default=86400,
         gt=0,
         description=(
-            "Seconds a deleted session's data is kept before its purge starts, "
-            "so every write in flight at the deletion has landed and is "
-            "reclaimed"
+            "Seconds between a session's deletion and the start of its purge. "
+            "It must be longer than any request takes to finish its writes, so "
+            "that the purge deletes every write that was in flight at the "
+            "deletion"
         ),
     )
 
