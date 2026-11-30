@@ -171,8 +171,9 @@ is listed from the reservation of its name to its deletion, with whether it
 is live, so a partition left pending is listed, as pending. No component is
 read.
 
-The registry caps how many partitions one call answers. MemMachine reads an
-organization's listing a page at a time, and answers all of it.
+A call to the registry's listing answers as many partitions as its caller
+asks for. MemMachine reads an organization's listing a page at a time, and
+answers all of it.
 
 ### Semantic memory
 

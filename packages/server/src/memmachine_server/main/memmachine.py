@@ -119,6 +119,9 @@ Fixed, because the namespace locates the partitions' registrations.
 _MAX_GET_OR_CREATE_ATTEMPTS = 10
 _GET_OR_CREATE_RETRY_DELAY_SECONDS = 1
 
+# The sessions `search_sessions` asks the registry's listing for in one read.
+_SESSION_LIST_PAGE_SIZE = 1000
+
 
 def _raise_add_episode_errors(
     task_names: Sequence[str], results: Sequence[object], episode_ids: list[UUID]
@@ -868,15 +871,14 @@ class MemMachine:
 
         """
         partition_manager = await self._partition_manager()
-        limit = partition_manager.max_list_limit
         sessions: list[ListedPartition] = []
         after: str | None = None
         while True:
             page = await partition_manager.list_partitions(
-                prefix=prefix, after=after, limit=limit
+                prefix=prefix, after=after, limit=_SESSION_LIST_PAGE_SIZE
             )
             sessions.extend(page)
-            if len(page) < limit:
+            if len(page) < _SESSION_LIST_PAGE_SIZE:
                 return sessions
             after = page[-1].partition_name
 
