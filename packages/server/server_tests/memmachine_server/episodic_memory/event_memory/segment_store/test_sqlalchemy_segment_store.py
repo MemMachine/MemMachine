@@ -1839,10 +1839,12 @@ async def test_pg_a_purge_waits_for_segment_deletes_of_its_partition(
 def _held_at_the_next_segment_delete_until_it_blocks_another_transaction(
     engine: AsyncEngine, held: asyncio.Event, finished: asyncio.Event
 ) -> Generator[list[bool], None, None]:
-    """Hold the engine's next delete of segment rows until its transaction blocks another, and yield whether it did.
+    """Hold the engine's next delete of segment rows until its transaction blocks another.
 
-    Sets `held` when the hold begins. The hold ends without having blocked
-    a transaction once `finished` is set.
+    Yields a list that is empty until the hold ends, then holds one bool:
+    whether the transaction blocked another. Sets `held` when the hold
+    begins. The hold ends without having blocked a transaction once
+    `finished` is set.
     """
     entered: list[bool] = []
     blocked: list[bool] = []
