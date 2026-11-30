@@ -860,8 +860,8 @@ class MemMachine:
             prefix: What a listed session's key starts with.
 
         Returns:
-            The sessions' registrations as the listing found them, in the
-            byte order of their keys.
+            The sessions' registrations as the listing found them, ordered
+            by their keys' UTF-8 bytes.
 
         Raises:
             ValueError: If the registry refuses the prefix.
