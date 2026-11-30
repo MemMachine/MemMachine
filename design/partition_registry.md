@@ -868,10 +868,10 @@ differs where a store is remote:
   be depends on what the caller does with the page, and the registry has no
   maximum of its own, so a cap would be a second bound, chosen by the layer
   that knows less.
-- **A default limit.** A caller learns that a listing has ended from a call
-  that returns fewer partitions than its limit, so it has to know the limit
-  of every call. A default takes an answer that says whether more follow, in
-  a type of its own.
+- **A default limit.** A service that caps its pages has the cap to default
+  to. The registry caps nothing, so a default would be a number with no
+  reason behind it, and a caller that pages has to know the limit of each
+  call anyway, to learn from a short answer that its listing has ended.
 - **A negative limit answered as zero.** An empty answer reads as nothing
   left, so a caller's miscounted limit would pass for the end of its
   listing.
