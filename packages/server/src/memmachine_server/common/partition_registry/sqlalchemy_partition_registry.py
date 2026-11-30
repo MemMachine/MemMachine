@@ -89,8 +89,8 @@ class PartitionRow(BasePartitionRegistry):
     partition_namespace: MappedColumn[str] = mapped_column(
         String(_PARTITION_NAMESPACE_MAX_BYTES), primary_key=True
     )
-    # Ordered by bytes on PostgreSQL, as SQLite orders it, so a listing by
-    # name prefix reads one range of the primary key.
+    # Ordered by its UTF-8 bytes: the `C` collation on PostgreSQL, and
+    # SQLite's own order. A listing by name prefix depends on it.
     partition_name: MappedColumn[str] = mapped_column(
         String(_PARTITION_NAME_MAX_BYTES).with_variant(
             String(_PARTITION_NAME_MAX_BYTES, collation="C"), "postgresql"
@@ -409,22 +409,19 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
     async def _list_partitions(
         self, prefix: str, after: str | None, limit: int
     ) -> list[ListedPartition]:
-        # Ordered by their UTF-8 bytes, the names that start with the prefix
-        # are one range of the primary key, from the prefix itself to the
-        # prefix's range end. The read starts at the prefix, or after `after`
-        # when that is further on.
-        partition_name = _in_byte_order(
-            self._engine.dialect.name, PartitionRow.partition_name
-        )
+        # The name column orders names by their UTF-8 bytes, so the names
+        # that start with the prefix are one range of the primary key, from
+        # the prefix itself to the prefix's range end. The read starts at the
+        # prefix, or after `after` when that is further on.
         conditions = [
             PartitionRow.partition_namespace == self._partition_namespace,
-            partition_name > after
+            PartitionRow.partition_name > after
             if after is not None and after >= prefix
-            else partition_name >= prefix,
+            else PartitionRow.partition_name >= prefix,
         ]
         range_end = _prefix_range_end(prefix)
         if range_end is not None:
-            conditions.append(partition_name < range_end)
+            conditions.append(PartitionRow.partition_name < range_end)
         async with self._engine.connect() as connection:
             rows = (
                 await connection.execute(
@@ -434,7 +431,7 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
                         PartitionRow.live,
                     )
                     .where(*conditions)
-                    .order_by(partition_name)
+                    .order_by(PartitionRow.partition_name)
                     .limit(limit)
                 )
             ).all()
@@ -740,13 +737,6 @@ def _prefix_range_end(prefix: str) -> str | None:
     if successor == 0xD800:
         successor = 0xE000
     return stem[:-1] + chr(successor)
-
-
-def _in_byte_order(
-    dialect_name: str, partition_name: InstrumentedAttribute[str]
-) -> ColumnElement[str]:
-    """A partition name compared and ordered by its UTF-8 bytes, whatever collation its column was created with."""
-    return partition_name.collate("BINARY" if dialect_name == "sqlite" else "C")
 
 
 def _has_elapsed(
