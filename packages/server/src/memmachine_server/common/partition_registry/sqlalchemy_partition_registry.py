@@ -89,9 +89,9 @@ class PartitionRow(BasePartitionRegistry):
     partition_namespace: MappedColumn[str] = mapped_column(
         String(_PARTITION_NAMESPACE_MAX_BYTES), primary_key=True
     )
-    # Ordered by its UTF-8 bytes, which `list_partitions` depends on. On
-    # PostgreSQL that is the `C` collation. SQLite's default collation
-    # already compares bytes.
+    # Sorted by its UTF-8 bytes, which `list_partitions` relies on.
+    # PostgreSQL needs the `C` collation for that. SQLite's default
+    # collation already compares bytes.
     partition_name: MappedColumn[str] = mapped_column(
         String(_PARTITION_NAME_MAX_BYTES).with_variant(
             String(_PARTITION_NAME_MAX_BYTES, collation="C"), "postgresql"
@@ -399,11 +399,11 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
     async def _list_partitions(
         self, prefix: str, after: str | None, limit: int
     ) -> list[ListedPartition]:
-        # The name column orders names by their UTF-8 bytes, so the names
-        # that start with the prefix are one range of the primary key. The
-        # range begins at the prefix and ends before `range_end`. The read
-        # begins at the prefix, or after `after` when `after` is ordered at
-        # or after the prefix.
+        # The name column is sorted by UTF-8 bytes, so the names that start
+        # with the prefix are one contiguous range of the primary key: from
+        # the prefix up to, and not including, `range_end`. The read starts
+        # at the prefix, or just after `after` when `after` is at or beyond
+        # the prefix.
         conditions = [
             PartitionRow.partition_namespace == self._partition_namespace,
             PartitionRow.partition_name > after
@@ -712,21 +712,24 @@ async def _unregister_where(
 
 def _prefix_range_end(prefix: str) -> str | None:
     """
-    The least string that is ordered, by UTF-8 bytes, after every string that starts with a prefix.
+    The first string that sorts after every string starting with a prefix.
 
-    None if no such string exists, which is the case for the empty prefix
-    and for a prefix made only of U+10FFFF, the highest code point.
+    Strings are sorted by their UTF-8 bytes. The strings that start with the
+    prefix are exactly the strings from the prefix up to, and not including,
+    the returned string. Returns None when no string sorts after all of
+    them, which is the case for the empty prefix and for a prefix made only
+    of U+10FFFF, the highest code point.
     """
-    # Strings are ordered by their UTF-8 bytes exactly as they are by their
-    # code points. A trailing U+10FFFF has no higher code point to replace
-    # it, so trailing ones are dropped, and the last code point that remains
-    # is replaced by the next higher code point.
+    # Strings sort by their UTF-8 bytes exactly as they sort by code point,
+    # so the result is the prefix with its last code point incremented. A
+    # trailing U+10FFFF cannot be incremented, so trailing ones are dropped
+    # first.
     stem = prefix.rstrip(_HIGHEST_CODE_POINT)
     if not stem:
         return None
     successor = ord(stem[-1]) + 1
-    # U+D800 through U+DFFF are surrogates, which no string contains, so the
-    # code point after U+D7FF is U+E000.
+    # U+D800 through U+DFFF are surrogates, which cannot appear in a string,
+    # so the code point after U+D7FF is U+E000.
     if successor == 0xD800:
         successor = 0xE000
     return stem[:-1] + chr(successor)

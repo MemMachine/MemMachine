@@ -125,38 +125,32 @@ class PartitionManager:
         """
         List the namespace's partitions, pending and live, whose names start with a prefix.
 
-        Partitions are returned in ascending order of their names' UTF-8
-        bytes. One read of the registry decides the outcome.
-
-        To continue a listing, a caller passes the last name the previous
-        call returned as `after`. The listing has ended once a call returns
-        fewer partitions than that call's limit. A partition that stays
-        registered from a listing's first call to its last is returned once.
-        A partition that is registered or deleted between two of the calls
-        may or may not be returned.
+        The result reflects the registry at a single point in time.
 
         Args:
             prefix (str):
-                What the name of every returned partition starts with. It is
-                the empty string, which every name starts with, or a string
-                valid as a partition name (default: "").
+                Only partitions whose names start with this string are
+                returned. The empty string matches every partition
+                (default: "").
             after (str | None):
-                A partition name, registered or not. The call returns only
-                partitions whose names are ordered after it. None returns
-                partitions from the first name with the prefix
-                (default: None).
+                Only partitions whose names sort after this name are
+                returned. The name does not have to be registered.
+                If None, the call starts at the first name that has the
+                prefix (default: None).
             limit (int):
-                The most partitions to return. A limit of zero returns none.
+                Maximum number of partitions to return. Zero returns an
+                empty list.
 
         Returns:
             list[ListedPartition]:
-                The partitions, in ascending order of their names' bytes.
+                The matching partitions, in ascending order of their names'
+                UTF-8 bytes.
 
         Raises:
             ValueError:
-                If the prefix is neither empty nor valid as a partition
-                name, `after` is not valid as a partition name, or the limit
-                is negative.
+                If `prefix` is not empty and is not a valid partition name,
+                if `after` is not a valid partition name, or if `limit` is
+                negative.
         """
         async with self._tracker("list_partitions"):
             return await self._partition_registry.list_partitions(
