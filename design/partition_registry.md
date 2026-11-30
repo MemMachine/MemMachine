@@ -307,10 +307,11 @@ lifecycle, so a caller that must delete one particular partition names each
 of its partitions with an id it mints, such as a server's session id, and
 never reuses a name.
 
-Names are compared and ordered by their UTF-8 bytes. An owner that groups
-its partitions puts the group at the start of each name, ended by a
-delimiter no group contains, and lists a group by that prefix (see
-[`list_partitions`](#operations)).
+Names are compared and ordered by their UTF-8 bytes. An owner can group its
+partitions by starting each partition's name with a group key followed by a
+delimiter, a character that no group key contains. The group key and the
+delimiter together are the group's prefix, and the owner lists the group's
+partitions by that prefix (see [`list_partitions`](#operations)).
 
 A setting that belongs to one partition is kept by the store that reads it,
 and the registry stores none: the segment store records its payload codec
@@ -327,7 +328,7 @@ namespace, keeps the schema static.
 
 | Column | Type | Role |
 |---|---|---|
-| `partition_namespace`, `partition_name` | string, primary key | The name's place. The primary key arbitrates creation, and a listing reads one range of it: `partition_name` is ordered by its UTF-8 bytes, which on PostgreSQL takes the `C` collation. |
+| `partition_namespace`, `partition_name` | string, primary key | The name's place. The primary key arbitrates creation, and `list_partitions` reads one range of it. `partition_name` is ordered by its UTF-8 bytes: on PostgreSQL the column is created with the `C` collation. |
 | `partition_uuid` | UUID, unique | The partition registered under the name. Its records carry it. |
 | `live` | boolean | Whether the partition's reservation is confirmed. A pending partition holds its name; only a live one is answered. |
 | `registered_at` | timestamp | When the partition was registered, on the database clock. An operator finds a partition stuck pending by it, and getting a pending partition reports it. |
@@ -412,36 +413,44 @@ When the conditional write matches nothing, a read in the same transaction
 tells a live partition from a gone one.
 
 **`list_partitions(*, prefix, after, limit) -> list[ListedPartition]`**
-(`_list_partitions`). Answers the namespace's registered partitions, pending
-and live, whose names start with `prefix`, ordered by their names' UTF-8
-bytes, from the first name after `after`, at most `limit` of them. It is one
-read: the names with a prefix are one range of the primary key, from the
-prefix itself to the prefix's range end, the least string ordered after
-every string that starts with the prefix. The read starts at the prefix, or
-after `after`, and takes the first `limit` rows of the range in order. Each
-`ListedPartition` holds the partition's name, its UUID, and whether it was
-live at that read.
+(`_list_partitions`). Returns the namespace's registered partitions, pending and
+live, whose names start with `prefix`. The partitions are ordered by their
+names' UTF-8 bytes, and a call returns at most `limit` of them. When `after` is
+given, a call returns only partitions whose names are ordered after `after`.
+Each `ListedPartition` holds a partition's name, its UUID, and whether the
+partition was live when the call read it.
 
-A prefix is the empty string, which every name starts with, or a string
-valid as a partition name: every non-empty start of a name is itself a valid
-name, so the registry checks a prefix as one and has no further rule for
-prefixes. How long a group's prefix may be depends on the names under it,
-which is its owner's to decide. The caller chooses the limit of every call,
-and a limit of zero returns nothing. A call with a negative limit, a prefix
-that is neither, or an `after` that is not valid as a partition name raises
-`ValueError` before it reads.
+A call is one read. Ordered by their bytes, the names that start with a prefix
+are one range of the primary key. The range begins at the prefix. It ends before
+the prefix's range end, which is the least string ordered after every string
+that starts with the prefix. The empty prefix has no range end, and its range is
+every name of the namespace. The read begins at the start of the range, or after
+`after` when `after` is ordered after the start of the range, and it returns the
+first `limit` rows in order.
 
-`after` is a name and nothing more: the last name the previous call
-returned. The registry keeps no state for a listing, so a cursor never
-expires and need not name a partition that is still registered. A listing
-has ended once a call returns fewer partitions than its limit. Each call is
-a consistent read of its own. Across calls, a partition registered
-throughout is listed once, and one registered or deleted in between may or
-may not be listed.
+A prefix is valid when it is the empty string or is valid as a partition name.
+Every name starts with the empty string. Any other string that a partition name
+starts with is itself valid as a partition name, so the registry validates a
+non-empty prefix as a partition name and has no other rule for prefixes. A
+group's prefix and the rest of a member's name fit together within the length of
+one name, and the owner decides how much of that length the prefix uses.
 
-**`claim_tombstone()`** and the claim's `complete`, `progress`, and `fail` are
-described in [Deletion and purge](#deletion-and-purge) and
-[purge](vector_store_purge.md).
+The caller states a limit on every call. A limit of zero returns no partitions.
+A call raises `ValueError`, before it reads, when its limit is negative, when
+its prefix is not valid, or when its `after` is not valid as a partition name.
+
+A caller that wants more partitions than one call returns makes a listing: a
+sequence of calls in which each call's `after` is the last name the previous
+call returned. That name is the listing's cursor. The registry keeps no state
+between calls, so a cursor never expires, and it stays usable after the
+partition it names is deleted. A caller can also pass any other valid name as
+`after`, to begin a listing after that name. A listing has ended once a call
+returns fewer partitions than that call's limit.
+
+Each call reads one consistent state of the registry, and two calls of a listing
+may read different states. A partition that stays registered from a listing's
+first call to its last is returned by exactly one of the calls. A partition that
+is registered or deleted between two of the calls may or may not be returned.
 
 ### Creation
 
@@ -694,46 +703,58 @@ differs where a store is remote:
   caller that gets or creates waits for it. A creation that stopped part way
   stays pending until its caller deletes the name: the registry offers the
   deletion and holds no policy on when to give up.
-- **The registry lists partitions by name prefix, and by nothing else.** It
-  is the one place that knows every registered partition, so a listing
-  there misses nothing. An index an owner keeps of its partitions cannot be
-  written in the registry's transaction: a partition whose name is reserved,
-  and whose owner stops before the index has its entry, is pending in the
-  registry and absent from the index, so the owner's listing never shows it
-  while it goes on holding its name. A prefix is a string the owner chooses,
-  so the registry learns nothing of what a name means, and one listing
-  serves every owner and every depth of grouping. Listing by anything else,
-  such as an attribute or a creation time, needs data the registry does not
-  hold: an owner with such a query keeps its own index of that data and
-  resolves what it finds.
-- **A listing answers pending partitions with live ones.** A pending
-  partition holds its name until it is deleted, and whether its creation was
-  abandoned is its caller's decision, so whoever clears it has to find it:
-  the listing shows it.
-- **The listing is what a hierarchy of partitions takes of the registry.** A
-  group with a lifecycle of its own is a partition of a namespace above its
-  members', and its members' names begin with the group's UUID. A member is
-  reached only through that UUID, so deleting the group makes every member
-  unreachable in the one transaction that unregisters the group's name. The
-  group's purge lists the members by that prefix and deletes each, a page at
-  a time, until a listing finds none, which also finds a member created
-  late. A group created again under the name has another UUID, so the purge
-  of the old one reaches none of its members. Every level of a hierarchy
-  uses the same listing, and the registry holds no notion of a level.
-- **A listing is bounded and keeps no state.** Every call names its limit,
-  and a call reads at most that many rows of the primary key, so no call's
-  cost grows with the namespace. A call returns fewer partitions than its
-  limit only at the end of the listing. The cursor is the last name
-  returned.
-- **A listed partition is data, not a handle.** It reports whether the
-  partition was live as one read found it, which a listing is for, and it
-  offers no operation: acting on a partition takes resolving its name.
+- **`list_partitions` selects partitions by name prefix, and by nothing else.**
+  The registry is the only place that records every registered partition, so its
+  listing leaves none out. An owner could keep its own index of its partitions'
+  names and list from that. The owner cannot write an index entry in the
+  transaction that reserves the name, because that transaction is the
+  registry's. An owner process that reserves a name and stops before it writes
+  the index entry leaves a pending partition that the index lacks. A listing
+  from the index never returns that partition, although the partition keeps its
+  name reserved. A prefix is a string the owner chooses, so the registry needs
+  no knowledge of what a name means, and the one operation serves every owner,
+  however the owner builds groups into its names. Selecting by anything else,
+  such as an attribute an owner keeps for each partition, needs data the
+  registry does not hold. An owner with such a query keeps its own index of that
+  data and calls `resolve` with each name the index returns.
+- **`list_partitions` returns pending partitions as well as live ones.** A
+  pending partition keeps its name reserved until it is deleted. Whether its
+  creation was abandoned is decided by the caller that started the creation or
+  by an operator, and whoever then deletes the partition has to find its name
+  first. `list_partitions` returns it.
+- **A hierarchy of partitions needs only `list_partitions` from the registry.**
+  An owner that wants a group of partitions it can delete as one registers the
+  group itself as a partition, in a second namespace. It names each member
+  partition with the group's UUID followed by the member's own key. Every UUID's
+  text has the same length, so the UUID's text is the group's prefix. To reach a
+  member, a request resolves the group's name to the group's UUID and builds the
+  member's name from it. Unregistering the group's name is one transaction, and
+  after it no request gets the group's UUID, so every member is unreachable at
+  once. The members' namespace is one of the group namespace's partitioned
+  stores. Its purge of a group's UUID calls `list_partitions` with that UUID's
+  prefix and deletes each member returned, and it repeats the call until a call
+  returns no members. Because each call starts again at the prefix, the purge
+  also deletes a member whose creation was still running when the group was
+  deleted. A group created again under the same name has a new UUID, so the
+  purge of the old group's UUID returns none of the new group's members. Every
+  level of a hierarchy uses `list_partitions` in the same way, and the registry
+  stores nothing about levels.
+- **A call is bounded, and the registry keeps no state between calls.** Every
+  call states its limit, and a call reads at most that many rows of the primary
+  key, so the cost of a call stays the same as the namespace grows. A call
+  returns fewer partitions than its limit only when it has returned the last
+  name in its range.
+- **A `ListedPartition` is data, not a handle.** It reports whether the
+  partition was live when the call read it, and it has no operations. A caller
+  that acts on a listed partition passes the partition's name to the registry's
+  other operations.
 - **Whether a partition is live is a boolean**, in the table and in a
-  listing. It is one fact, whether the partition's reservation was
-  confirmed, and reserving and then confirming gives it two values. A
-  deletion has no stage a reader can see. How available a live partition
-  is, such as suspended or moved to colder storage, is another fact, with a
-  column and a field of its own.
+  `ListedPartition`. It records one fact: whether the partition's reservation
+  has been confirmed. A registered partition is pending before the confirmation
+  and live after it. Unregistering a partition is one transaction, so no call
+  returns a partition that is part way through its deletion. How available a
+  live partition is, for example suspended or moved to colder storage, would be
+  a different fact, and it would have a column and a field of its own.
 - **`prepare` creates the registry's tables when missing**, as every store's
   `prepare` creates its own durable resources idempotently; `startup`
   creates nothing.
@@ -835,60 +856,68 @@ differs where a store is remote:
   address partitions by name, so the name lookup has to be arbitrated
   somewhere; the primary key on `(partition_namespace, partition_name)` is that
   place.
-- **A listing of the whole namespace, with no prefix, cursor, or limit.**
-  Every call reads every name of the namespace, however few its caller
-  wants, and its result has no bound a caller can set.
-- **Each owner keeps an index of its partitions' names and lists from it.**
-  It can be made to work. The index shows a pending partition only when its
-  entry is written before the name is reserved, and it is right only when
-  every entry is checked against the registry on each read and removed
-  after the partition is deleted. Every owner that lists builds all three,
-  beside a table for the index, and a rename rewrites the index as well as
-  the registry. In a hierarchy each level builds them again: a group's
-  index of its members is what its purge reads to delete them, so a member
-  the index missed outlives its group. A lookup of many names in one call
-  would cut such a listing's reads of the registry and none of the rest.
-- **A group column beside the namespace**, listed by equality. It needs no
-  prefix matching, and it gives one level of grouping, fixed for every
-  owner, where a prefix gives any depth with no column.
-- **A cursor that pins a snapshot**, so a listing's calls read one state of
-  the registry. The registry would keep a version of every row for as long
-  as a listing may continue, and the cursor would expire with it.
-- **Matching the prefix with a pattern** (`LIKE`). A pattern needs its
-  wildcards escaped in every name, matches without regard to case on
-  SQLite, and uses the primary key on PostgreSQL only under the same
-  collation a range needs.
-- **An opaque continuation token in place of `after`.** A token can hold
-  more than a name, such as a place after a whole group or a snapshot to
-  read, and its encoding can change behind it. The listing has one order
-  and no snapshot, so a name is all a token would hold, and a name never
-  expires and lets a caller start a listing anywhere.
-- **A cap on the limit, set where the registry is built.** A required limit
-  already bounds every call, by its caller's choice. How large a page should
-  be depends on what the caller does with the page, and the registry has no
-  maximum of its own, so a cap would be a second bound, chosen by the layer
-  that knows less.
-- **A default limit.** A service that caps its pages has the cap to default
-  to. The registry caps nothing, so a default would be a number with no
-  reason behind it, and a caller that pages has to know the limit of each
-  call anyway, to learn from a short answer that its listing has ended.
-- **A negative limit answered as zero.** An empty answer reads as nothing
-  left, so a caller's miscounted limit would pass for the end of its
-  listing.
-- **A delimiter that rolls names up into their groups**, answering each
-  group once in place of its members. No owner lists its groups. A group's
-  members end just before the group's prefix with its delimiter replaced by
-  the next character, so the next group is one read of the primary key from
-  there, and such a listing takes no change to the tables.
-- **A listed partition's reservation time.** No caller reads one. The time
-  is the database clock's, so a holder that subtracts it from its own
-  clock's time measures the two clocks' difference with it. How long a
-  partition has been pending is for the database to subtract, in the
-  listing's read.
-- **A state of several values in place of the boolean**, as a string in a
-  listing or a column in the table. One field for whether a partition is
-  live and for how available it is would give "live" several values, which
-  every reader of the field would have to tell apart from "pending".
+- **Returning the whole namespace, with no prefix, cursor, or limit.** Every
+  call would read every name of the namespace, even when its caller wants a few,
+  and the caller could not bound the size of the result.
+- **Each owner keeps an index of its partitions' names and lists from it.** An
+  index can be made correct, with three mechanisms. The owner writes a
+  partition's index entry before it reserves the partition's name, so that the
+  index contains pending partitions. The owner checks every entry against the
+  registry on each read, so that a listing returns only registered partitions.
+  The owner removes an entry after its partition is deleted. Every owner that
+  lists its partitions would build all three mechanisms and a table for the
+  index. In a hierarchy, every level would build them again, and a group's index
+  of its members would be what the group's purge reads to find the members, so a
+  member that the index lacks would outlive its group. A registry operation that
+  resolves many names in one call would reduce the number of reads such an owner
+  makes to check its index. The owner would still build and maintain the index.
+- **A group column beside the namespace**, with partitions listed by equality on
+  it. This needs no prefix matching. It gives every owner exactly one level of
+  grouping, whereas a prefix supports any number of levels without a column.
+- **A cursor that pins a snapshot**, so that every call of a listing reads the
+  same state of the registry. The registry would keep the old version of every
+  row that changes for as long as a listing may continue, and a cursor would
+  stop working when the registry discards those versions.
+- **Matching the prefix with a pattern** (`LIKE`). The caller's prefix would
+  need its wildcard characters escaped. On SQLite a pattern matches without
+  regard to case. On PostgreSQL a pattern can use the primary key only when the
+  column has the `C` collation, which the range read needs as well.
+- **An opaque continuation token in place of `after`.** A token could carry more
+  than a name, for example a position that skips the rest of a group, or the
+  snapshot to read, and the registry could change what a token contains without
+  a change to callers. `list_partitions` has one order and no snapshot, so a
+  token would carry only a name. A name as the cursor never expires, and a
+  caller can begin a listing after any name.
+- **A cap on the limit, set where the registry is built.** Every call already
+  states a limit, so every call is bounded by its caller. How many partitions a
+  call should return depends on what the caller does with them. Nothing about
+  the registry determines a maximum, so a cap would be a second bound, chosen by
+  code that does not know the caller's use.
+- **A default limit.** A service that enforces a maximum on its callers can use
+  that maximum as the default. The registry enforces none, so a default would be
+  an arbitrary number. A caller that makes a listing also has to know each
+  call's limit, because a call that returns fewer partitions than its limit is
+  how the caller learns that the listing has ended.
+- **A negative limit treated as zero.** A caller takes an empty result as the
+  end of its listing. A caller that computed a negative limit by mistake would
+  then conclude that no partitions remain.
+- **A delimiter that rolls names up into groups**, so that a call returns each
+  group once in place of the group's members. No owner needs to list its groups.
+  It could be added without a change to the tables: every member of a group is
+  ordered before the string made by replacing the delimiter at the end of the
+  group's prefix with the next character, so one read of the primary key that
+  begins at that string returns the first name of the next group.
+- **Returning each listed partition's reservation time.** No caller uses it. The
+  registry writes the time from the database's clock, so a caller that subtracts
+  the time from its own clock's time gets a duration that includes the
+  difference between the two clocks. A call that reports how long a partition
+  has been pending would have the database compute the duration in the call's
+  read, from the database's clock alone.
+- **A state with several values in place of the boolean**, as a string in a
+  `ListedPartition` or a column in the table. A single state would hold both
+  whether a partition is live and how available a live partition is. A live
+  partition would then have one of several values, and every reader of the state
+  would have to know which values mean live.
 
 ## Consequences
 
@@ -901,8 +930,9 @@ differs where a store is remote:
   partition manager, and read and written through the handles its owner gets
   from the store.
 - Stores address partitions by UUID, not by name.
-- A listing call is one read of at most its limit of rows, in the primary
-  key's order, whatever the size of the namespace. A listing of many
-  partitions is as many calls as it has pages, each a read of its own.
-- An owner's grouping is the start of its partitions' names, so a partition
-  moves to another group only by a new name.
+- A call to `list_partitions` is one read of at most `limit` rows, in the order
+  of the primary key, whatever the size of the namespace. A listing that returns
+  more partitions than one call's limit is several calls, and each call is a
+  separate read.
+- A partition's group is part of its name, so a partition stays in its group for
+  as long as it keeps its name.

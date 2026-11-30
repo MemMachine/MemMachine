@@ -74,7 +74,7 @@ _MAX_MINT_ATTEMPTS = 10
 # The first SQLite with RETURNING, which the registry uses.
 _MIN_SQLITE_VERSION = (3, 35)
 
-_LAST_CODE_POINT = "\U0010ffff"
+_HIGHEST_CODE_POINT = "\U0010ffff"
 
 
 class BasePartitionRegistry(DeclarativeBase):
@@ -89,8 +89,9 @@ class PartitionRow(BasePartitionRegistry):
     partition_namespace: MappedColumn[str] = mapped_column(
         String(_PARTITION_NAMESPACE_MAX_BYTES), primary_key=True
     )
-    # Ordered by its UTF-8 bytes: the `C` collation on PostgreSQL, and
-    # SQLite's own order. A listing by name prefix depends on it.
+    # Ordered by its UTF-8 bytes, which `list_partitions` depends on. On
+    # PostgreSQL that is the `C` collation. SQLite's default collation
+    # already compares bytes.
     partition_name: MappedColumn[str] = mapped_column(
         String(_PARTITION_NAME_MAX_BYTES).with_variant(
             String(_PARTITION_NAME_MAX_BYTES, collation="C"), "postgresql"
@@ -399,9 +400,10 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
         self, prefix: str, after: str | None, limit: int
     ) -> list[ListedPartition]:
         # The name column orders names by their UTF-8 bytes, so the names
-        # that start with the prefix are one range of the primary key, from
-        # the prefix itself to the prefix's range end. The read starts at the
-        # prefix, or after `after` when that is further on.
+        # that start with the prefix are one range of the primary key. The
+        # range begins at the prefix and ends before `range_end`. The read
+        # begins at the prefix, or after `after` when `after` is ordered at
+        # or after the prefix.
         conditions = [
             PartitionRow.partition_namespace == self._partition_namespace,
             PartitionRow.partition_name > after
@@ -710,19 +712,21 @@ async def _unregister_where(
 
 def _prefix_range_end(prefix: str) -> str | None:
     """
-    The least string ordered after every string that starts with a prefix, by UTF-8 bytes.
+    The least string that is ordered, by UTF-8 bytes, after every string that starts with a prefix.
 
-    None when every string from the prefix on starts with it: the prefix is
-    empty or made of the last code point alone.
+    None if no such string exists, which is the case for the empty prefix
+    and for a prefix made only of U+10FFFF, the highest code point.
     """
-    # Strings order by their UTF-8 bytes as they do by their code points, so
-    # the range ends at the prefix cut after its last code point that has a
-    # successor, with that code point replaced by its successor.
-    stem = prefix.rstrip(_LAST_CODE_POINT)
+    # Strings are ordered by their UTF-8 bytes exactly as they are by their
+    # code points. A trailing U+10FFFF has no higher code point to replace
+    # it, so trailing ones are dropped, and the last code point that remains
+    # is replaced by the next higher code point.
+    stem = prefix.rstrip(_HIGHEST_CODE_POINT)
     if not stem:
         return None
     successor = ord(stem[-1]) + 1
-    # The surrogates between U+D7FF and U+E000 are no characters.
+    # U+D800 through U+DFFF are surrogates, which no string contains, so the
+    # code point after U+D7FF is U+E000.
     if successor == 0xD800:
         successor = 0xE000
     return stem[:-1] + chr(successor)

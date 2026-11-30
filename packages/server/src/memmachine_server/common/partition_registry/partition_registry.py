@@ -377,23 +377,26 @@ class PartitionRegistry(ABC):
         """
         List the registered partitions, pending and live, whose names start with a prefix.
 
-        Partitions are listed in ascending order of their names' UTF-8 bytes,
-        from the first name after `after`. One read of the registry decides
-        the outcome.
+        Partitions are returned in ascending order of their names' UTF-8
+        bytes. One read of the registry decides the outcome.
 
-        A listing continues from the last name a call returned, and has ended
-        once a call returns fewer partitions than its limit. A partition
-        registered throughout a listing is listed once; one registered or
-        deleted between two of its calls may or may not be listed.
+        To continue a listing, a caller passes the last name the previous
+        call returned as `after`. The listing has ended once a call returns
+        fewer partitions than that call's limit. A partition that stays
+        registered from a listing's first call to its last is returned once.
+        A partition that is registered or deleted between two of the calls
+        may or may not be returned.
 
         Args:
             prefix (str):
-                What a listed partition's name starts with: a string valid
-                as a partition name, or the empty string, which lists every
-                partition (default: "").
+                What the name of every returned partition starts with. It is
+                the empty string, which every name starts with, or a string
+                valid as a partition name (default: "").
             after (str | None):
-                The name to list after, which need not be registered. None
-                lists from the first name with the prefix (default: None).
+                A partition name, registered or not. The call returns only
+                partitions whose names are ordered after it. None returns
+                partitions from the first name with the prefix
+                (default: None).
             limit (int):
                 The most partitions to return. A limit of zero returns none.
 
@@ -404,10 +407,12 @@ class PartitionRegistry(ABC):
         Raises:
             ValueError:
                 If the prefix is neither empty nor valid as a partition
-                name, `after` is invalid as a partition name, or the limit
+                name, `after` is not valid as a partition name, or the limit
                 is negative.
         """
-        # Every non-empty start of a partition name is a valid partition name.
+        # A non-empty string that a partition name starts with is itself a
+        # valid partition name, so this refuses only a prefix that no name
+        # starts with.
         if prefix:
             validate_partition_name(prefix)
         if after is not None:
@@ -435,17 +440,18 @@ class PartitionRegistry(ABC):
 
         Args:
             prefix (str):
-                What a listed partition's name starts with.
+                What the name of every returned partition starts with.
             after (str | None):
-                The name to list after, or None to list from the first name
-                with the prefix.
+                The name that every returned partition's name is ordered
+                after, or None for no such bound.
             limit (int):
                 The most partitions to return.
 
         Returns:
             list[ListedPartition]:
-                The first `limit` partitions after `after` whose names start
-                with the prefix, in ascending order of their names' bytes.
+                The partitions whose names start with the prefix and are
+                ordered after `after`, in ascending order of their names'
+                bytes: all of them, or the first `limit` when there are more.
         """
         raise NotImplementedError
 

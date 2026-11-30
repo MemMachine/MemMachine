@@ -125,22 +125,26 @@ class PartitionManager:
         """
         List the namespace's partitions, pending and live, whose names start with a prefix.
 
-        Partitions are listed in ascending order of their names' UTF-8 bytes,
-        from the first name after `after`. One read of the registry decides
-        the outcome.
+        Partitions are returned in ascending order of their names' UTF-8
+        bytes. One read of the registry decides the outcome.
 
-        A listing continues from the last name a call returned, and has ended
-        once a call returns fewer partitions than its limit. A partition
-        registered throughout a listing is listed once; one registered or
-        deleted between two of its calls may or may not be listed.
+        To continue a listing, a caller passes the last name the previous
+        call returned as `after`. The listing has ended once a call returns
+        fewer partitions than that call's limit. A partition that stays
+        registered from a listing's first call to its last is returned once.
+        A partition that is registered or deleted between two of the calls
+        may or may not be returned.
 
         Args:
             prefix (str):
-                What a listed partition's name starts with. The empty prefix
-                lists every partition (default: "").
+                What the name of every returned partition starts with. It is
+                the empty string, which every name starts with, or a string
+                valid as a partition name (default: "").
             after (str | None):
-                The name to list after, which need not be registered. None
-                lists from the first name with the prefix (default: None).
+                A partition name, registered or not. The call returns only
+                partitions whose names are ordered after it. None returns
+                partitions from the first name with the prefix
+                (default: None).
             limit (int):
                 The most partitions to return. A limit of zero returns none.
 
@@ -150,8 +154,9 @@ class PartitionManager:
 
         Raises:
             ValueError:
-                If the prefix or `after` is invalid, or the limit is
-                negative.
+                If the prefix is neither empty nor valid as a partition
+                name, `after` is not valid as a partition name, or the limit
+                is negative.
         """
         async with self._tracker("list_partitions"):
             return await self._partition_registry.list_partitions(

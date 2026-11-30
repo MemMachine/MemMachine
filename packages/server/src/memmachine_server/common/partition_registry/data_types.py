@@ -44,11 +44,11 @@ def validate_partition_name(partition_name: str) -> None:
 @dataclass(frozen=True)
 class ListedPartition:
     """
-    A registered partition, as one listing found it.
+    A registered partition, as one call that lists partitions read it.
 
-    Whether the partition is live is as the listing's read found it, and may
-    have changed since: a pending partition is confirmed or deleted, and a
-    live one deleted, under any holder of this object.
+    The partition may have changed since the read: a pending partition may
+    have been confirmed or deleted, and a live partition may have been
+    deleted.
 
     Attributes:
         partition_name (str):
@@ -56,8 +56,8 @@ class ListedPartition:
         partition_uuid (UUID):
             The partition's UUID.
         live (bool):
-            Whether the partition's reservation was confirmed. A partition
-            that is not live is pending.
+            Whether the partition's reservation was confirmed when the call
+            read it. A partition that is not live is pending.
     """
 
     partition_name: str
