@@ -1,10 +1,10 @@
 """
 Partitioned stores over the components that hold a MemMachine partition's data.
 
-Each component holds a partition's data under one key, its session key.
-MemMachine gives every component the string of the partition's UUID as that
-key, so each store here addresses a partition's data in its component by
-`str(partition_uuid)`.
+Each component stores a partition's data under one key, the value of the
+component's `session_key` parameter. MemMachine passes the string of the
+partition's UUID as that key, so each store here addresses a partition's data
+in its component by `str(partition_uuid)`.
 """
 
 import contextlib
@@ -36,11 +36,11 @@ class SessionDataPartitionedStore(PartitionedStore):
     """
     The session data manager as a partitioned store.
 
-    A partition's record, with its short-term memory summary, is held under
-    the partition's key. The record is the partition's own storage: creating
-    the partition writes it, so every live partition has its record, and the
-    drop deletes it, after every store's purge has read what it needs from
-    it.
+    The session data manager stores a partition's record, and the
+    partition's short-term memory summary, under the partition's key.
+    Creating the partition writes the record, so every live partition has
+    one. The drop deletes the record. A drop runs after every store's purge
+    has finished, so a purge can read the record.
     """
 
     def __init__(
@@ -55,9 +55,9 @@ class SessionDataPartitionedStore(PartitionedStore):
             resource_manager:
                 Provides the session data manager.
             create_session_record:
-                Writes the record of the partition being created, under the
-                key it is given. A store built without it creates no
-                partition.
+                A function that writes the record of the partition being
+                created, under the key passed to it. A store built without
+                it raises when it is asked to create a partition.
         """
         self._resource_manager = resource_manager
         self._create_session_record = create_session_record
@@ -75,8 +75,8 @@ class SessionDataPartitionedStore(PartitionedStore):
     @override
     async def drop_partition(self, partition_uuid: UUID) -> None:
         session_data_manager = await self._resource_manager.get_session_data_manager()
-        # A partition whose creation stopped before this store's step, or
-        # whose record an earlier drop deleted, has none.
+        # The partition has no record when its creation stopped before this
+        # store's create step, or when an earlier drop deleted the record.
         with contextlib.suppress(SessionNotFoundError):
             await session_data_manager.delete_session(str(partition_uuid))
 
@@ -85,10 +85,11 @@ class EpisodePartitionedStore(PartitionedStore):
     """
     The episode store as a partitioned store.
 
-    A partition's episodes are those stored under the partition's key. A
-    purge deletes one batch of them, and first their history and citations
-    in semantic memory, which records them by episode UUID, when the
-    deployment configures semantic storage.
+    A partition's episodes are the episodes stored under the partition's
+    key. A purge deletes one batch of them. When the deployment configures
+    semantic storage, the purge first deletes the history and citations that
+    semantic memory holds for those episodes, which semantic memory records
+    by episode UUID.
     """
 
     def __init__(self, resource_manager: ResourceManagerImpl) -> None:
@@ -126,11 +127,13 @@ class LongTermMemoryPartitionedStore(PartitionedStore):
     """
     Long-term memory as a partitioned store.
 
-    A partition's event memory partition is named by the partition's key,
-    and so are its declarative memory collections. Event memory keeps its
-    own registry: deleting its partition by name is one transaction there,
-    and event memory's own purge removes the records. A partition's record
-    says whether the partition uses declarative memory, and where.
+    Event memory holds one event memory partition for each partition here,
+    named for the partition's key. Event memory has its own registry:
+    deleting the event memory partition by name is one transaction in that
+    registry, and event memory's own purge rounds then delete its records.
+    Declarative memory holds a partition's episodes in collections named for
+    the partition's key. The partition's record says whether the partition
+    uses declarative memory, and with which configuration.
     """
 
     def __init__(self, resource_manager: ResourceManagerImpl) -> None:

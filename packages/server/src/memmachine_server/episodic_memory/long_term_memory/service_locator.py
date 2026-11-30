@@ -201,7 +201,8 @@ async def create_event_memory_storage(
 
     Raises:
         PartitionAlreadyExistsError:
-            If a partition holds the session's partition name.
+            If event memory already has a partition under the name derived
+            from the session id.
     """
     if not _deployment_configures_event_memory(resource_manager.config):
         return
