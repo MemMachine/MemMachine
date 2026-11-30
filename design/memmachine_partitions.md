@@ -279,8 +279,8 @@ namespace's retention and then event memory's have passed.
   and whether anything deletes one that no caller deletes.
 - **Renaming a partition.** The registry offers no rename, and semantic
   sets, named by organization and project, would not follow one.
-- **Paging a listing.** A listing answers all of an organization's
-  partitions at once.
+- **Paging a listing, or limiting what one request lists.** A listing
+  answers all of an organization's partitions at once.
 - **Creating everything a partition has before it is confirmed.**
   Declarative memory creates a partition's collections and indexes at the
   partition's first write, and semantic memory creates a set at the set's
