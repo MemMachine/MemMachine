@@ -873,18 +873,18 @@ class MemMachine:
         """
         List the sessions, pending and live, whose keys start with a prefix.
 
-        The registry returns a session from the time its key is reserved
-        until the session is deleted, with whether the session is live. The
-        sessions are read from the registry in several calls, so a session
-        created or deleted between two of the calls may or may not be
-        returned.
+        A session is listed from the time its key is reserved until the
+        session is deleted. The sessions are read from the registry in
+        several calls, so a session created or deleted while this runs may
+        or may not be returned.
 
         Args:
-            prefix: What the key of every returned session starts with.
+            prefix: Only sessions whose keys start with this string are
+                returned. The empty string matches every session.
 
         Returns:
-            One `ListedPartition` for each session, ordered by the sessions'
-            keys' UTF-8 bytes.
+            One `ListedPartition` for each session, in ascending order of
+            the sessions' keys' UTF-8 bytes.
 
         Raises:
             ValueError: If the registry refuses the prefix.
