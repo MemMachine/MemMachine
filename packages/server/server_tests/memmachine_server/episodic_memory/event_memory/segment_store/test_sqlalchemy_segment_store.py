@@ -1893,23 +1893,6 @@ async def test_purge_reclaims_a_write_that_lands_after_the_partition_is_dropped(
 
 
 @pytest.mark.asyncio
-async def test_deleting_segments_of_a_dropped_partition_leaves_them_to_the_purge(
-    store: SQLAlchemySegmentStore,
-) -> None:
-    """`delete_segments` on a dropped partition deletes nothing, and the purge reclaims its segments."""
-    partition = await _created(store)
-    segment = _seg()
-    await partition.add_segments(_links(segment))
-    await store.drop_partition(PARTITION_UUID)
-
-    await partition.delete_segments([segment.uuid])
-
-    assert await _row_counts(store, PARTITION_UUID) == (1, 1)
-    assert await store.purge_partition(PARTITION_UUID) is True
-    assert await _row_counts(store, PARTITION_UUID) == (0, 0)
-
-
-@pytest.mark.asyncio
 async def test_purge_of_a_dropped_partition_deletes_at_most_the_bound_per_call(
     store: SQLAlchemySegmentStore,
     monkeypatch: pytest.MonkeyPatch,

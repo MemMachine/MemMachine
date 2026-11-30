@@ -154,13 +154,20 @@ orders: the purge deletes a key range in one statement, and PostgreSQL
 locks that statement's rows in the order its plan reads them. Run at once,
 each can hold a segment the other waits for. Their locks on the partition's
 row conflict, so each waits for the other to finish before it locks any
-segment, and neither depends on the other's order. A deletion whose
-partition has no row, the partition having been dropped, deletes nothing
-and leaves its segments to the purge, which has no row to lock either.
+segment, and neither depends on the other's order.
 Measured on PostgreSQL 18 in a forced race, a purge of a 2,000-segment
 partition against deletions of its segments 100 at a time: without the
 deletion's lock on the partition's row, a purge or a deletion failed with a
 deadlock in 14 of 20 rounds; with it, in none of 20.
+
+A dropped partition has no row to lock, and holds no segments: its owner
+drops it only once no write to it can be in flight and a purge has found
+none of its segments. Only a write that breaks
+[the bound fencing sets](partition_registry.md#fencing) leaves segments in
+a dropped partition, where no handle reads them. A purge of that partition
+repeated after the drop, and a deletion on it, then lock those segments
+with no lock on the row before them, so a purge can deadlock with another
+purge or with a deletion; like the write, that case is outside this design.
 
 The order of `delete_segments`'s row locks is the order in which its
 statements reach PostgreSQL. PostgreSQL documents its part: it runs a
