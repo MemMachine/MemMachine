@@ -449,8 +449,9 @@ returns fewer partitions than that call's limit.
 
 Each call reads one consistent state of the registry, and two calls of a listing
 may read different states. A partition that stays registered from a listing's
-first call to its last is returned by exactly one of the calls. A partition that
-is registered or deleted between two of the calls may or may not be returned.
+first call to its last is returned by exactly one of the listing's calls. A
+partition that is registered or deleted between two of the listing's calls may
+or may not be returned.
 
 ### Creation
 
