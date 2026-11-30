@@ -331,7 +331,7 @@ namespace, keeps the schema static.
 
 | Column | Type | Role |
 |---|---|---|
-| `partition_namespace`, `partition_name` | string, primary key | The name's place. The primary key arbitrates creation, and a listing reads one range of it: `partition_name` is ordered by bytes, which on PostgreSQL takes the `C` collation. |
+| `partition_namespace`, `partition_name` | string, primary key | The name's place. The primary key arbitrates creation, and a listing reads one range of it: `partition_name` is ordered by its UTF-8 bytes, which on PostgreSQL takes the `C` collation. |
 | `partition_uuid` | UUID, unique | The partition registered under the name. Its records carry it. |
 | `live` | boolean | Whether the partition's reservation is confirmed. A pending partition holds its name; only a live one is answered. |
 | `registered_at` | timestamp | When the partition was registered, on the database clock. An operator finds a partition stuck pending by it, and getting a pending partition reports it. |
@@ -417,11 +417,12 @@ tells a live partition from a gone one.
 
 **`list_partitions(*, prefix, after, limit) -> list[ListedPartition]`**
 (`_list_partitions`). Answers the namespace's registered partitions, pending
-and live, whose names start with `prefix`, in the byte order of their names,
-from the first name after `after`, at most `limit` of them. It is one read:
-the names with a prefix are one run of the primary key that begins at the
-prefix itself, so the read starts there, or after `after`, takes `limit`
-rows in order, and stops at the first name without the prefix. Each
+and live, whose names start with `prefix`, ordered by their names' UTF-8
+bytes, from the first name after `after`, at most `limit` of them. It is one
+read: the names with a prefix are one range of the primary key, from the
+prefix itself to the prefix's range end, the least string ordered after
+every string that starts with the prefix. The read starts at the prefix, or
+after `after`, and takes the first `limit` rows of the range in order. Each
 `ListedPartition` holds the partition's name, its UUID, and whether it was
 live at that read.
 

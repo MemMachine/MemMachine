@@ -53,8 +53,8 @@ PURGE_LEASE = timedelta(minutes=5)
 # A partition name of the maximum length in bytes, with characters no
 # identifier allows.
 ANY_CHARACTERS_NAME = "Session/ID-1 ü".ljust(254, "x")
-# Names whose byte order is not a locale's order, with the characters a
-# pattern match treats specially.
+# Names whose order by their UTF-8 bytes is not a locale's order, with the
+# characters a pattern match treats specially.
 LISTED_NAMES = [
     "ORG/a",
     "or",
@@ -2103,7 +2103,7 @@ async def test_a_listing_answers_the_namespaces_pending_and_live_partitions(
 @pytest.mark.parametrize(
     "prefix", ["", "org", "org/", "org_", "org%", "ORG", "ó", "orgs", "org/a"]
 )
-async def test_a_listing_answers_the_names_with_its_prefix_in_byte_order(
+async def test_a_listing_answers_the_names_with_its_prefix_ordered_by_their_bytes(
     sqlalchemy_engine, partition_namespace, prefix
 ):
     registry = await _registry(sqlalchemy_engine, partition_namespace)
