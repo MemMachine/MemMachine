@@ -704,6 +704,8 @@ class MemMachine:
             registration = await partition_manager.resolve_partition(session_key)
         except ValueError as err:
             raise InvalidArgumentError(str(err)) from err
+        except PartitionDeletedError as err:
+            raise SessionNotFoundError(session_key) from err
         if registration is None:
             raise SessionNotFoundError(session_key)
         partition_key = str(registration.partition_uuid)
