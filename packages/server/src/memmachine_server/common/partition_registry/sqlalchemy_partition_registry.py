@@ -12,6 +12,7 @@ write and ended by another.
 
 import logging
 import sqlite3
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import NoReturn, override
@@ -73,8 +74,6 @@ _MAX_MINT_ATTEMPTS = 10
 
 # The first SQLite with RETURNING, which the registry uses.
 _MIN_SQLITE_VERSION = (3, 35)
-
-_HIGHEST_CODE_POINT = "\U0010ffff"
 
 
 class BasePartitionRegistry(DeclarativeBase):
@@ -724,7 +723,7 @@ def _prefix_range_end(prefix: str) -> str | None:
     # so the result is the prefix with its last code point incremented. A
     # trailing U+10FFFF cannot be incremented, so trailing ones are dropped
     # first.
-    stem = prefix.rstrip(_HIGHEST_CODE_POINT)
+    stem = prefix.rstrip(chr(sys.maxunicode))
     if not stem:
         return None
     successor = ord(stem[-1]) + 1
