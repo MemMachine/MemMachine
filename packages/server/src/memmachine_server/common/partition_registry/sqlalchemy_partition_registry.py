@@ -735,8 +735,8 @@ def _next_character(character: str) -> str | None:
     code_point = ord(character) + 1
     if code_point > sys.maxunicode:
         return None
-    # U+D800 through U+DFFF are surrogates, which cannot appear in a string,
-    # so the character after U+D7FF is U+E000.
+    # U+D800 through U+DFFF are surrogates, the only code points that UTF-8
+    # cannot encode, so the character after U+D7FF is U+E000.
     if code_point == 0xD800:
         code_point = 0xE000
     return chr(code_point)
