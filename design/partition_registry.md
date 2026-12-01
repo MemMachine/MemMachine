@@ -755,11 +755,11 @@ differs where a store is remote:
   returns at most that many partitions. The query asks only for names inside the
   prefix's range, in the order of the primary key, so the database can answer it
   from the primary key without reading the rest of the namespace. The database's
-  planner chooses how to run the query. Measured on PostgreSQL 18 with 800,000
-  partitions, it read the first `limit` rows of the range in order, or, when it
-  expected the range to hold few rows, the whole range, which it then sorted. A
-  call returns fewer partitions than its limit only when no partitions remain in
-  its range after the ones it returned.
+  planner chooses how to run the query. Measured on PostgreSQL 18 with 600,000
+  to 800,000 partitions, it read the first `limit` rows of the range in order,
+  or, when it expected the range to hold few rows, the whole range, which it
+  then sorted. A call returns fewer partitions than its limit only when no
+  partitions remain in its range after the ones it returned.
 - **A `ListedPartition` is data, not a handle.** It reports whether the
   partition was live at the moment of the query that read it, and it has no
   operations. A caller that acts on a listed partition passes the partition's
