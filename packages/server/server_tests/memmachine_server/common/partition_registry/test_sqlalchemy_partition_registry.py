@@ -2076,7 +2076,7 @@ async def test_random_operation_sequences_agree_with_a_model(
 
 
 @pytest.mark.asyncio
-async def test_a_listing_answers_the_namespaces_pending_and_live_partitions(
+async def test_a_listing_returns_the_namespaces_pending_and_live_partitions(
     sqlalchemy_engine, partition_namespace
 ):
     registry = await _registry(sqlalchemy_engine, partition_namespace)
@@ -2103,7 +2103,7 @@ async def test_a_listing_answers_the_namespaces_pending_and_live_partitions(
 @pytest.mark.parametrize(
     "prefix", ["", "org", "org/", "org_", "org%", "ORG", "ó", "orgs", "org/a"]
 )
-async def test_a_listing_answers_the_names_with_its_prefix_ordered_by_their_bytes(
+async def test_a_listing_returns_the_names_with_its_prefix_ordered_by_their_bytes(
     sqlalchemy_engine, partition_namespace, prefix
 ):
     registry = await _registry(sqlalchemy_engine, partition_namespace)
@@ -2206,7 +2206,7 @@ def test_a_prefixs_range_end_bounds_exactly_the_strings_with_the_prefix():
 @pytest.mark.parametrize(
     ("after", "expected"),
     [
-        ("a", ["p/1", "p/2", "p/3"]),
+        ("a", ["p/", "p/1", "p/2", "p/3"]),
         ("p/", ["p/1", "p/2", "p/3"]),
         ("p/1", ["p/2", "p/3"]),
         ("p/1x", ["p/2", "p/3"]),
@@ -2214,11 +2214,11 @@ def test_a_prefixs_range_end_bounds_exactly_the_strings_with_the_prefix():
         ("q", []),
     ],
 )
-async def test_a_listing_after_a_name_answers_the_names_with_its_prefix_past_it(
+async def test_a_listing_after_a_name_returns_the_names_with_its_prefix_past_it(
     sqlalchemy_engine, partition_namespace, after, expected
 ):
     registry = await _registry(sqlalchemy_engine, partition_namespace)
-    for name in ("o/1", "p/1", "p/2", "p/3", "q/1"):
+    for name in ("o/1", "p/", "p/1", "p/2", "p/3", "q/1"):
         await registry._reserve(name)
 
     listed = await registry.list_partitions(prefix="p/", after=after, limit=5)
@@ -2266,7 +2266,7 @@ async def test_a_listing_refuses_arguments_outside_its_bounds(
 
 
 @pytest.mark.asyncio
-async def test_a_listing_with_a_limit_of_zero_answers_no_partitions(
+async def test_a_listing_with_a_limit_of_zero_returns_no_partitions(
     sqlalchemy_engine, partition_namespace
 ):
     registry = await _registry(sqlalchemy_engine, partition_namespace)
