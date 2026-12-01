@@ -1,377 +1,390 @@
 # MemMachine partitions: one identity for everything a project owns
 
-MemMachine keeps each project of the v2 API as one partition in a [partition
-registry](partition_registry.md). A partition is an isolated memory with its own
-settings and lifecycle: it holds its episodes and the memories built from them.
-A partition is not a conversation: one partition holds every conversation an
-application writes into it.
+MemMachine registers each project of the v2 API as a partition in a [partition
+registry](partition_registry.md). A partition is an isolated set of memories
+with its own configuration and lifecycle: it has its episodes and the memories
+built from them. One partition contains every conversation that an application
+writes into it.
 
-Three words name the same thing. The API calls it a project, the server's code
-calls it a session, and this document calls it a partition, as the registry
-does. Which word the API and its documentation should use is undecided (#1812).
-A partition's name is the API's `org_id/project_id`.
+Three words mean the same thing. The API says project, the server's code says
+session, and this document says partition, the registry's word.
+[#1812](https://github.com/MemMachine/MemMachine/issues/1812) is about which
+word the API and its documentation use. A partition's name is the API's
+`org_id/project_id`.
 
 ## Scope
 
-This design changes two things: how a partition is identified, and the order of
-the steps that create and delete it. It has one aim: a partition serves requests
-only once it is completely created, and when it is deleted it stops serving
-requests and frees its name in one step. The design changes as little of the
-server as that aim needs.
+This design changes how a partition is identified and the order of the steps
+that create and delete it. It has one aim: requests are served by a partition
+only after all of its creation steps have completed, and deleting it stops
+requests and frees its name in one transaction. The design changes as little of
+the server as that aim needs.
 
-Every component keeps its schema, its interface, and its share of the work: the
-session data manager, the episode store, the episodic memory manager with its
-instance cache, short-term memory, long-term memory, and semantic memory. They
-are unchanged because the aim does not need them changed; this document makes no
-claim that their design is settled. The design depends on one property of a
-component: the component stores a partition's data under a single key that it
-treats as opaque. [What this design leaves open](#what-this-design-leaves-open)
-lists the questions about the components that this design does not answer.
+The components keep their schemas and their existing operations. The components
+are the session data manager, the episode store, the episodic memory manager
+with its instance cache, short-term memory, long-term memory, and semantic
+memory. The design relies on one property of a component: it stores a
+partition's data under a single key and treats the key as an opaque string.
+Semantic memory lacks that property, and [Semantic memory](#semantic-memory)
+describes what follows. [What this design leaves
+open](#what-this-design-leaves-open) lists what this design does not decide.
 
 ## Problem
 
 A partition's data is spread over several components. The session data manager
-holds the partition's record, which has its description and settings, and
-short-term memory's summary. The episode store holds the partition's episodes.
-Event memory or declarative memory holds its long-term memory. Suppose each
-component stores that data under the partition's name. Then a creation or a
-deletion that stops part way is visible to requests, whatever mechanism orders
-the steps:
+stores the partition's record, which has the partition's description and
+configuration, and it stores short-term memory's summary. The episode store
+stores the partition's episodes. Long-term memory stores its data in event
+memory or in declarative memory.
 
-- **A partition being deleted is a third state.** Deletion marks the partition's
-  record and then empties each component in turn, so until the last step the
-  partition is neither present nor absent. Every request has to handle that
-  state. A creation under the same name waits, is refused, or fails for as long
-  as any step keeps failing.
-- **A lease on the deletion does not limit what the deletion deletes.** A lease
-  keeps two processes from running the steps at the same time. The steps delete
-  by name, and no component checks the lease. A deleter that keeps running after
-  its lease expires deletes the data of whichever partition holds the name by
-  then.
+When each component stores that data under the partition's name, deleting a
+partition takes one step for each component, and the steps cannot be hidden from
+requests:
+
+- **A partition being deleted is a third state.** Between the first step and the
+  last, the partition is neither present nor absent. Every request has to handle
+  that state, and a creation under the same name has to wait, be refused, or
+  fail until the last step succeeds.
+- **A lock on the deletion does not limit what the deletion deletes.** A lease
+  can keep two processes from running the steps at the same time. The steps
+  delete by name, and a component cannot tell the partition that the deletion
+  started on from a later partition with the same name. A process that keeps
+  running after its lease expires deletes the later partition's data.
 - **A partition created again under a name inherits what a deletion left
-  behind.** Data that the deletion did not reach is still stored under the name,
-  so it belongs to the next partition created under that name.
+  behind.** Data that the deletion did not reach is stored under the name, so it
+  belongs to the next partition created under that name.
 - **A late write lands in the next partition.** Take a request that looked up
   its partition before a deletion, and that writes after the deletion and after
   a new creation under the same name. It writes under the name, so it writes
   into the new partition.
-- **A creation that stops leaves a partition that every request fails on.** The
-  partition's record exists, and its long-term memory storage has not been
-  created.
 
 ## Design
 
 MemMachine has its own partition namespace, `memmachine`, in a [partition
 registry](partition_registry.md). The registry mints a UUID for each partition
-created under a name. For each request, MemMachine resolves the request's name
-to the partition's UUID and passes the UUID's string to every component. That
-string is the partition's key: the key under which each component stores the
-partition's data. The components are unchanged, because each already stores a
-partition's data under one key that it treats as opaque, the value of its
-`session_key` parameter.
+created under a name. For each request, MemMachine resolves the name to the
+partition's UUID and calls the components with the UUID's string. That string is
+the partition's key. The session data manager, the episode store, short-term
+memory, and long-term memory store a partition's data under the key: it is the
+value of their `session_key` parameter, which they treat as opaque. In the
+`MemMachine` class, the name is the `session_key` argument, and the key is
+called the partition key.
 
-The registry decides when a partition exists. A partition serves requests only
-after the registry confirms its reservation. When the registry commits a
-partition's deletion, the partition is unreachable and its name is free, in that
-one transaction. A partition created later under the same name has a different
-UUID, and so a different key, and no component returns the deleted partition's
-data for the new key. The data that the deletion has yet to remove is therefore
-invisible to every request, and the namespace's purge rounds remove it.
+The registry decides when a partition exists. The partition manager reserves a
+name, and the partition serves requests only after the manager confirms the
+reservation. Unregistering a partition is one transaction in the registry: when
+it commits, a request that resolves the name finds no partition, and the name is
+free. A partition created later under the same name has a different UUID, and so
+a different key, and a component called with the new key returns none of the old
+partition's data. The data stored under the old key is therefore out of reach of
+every later request, and the namespace's purge rounds delete it.
 
-### What a component holds under the key
+### What a component stores under the key
 
-- The session data manager holds the partition's record, which has the
-  partition's description and settings, and it holds short-term memory's
-  summary.
-- The episode store holds the partition's episodes.
-- Long-term memory holds the partition's long-term memory. Event memory holds it
-  as one event memory partition, in event memory's own partition namespace,
-  named for the key. Declarative memory holds it as episodes in collections
-  named for the key.
-- Each server process keeps two caches by key: the episodic memory manager's
-  cache of episodic memory instances, and the episode store's cache of episode
-  counts. A partition created again under the same name has a new key, so it
-  starts with new entries in both caches.
-- Semantic memory holds nothing under the key. It names its sets by
-  organization, project, and tags, and it records history and citations by
-  episode UUID (see [Semantic memory](#semantic-memory)).
+- The session data manager stores the partition's record, which has the
+  partition's description and configuration. It stores short-term memory's
+  summary beside the record.
+- The episode store stores the partition's episodes.
+- Long-term memory stores its data in event memory or in declarative memory.
+  Event memory has its own partition namespace, and it stores a MemMachine
+  partition's data in one event memory partition whose name is derived from the
+  key. Declarative memory stores the data in collections whose names are derived
+  from the key.
+- Each server process has two caches by key: the episodic memory manager's cache
+  of episodic memory instances and, when the episode store's count cache is on,
+  a cache of episode counts. A partition created again under the same name has a
+  different key, so its entries in both caches start empty.
+- Semantic memory stores nothing under the key (see [Semantic
+  memory](#semantic-memory)).
 
 The API returns each listed episode with the key it is stored under, as the
-episode's `session_key` field, so that field holds the UUID's string.
+episode's `session_key` field.
 
 ### Stores
 
 MemMachine builds its partition manager over three stores. Each store is a
-`PartitionedStore` that calls one component's existing operations with the key,
-so no component's schema or interface changes. A component that is later changed
-to hold partitions by UUID natively takes the place of its store here, and
-nothing else changes.
+`PartitionedStore` that creates, purges, and drops one component's data for a
+key by calling the component's operations. A store's purge returns whether it
+found records to delete, as the registry's contract for a store says.
 
-| Store over | Create | Purge | Drop |
+| Store | Create | Purge | Drop |
 |---|---|---|---|
-| The session data manager | Writes the partition's record. | Deletes nothing, and reports that no records remain. | Deletes the record. The summary is deleted with it, by cascade. |
-| The episode store | Does nothing. | Deletes one batch of the key's episodes. When the deployment configures semantic storage, it first deletes the history and citations that semantic memory holds for those episodes. | Does nothing. |
-| Long-term memory | Creates the event memory partition for the key, when the deployment configures event memory. | Deletes the event memory partition for the key, by name. When the partition's record selects declarative memory, it also deletes the partition's episodes from declarative memory. | Does nothing. |
+| Session data | Writes the partition's record. | Deletes nothing, and returns that it found no records. | Deletes the record. The summary is deleted with it, by cascade. |
+| Episodes | Does nothing. | Deletes one batch of the episodes stored under the key, and returns whether it found any. When the deployment configures semantic storage, it first deletes the history and citations that semantic memory has for those episodes. | Does nothing. |
+| Long-term memory | When the deployment configures event memory, creates the event memory partition for the key. | When the deployment configures event memory, deletes the event memory partition for the key, by name. When the partition's record selects declarative memory, deletes the partition's episodes from declarative memory. Returns that it found no records. | Does nothing. |
 
-A purge round calls every store's purge for the partition. When a store reports
-that it deleted records, another round follows. When no store reports that, the
-round calls every store's drop. The long-term memory store's purge reads the
-partition's record, to learn whether the partition uses declarative memory. The
-record is deleted in the drop, after every purge has finished reading it.
+A purge round claims the tombstone of one deleted partition and calls every
+store's purge once. If any purge found records, the round records progress, and
+a later round continues, in the same server process or another. If no purge
+found records, the round calls every store's drop, and the purge of that
+partition is complete. The long-term memory store's purge reads the partition's
+record to learn whether the partition uses declarative memory. The record is
+deleted in the drop, which runs after every purge of the last round.
 
 Event memory has its own partition namespace and registry. Deleting an event
 memory partition by name is one transaction in that registry, and event memory's
-own purge rounds delete the partition's records after event memory's own
-retention. The key is a UUID that no other MemMachine partition has, so deleting
-the event memory partition named for a key deletes the event memory of exactly
-one MemMachine partition.
+own purge rounds then delete the event memory partition's data after event
+memory's own retention. No two MemMachine partitions have the same key, so the
+event memory partition named for a key belongs to one MemMachine partition.
 
-The stores act on every memory that the deployment configures, whether or not
-the memory's `enabled` setting is on. A memory that is configured and disabled
-can hold data that was written while it was enabled, and a deletion deletes that
-data too.
+The stores work on every memory that the deployment configures, including a
+memory whose `enabled` setting is off. A disabled memory can have data that was
+written while it was enabled, and the purge deletes that data too.
 
 ### Creation
 
 The partition manager creates a partition in three steps: it reserves the name
-in the registry, calls every store's create, and confirms the reservation. The
-session data manager's store writes the partition's record under the key, with
-the partition's description and settings. The long-term memory store creates the
-event memory partition, when the deployment configures event memory. Both stores
-do this before the confirmation, while the partition is pending, so every live
-partition has its record and its event memory partition.
+in the registry, calls every store's create, and confirms the reservation.
+Between the reservation and the confirmation the partition is pending. After the
+confirmation it is live. The session data store writes the partition's record
+under the key, with the partition's description and configuration, and the
+long-term memory store creates the event memory partition when the deployment
+configures event memory. Every live partition therefore has its record, and its
+event memory partition when the deployment configures event memory.
 
-A creation under a name that a live partition already holds creates nothing. It
-compares the description and settings in the request with those in the stored
-record. When they are equal, the creation returns the existing partition. When
-they differ, it raises `SessionAlreadyExistsError`.
+A creation under a name that a live partition has creates nothing. It compares
+the configuration in the request with the configuration in the stored record.
+When they are equal, the creation returns the existing partition. When they
+differ, it raises `SessionAlreadyExistsError`. The comparison covers the
+configuration only: the stored description is kept, whatever description the
+request has.
 
-A creation that stops before the confirmation leaves the partition pending, and
-its record may or may not have been written. A pending partition serves no
-request:
+A creation ends before the confirmation in one of two ways. When a step raises,
+the partition manager cancels the reservation: the name is free again, and the
+purge rounds delete what the stores created. When the server process stops
+before it confirms or cancels, the partition stays pending, and its record may
+or may not have been written.
+
+MemMachine treats a pending partition as follows:
 
 - Getting it by name returns no partition.
 - Creating a partition under its name raises the registry's
   `PartitionPendingError`, which reports when the name was reserved.
-- An add or a search under its name waits for the creation, as described below.
+- An add, or a search of episodic memory, under its name waits for the creation,
+  as described below.
 - A list of the organization's partitions includes it, marked as not live (see
   [Listing](#listing)).
+- Deleting it unregisters it (see [Deletion and purge](#deletion-and-purge)).
 
-The registry cannot tell a creation that is still running from one that was
-abandoned. A caller that decides a pending partition was abandoned deletes it,
-and can then create it again. The purge of the deleted partition deletes its
-record, if one was written.
+The registry cannot tell a creation that is running from one that was abandoned.
+Deciding that a pending partition was abandoned is left to the caller, who
+deletes the partition and can then create it again. The drop that completes the
+deleted partition's purge deletes its record, if one was written.
 
-An add or a search under a name that no partition holds creates the partition in
-the same three steps, with the deployment's default settings. When another
-creation holds the name pending, the add or search waits and retries a bounded
-number of times, and raises `PartitionPendingError` if the partition is still
-pending at the last attempt.
+An add, or a search of episodic memory, under a name that no partition has
+creates the partition in the same three steps, with the deployment's default
+configuration. When another creation has the name pending, the add or search
+waits and retries a bounded number of times, and raises `PartitionPendingError`
+if the partition is pending at the last attempt. A search of semantic memory
+alone resolves no partition.
 
-### Requests and fencing
+### Requests and the check after a write
 
 A request resolves its partition's name once, when it starts, and calls the
-components with the key. When no live partition holds the name, the request is
-answered as for a partition that does not exist: a request that lists or counts
-episodes returns none, and a request that updates a partition raises
-`SessionNotFoundError`.
+components with the key. When no live partition has the name, a request that
+lists or counts episodes returns no episodes or a count of zero, and a request
+that updates a partition's configuration raises `SessionNotFoundError`.
 
-A request that writes checks, after its writes, that its partition is still
-registered, and raises `SessionNotFoundError` when the partition was deleted in
-the meantime. A write is therefore acknowledged only if the partition was still
-live after the write. Whatever the refused request wrote stays under the deleted
-partition's key, where no request reads it, until the purge deletes it. A
-request that only reads makes no second check. A deleted partition's data stays
-in place until its purge, so a read that is in flight when the deletion commits
-returns what it would have returned just before the deletion.
+An add, an update of a partition's configuration, and a creation check after
+their writes that the partition is live, and raise `SessionNotFoundError` when
+it was deleted in the meantime. Such a write is therefore reported as successful
+only if the partition was live after the write. What the failed request wrote
+under the key stays there, out of reach of every later request, until the purge
+deletes it. A request that only reads makes no second check. The data under a
+deleted partition's key stays in place until its purge, so a read that is
+running when the unregistration commits returns what it would have returned just
+before.
 
 ### Deletion and purge
 
-Deleting a partition first resolves the name, and raises `SessionNotFoundError`
-when no partition holds it. For a live partition, the deletion then deletes the
-features of the project's semantic sets (see [Semantic
-memory](#semantic-memory)). A pending partition has served no request, so the
-deletion skips that step for it. Last, the deletion unregisters the name.
-Unregistering is one transaction in the registry: when it commits, no request
-resolves the partition, the name is free, and the registry holds a tombstone for
-the partition's UUID.
+A delete request first resolves the name, and raises `SessionNotFoundError` when
+no partition has it. For a live partition, when the deployment configures
+semantic storage, the request then deletes features from semantic memory (see
+[Semantic memory](#semantic-memory)). For a pending partition it skips that
+step. Last, the request unregisters the name. Unregistering is one transaction
+in the registry: when it commits, resolving the name finds no partition, the
+name is free, and the registry has a tombstone for the partition's UUID, which
+marks the data under that UUID's key for purge.
 
-The registry makes a tombstone available to purge rounds once the namespace's
-retention has passed since the deletion. A purge round claims a tombstone,
-purges the partition from every store until no store reports deleted records,
-and then drops it. Every server process runs the namespace's purge rounds in the
-background from the time the process starts. Whichever process claims a
-tombstone finishes that deletion, and a process that stops part way leaves the
-tombstone for another process to claim. A round that fails is retried after the
-registry's backoff.
+The data under the key is deleted later, by purge rounds. The registry makes a
+tombstone claimable once the namespace's retention has passed since the
+unregistration. Every server process runs the namespace's purge rounds in the
+background from the time the process starts, and each round works on one
+tombstone, as [Stores](#stores) describes. The rounds for one tombstone can run
+in different processes, so a process that stops leaves the rest of a purge to
+the others. A round that raises is logged, and the registry makes its tombstone
+claimable again after a backoff.
 
 ### Listing
 
 Listing an organization's partitions calls the registry's
 [`list_partitions`](partition_registry.md#operations) with the organization's id
-followed by `/` as the prefix. The registry returns a partition from the time
-its name is reserved until it is deleted, with whether it is live, so a pending
-partition appears in the list, marked as not live. Listing reads no component.
+followed by `/` as the prefix. The registry returns the pending and the live
+partitions whose names have that prefix, each with whether it is live. Listing
+calls no component.
 
 The API returns all of an organization's partitions in one response. MemMachine
-reads them from the registry in several calls of a fixed size and joins the
-results.
+gets them from the registry in a sequence of calls, each for a fixed number of
+partitions, and concatenates the results.
 
 ### Semantic memory
 
-Semantic memory names its sets by organization, project, and tags. Some of its
-sets belong to one project, and others span every project of an organization.
-Every other component takes one key, and semantic memory takes an organization
-and a project. It keeps no record of which sets exist for a project: a request
-reaches a set by building the set's id from the request's organization, project,
-and tags (#2004). A purge knows only a partition's UUID, so it has no way to
-find the partition's sets.
+Semantic memory is not partitioned by this design. It stores features in sets,
+and it names a set by the organization, optionally the project, and tags. Every
+other component is called with one key, and semantic memory is called with an
+organization and a project. A request finds its sets by building their ids from
+the request's organization, project, and tags, and semantic memory has no
+operation that returns the sets of a project
+([#2004](https://github.com/MemMachine/MemMachine/issues/2004)). A purge knows
+only a partition's UUID, so it cannot find a partition's sets, and semantic
+memory is not one of the stores.
 
-For these reasons semantic memory is not one of the stores, and its sets are not
-tied to one partition: every partition created under the same name uses the same
-sets. To keep one partition's features from reaching the next, the deletion of a
-live partition deletes the features of the project's sets, by the project's
-name, before it unregisters the name. At that point the name still refers to the
-partition being deleted. A deletion by name that ran after the name was free
-would delete the features of a partition created under the same name in the
-meantime.
+A partition and a later partition under the same name therefore use the same
+sets. To limit what the later partition inherits, the delete request for a live
+partition deletes the features of two sets before it unregisters the name: the
+project's default set and the organization's default set. Every project of the
+organization uses the organization's default set, and the features of the
+project's sets that have tags are kept
+([#1732](https://github.com/MemMachine/MemMachine/issues/1732)).
 
-One gap remains. Semantic memory extracts features from episodes in the
-background. Take episodes that were added before the name was unregistered and
-whose features are extracted after the deletion deleted the sets' features.
-Those features stay in the sets, and the next partition created under the same
-name reads them.
+Semantic memory stores its history and citations by episode UUID, and the
+episode store's purge deletes them for the episodes it deletes.
+
+A later partition under the same name can therefore read semantic data that came
+from a deleted partition: features in the project's sets that have tags,
+features that semantic memory extracts after the delete request deleted the two
+default sets' features, and features written through the API's feature
+operations, which take a set id and resolve no partition.
 
 ### Retention
 
-The registry's tables are in the session manager's database, and
-`memmachine-server prepare` creates them there along with the tables of every
-other configured store. The session manager's configuration sets the namespace's
-retention: the time between a partition's deletion and the start of its purge.
-The retention has to be longer than any request takes to finish its writes.
-Every write that was in flight at the deletion has then been stored before the
-purge starts, and the purge deletes it.
+The registry's tables are in the database that the `session_manager`
+configuration names, and `memmachine-server prepare` creates them. The same
+configuration sets the namespace's retention: the time between a partition's
+unregistration and the start of its purge. The retention has to be longer than
+any request takes to finish its writes. A write under the key that was running
+at the unregistration has then finished before the purge starts, and the purge
+deletes it.
 
-A deleted partition's event memory partition is deleted when a purge round
-processes the MemMachine partition. Event memory then keeps that partition's
-records for its own retention. Those records are therefore deleted after both
-retentions have passed, one after the other.
+The long-term memory store's purge deletes a deleted partition's event memory
+partition, and event memory keeps that partition's data for event memory's own
+retention before it deletes it. That data is therefore deleted after the two
+retentions, one after the other.
 
 ## Decisions
 
-- **One UUID identifies everything a partition owns, and the registry mints
-  it.** A partition created again under a name starts empty in every component.
-  A write or a purge that arrives late reaches only the partition it was issued
-  for. The components store a partition's data under the UUID's string and never
-  under the name, so renaming a partition would rewrite no component's data,
-  apart from semantic memory's sets. A store applies its naming rules to the
-  UUID's string, which has one fixed form, and never to text that a caller
-  chose.
-- **The registry decides whether a partition exists.** In the registry a name
-  has a pending partition, a live partition, or no partition, and the name of a
-  deleted partition has none. No request has to handle a partition that is part
-  way through deletion, and a creation under the name of a deleted partition
-  succeeds immediately.
-- **The registry lists the partitions.** The registry records every partition,
+- **One UUID identifies everything a partition stores under the key, and the
+  registry mints it.** A partition created again under a name starts with no
+  data under its key. A write or a purge that was issued for one partition and
+  arrives late reaches only that partition's key. The components named in
+  [Design](#design) store data under the UUID's string and never under the name,
+  so renaming a partition would rewrite none of their data. A store derives the
+  names it needs from the UUID's string, which has one fixed form, and never
+  from text that a caller chose.
+- **The registry decides whether a partition exists.** A name has a pending
+  partition, a live partition, or no partition, and unregistering changes it to
+  no partition in one transaction. No request has to handle a partition that is
+  part way through deletion, and a creation under the name of a deleted
+  partition succeeds immediately.
+- **The registry lists the partitions.** The registry has every partition,
   pending ones included, and the name of every partition of an organization
-  starts with the organization's id. MemMachine therefore keeps no index of its
+  starts with the organization's id. MemMachine therefore keeps no table of its
   own for listing.
-- **The change is confined to the `MemMachine` class and three stores.** The
-  UUID's string is passed in the `session_key` parameter that each component
-  already has, and each store is a thin layer over a component's existing
-  operations.
+- **The components' schemas and existing operations are unchanged.** The key is
+  passed in the `session_key` parameter that each component has, and each store
+  calls a component's operations. Long-term memory's wiring gains two functions,
+  which create and delete the event memory partition for a key.
 - **Event memory manages its own partitions.** MemMachine creates one event
-  memory partition for each MemMachine partition, named for the MemMachine
-  partition's key, and deletes it by that name. Event memory's own registry and
-  purge rounds then delete that partition's records.
-- **A pending partition is reported as pending, and the server never gives up on
-  a creation by itself.** A creation under a pending partition's name raises
-  `PartitionPendingError`, and a list marks the partition as not live. Deciding
-  that a creation was abandoned is the caller's policy: the caller deletes the
-  pending partition. The server holds no timeout for it.
-- **The stores act on every configured memory, whether or not it is enabled.** A
-  disabled memory can hold data that was written while it was enabled, and a
-  deletion deletes that data.
+  memory partition for each MemMachine partition and deletes it by name. Event
+  memory's own registry and purge rounds then delete that partition's data.
+- **A pending partition is reported as pending, and the server sets no time
+  limit on a creation.** A creation under a pending partition's name raises
+  `PartitionPendingError`, and the list of partitions marks the partition as not
+  live. Deciding that a creation was abandoned is left to the caller, who
+  deletes the pending partition.
+- **The stores work on every configured memory, whether or not it is enabled.**
+  A disabled memory can have data that was written while it was enabled, and the
+  purge deletes that data.
 
 ## Alternatives considered
 
 - **The partition's record as the registry**, with provisioning, active, and
-  deleting states on the session data manager's row, and a job table for
-  deletions. This would be a second catalog of partitions and a second way to
-  claim deletion work, beside the partition registry's. A partition being
-  deleted would remain a state that every request handles.
+  deleting states on the record, and a job table for deletions. This would be a
+  second catalog of partitions beside the registry, and a second mechanism for
+  claiming deletion work beside the registry's tombstone claims. A partition
+  being deleted would remain a state that every request handles.
 - **A deletion queue in each process**, with a mark on the partition's record, a
   lease on each deletion, and a periodic rescan for marked partitions. A marked
   partition remains a third state, and its name stays unusable until the last
   deletion step succeeds. A lease protects data only when the code that writes
-  checks the lease's fencing token. The components are addressed by name and
-  accept no token, so a deleter that stalls past its lease can still delete the
-  data of the next partition under the name. Giving every component a token to
-  check would change every component. A purge addressed by UUID needs no lease
-  to be safe, because a UUID never identifies another partition, and the
-  registry's claim on a tombstone keeps two processes from purging one partition
-  at the same time.
+  checks the lease's fencing token, the number that tells the current holder of
+  a lease from an expired one. Components addressed by name take no token, so a
+  process that stalls past its lease could delete the data of the next partition
+  under the name, and giving every component a token to check would change every
+  component. A purge addressed by UUID needs no lease to be safe, because a UUID
+  never identifies a second partition, and the registry's claim on a tombstone
+  keeps two processes from purging one partition at the same time.
 - **Deleting the record in the delete request**, so that the records alone could
   serve as the list of partitions. The records would then be a second source,
   beside the registry, for which partitions exist.
 - **Listing from the records and checking each against the registry.** Every
-  record would hold its partition's name and organization. A listing would read
+  record would store its partition's name and organization. Listing would read
   the registry once for each record. A partition whose creation stopped before
-  its record was written would appear in no list.
+  its record was written would be in no list.
 - **A creation that replaces a pending partition after a wait.** The server
-  would then hold, for every caller, a rule for how long a creation may run
-  before it counts as abandoned.
-- **Deleting the project's semantic features in the purge round, by name.** A
-  purge round runs after the name is free, so it would delete the features of a
-  partition created under the same name after the deletion.
-- **Passing the UUID to semantic memory as the project.** The sets of one
-  project would then be named for the key. Set ids are returned by the API, and
-  they would change every time a partition is created again under the same name.
-  A purge still could not find a partition's sets, because nothing records which
-  sets a partition has.
+  would then set, for every caller, how long a creation may run before it counts
+  as abandoned.
+- **Deleting semantic features in the purge rounds, by name.** A purge round
+  runs after the name is free, so it would delete the features that a later
+  partition under the same name wrote.
+- **Passing the key to semantic memory as the project.** The project's sets
+  would then be named for the key. The API returns set ids, and they would
+  change every time a partition is created again under the same name. A purge
+  could not find a partition's sets even then, because semantic memory has no
+  operation that returns the sets of a project.
 
 ## What this design leaves open
 
-- **Components that hold partitions by UUID natively**, with a UUID column or
-  parameter in place of `session_key`. That changes each component's schema and
-  interface, which this design avoids. Each component changed that way takes the
-  place of its store here.
-- **Semantic sets that belong to one partition.** Every partition created under
-  the same name uses the same sets (see [Semantic memory](#semantic-memory)).
-- **Whether a request other than a creation may create a partition.** An add or
-  a search under a name that no partition holds creates one.
-- **How the components are divided and how MemMachine combines them**: the
-  session data manager holds short-term memory's summary, each process has its
-  own instance cache, and MemMachine itself writes an episode to each memory.
-- **What requests other than a creation and a list should do for a pending
-  partition**, and whether the server should ever delete a pending partition
-  that no caller deletes.
-- **Renaming a partition.** The registry has no rename operation. Semantic sets
-  are named by organization and project, so a rename would also have to rename
-  them.
+- **Components that store partitions by UUID themselves**, with a UUID column or
+  parameter in place of `session_key`. That would change each component's schema
+  and operations. A component changed that way would replace its store here.
+- **Semantic sets that belong to one partition.** Semantic memory is not
+  partitioned by this design (see [Semantic memory](#semantic-memory)).
+- **Whether a request other than a creation creates a partition.** An add, or a
+  search of episodic memory, under a name that no partition has creates one.
+- **How the server's work is divided among the components.** The session data
+  manager stores short-term memory's summary, each process has its own instance
+  cache, and MemMachine itself writes an episode to each memory.
+- **What requests other than a creation and a list do for a pending partition**,
+  and whether the server deletes a pending partition that no caller deletes.
+- **Renaming a partition.** The registry has no rename operation, and semantic
+  sets are named by organization and project.
 - **Paging the API's list of partitions, or limiting how many one request
   returns.** A request returns all of an organization's partitions.
 - **Creating all of a partition's storage before the partition is confirmed.**
   Declarative memory creates a partition's collections and indexes at the
   partition's first write, and semantic memory creates a set at the set's first
   write.
-- **Which word the API and its documentation use for a partition** (#1812).
+- **Which word the API and its documentation use for a partition**
+  ([#1812](https://github.com/MemMachine/MemMachine/issues/1812)).
 
 ## Consequences
 
-- A request reads the registry once before its work. A request that writes reads
-  it once more after its writes.
-- Listing an organization's partitions reads the registry once for each call it
-  makes to `list_partitions`, and reads no component.
-- A list of partitions includes pending partitions. Getting a pending partition
-  by name returns no partition.
-- From the moment a partition's deletion commits, no request reads the
-  partition's data. The data is deleted from storage after the namespace's
-  retention, and the partition's event memory records after event memory's
-  retention as well.
-- A name can be used again as soon as the deletion of its partition commits.
-- Components store the partition's UUID string where they stored the name, and
-  the API's listed episodes report it as `session_key`.
+- A request resolves its partition's name in the registry before it calls the
+  components. An add, an update of a partition's configuration, and a creation
+  read the registry again after their writes.
+- Listing an organization's partitions reads the registry and no component.
+- A list of partitions includes pending partitions, and getting a pending
+  partition by name returns no partition.
+- A request that starts after a partition's unregistration commits reads none of
+  the data under the partition's key. Purge rounds delete that data after the
+  namespace's retention, and event memory deletes the partition's event memory
+  data after its own retention on top of that.
+- A name can be used again as soon as the unregistration of its partition
+  commits.
+- The `session_key` field of a listed episode is the partition's key, the string
+  of a UUID.
 - A project whose `org_id/project_id` the registry refuses as a partition name
   cannot be created.
-- Every partition created under the same name uses the same semantic sets.
+- Semantic data is shared by every partition created under the same name, and
+  the organization's default set by every project of the organization.
