@@ -879,10 +879,15 @@ differs where a store is remote:
   same state of the registry. The registry would keep the old version of every
   row that changes for as long as a listing may continue, and a cursor would
   stop working when the registry discards those versions.
-- **Matching the prefix with a pattern** (`LIKE`). The caller's prefix would
-  need its wildcard characters escaped. On SQLite a pattern matches without
-  regard to case. On PostgreSQL a pattern can use the primary key only when the
-  column has the `C` collation, which the range read needs as well.
+- **Matching the prefix with a pattern** (`LIKE`). PostgreSQL turns a prefix
+  pattern into the same range of the primary key that `list_partitions` reads,
+  but only when the column has the `C` collation and the planner knows the
+  pattern's value. A prepared statement's generic plan does not know the value,
+  and the read then scans every name of the namespace. On SQLite a pattern
+  matches without regard to case, so it returns names that do not start with the
+  prefix. A pattern also needs the wildcard characters in the caller's prefix
+  escaped. Reading the range directly gives the same result on both databases
+  under every plan.
 - **An opaque continuation token in place of `after`.** A token could carry more
   than a name, for example a position that skips the rest of a group, or the
   snapshot to read, and the registry could change what a token contains without
