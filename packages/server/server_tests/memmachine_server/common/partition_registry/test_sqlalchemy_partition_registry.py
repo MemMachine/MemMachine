@@ -55,9 +55,10 @@ PURGE_LEASE = timedelta(minutes=5)
 # A partition name of the maximum length in bytes, with characters no
 # identifier allows.
 ANY_CHARACTERS_NAME = "Session/ID-1 ü".ljust(254, "x")
-# Names whose order by their UTF-8 bytes is not a locale's order, with the
-# characters a pattern match treats specially.
-LISTED_NAMES = [
+# Names that sort differently by their UTF-8 bytes than under a locale's
+# collation, which weighs case, accents, and punctuation. Some contain `%` or
+# `_`.
+REGISTERED_NAMES = [
     "ORG/a",
     "or",
     "org",
@@ -107,7 +108,7 @@ async def _registry(
 async def _listed(
     registry: SQLAlchemyPartitionRegistry, *, prefix: str = "", limit: int = 3
 ) -> list[ListedPartition]:
-    """Every partition a listing by a prefix answers, read `limit` at a time."""
+    """Every partition with a prefix, read by a listing of `limit` partitions per call."""
     listed: list[ListedPartition] = []
     after: str | None = None
     while True:
@@ -2076,7 +2077,7 @@ async def test_random_operation_sequences_agree_with_a_model(
 
 
 @pytest.mark.asyncio
-async def test_a_listing_returns_the_namespaces_pending_and_live_partitions(
+async def test_list_partitions_returns_the_namespaces_pending_and_live_partitions(
     sqlalchemy_engine, partition_namespace
 ):
     registry = await _registry(sqlalchemy_engine, partition_namespace)
@@ -2103,17 +2104,17 @@ async def test_a_listing_returns_the_namespaces_pending_and_live_partitions(
 @pytest.mark.parametrize(
     "prefix", ["", "org", "org/", "org_", "org%", "ORG", "ó", "orgs", "org/a"]
 )
-async def test_a_listing_returns_the_names_with_its_prefix_ordered_by_their_bytes(
+async def test_a_listing_returns_the_names_with_its_prefix_sorted_by_their_bytes(
     sqlalchemy_engine, partition_namespace, prefix
 ):
     registry = await _registry(sqlalchemy_engine, partition_namespace)
-    for name in LISTED_NAMES:
+    for name in REGISTERED_NAMES:
         await registry._reserve(name)
 
     listed = await _listed(registry, prefix=prefix)
 
     assert [partition.partition_name for partition in listed] == sorted(
-        (name for name in LISTED_NAMES if name.startswith(prefix)), key=str.encode
+        (name for name in REGISTERED_NAMES if name.startswith(prefix)), key=str.encode
     )
 
 
@@ -2137,7 +2138,8 @@ async def test_a_listing_returns_the_names_with_its_prefix_ordered_by_their_byte
             ["z", "\U0010ffff", "\U0010ffffa"],
             ["\U0010ffff", "\U0010ffffa"],
         ),
-        # Prefixes whose range ends at a noncharacter or in the next plane.
+        # Prefixes whose range end is a noncharacter, or a character with a longer
+        # encoding.
         (
             "p\ufffd",
             ["p\ufffc", "p\ufffd", "p\ufffda", "p\ufffe"],
@@ -2155,7 +2157,7 @@ async def test_a_listing_returns_the_names_with_its_prefix_ordered_by_their_byte
         ),
     ],
 )
-async def test_a_listing_ends_at_the_last_name_with_its_prefix(
+async def test_list_partitions_returns_only_the_names_with_its_prefix(
     sqlalchemy_engine, partition_namespace, prefix, names, expected
 ):
     registry = await _registry(sqlalchemy_engine, partition_namespace)
@@ -2167,8 +2169,9 @@ async def test_a_listing_ends_at_the_last_name_with_its_prefix(
     assert [partition.partition_name for partition in listed] == expected
 
 
-# The lowest and highest character of each UTF-8 length, the characters on
-# both sides of the surrogates, and the two highest code points.
+# The lowest and highest character of each encoded length in UTF-8, the
+# characters on both sides of the surrogates, and the two highest code points.
+# U+0001 stands for the lowest character, since no name contains U+0000.
 BOUNDARY_CHARACTERS = [
     "\x01",
     "\x7f",
@@ -2214,7 +2217,7 @@ def test_a_prefixs_range_end_bounds_exactly_the_strings_with_the_prefix():
         ("q", []),
     ],
 )
-async def test_a_listing_after_a_name_returns_the_names_with_its_prefix_past_it(
+async def test_list_partitions_after_a_name_returns_the_names_with_its_prefix_that_sort_after_it(
     sqlalchemy_engine, partition_namespace, after, expected
 ):
     registry = await _registry(sqlalchemy_engine, partition_namespace)
@@ -2227,7 +2230,7 @@ async def test_a_listing_after_a_name_returns_the_names_with_its_prefix_past_it(
 
 
 @pytest.mark.asyncio
-async def test_a_listing_continues_after_a_name_deleted_since(
+async def test_a_listing_continues_after_its_cursors_partition_is_deleted(
     sqlalchemy_engine, partition_namespace
 ):
     registry = await _registry(sqlalchemy_engine, partition_namespace)
@@ -2255,7 +2258,7 @@ async def test_a_listing_continues_after_a_name_deleted_since(
         {"after": "x" * 256, "limit": 1},
     ],
 )
-async def test_a_listing_refuses_arguments_outside_its_bounds(
+async def test_list_partitions_refuses_invalid_arguments(
     sqlalchemy_engine, partition_namespace, arguments
 ):
     registry = await _registry(sqlalchemy_engine, partition_namespace)
@@ -2266,7 +2269,7 @@ async def test_a_listing_refuses_arguments_outside_its_bounds(
 
 
 @pytest.mark.asyncio
-async def test_a_listing_with_a_limit_of_zero_returns_no_partitions(
+async def test_list_partitions_with_a_limit_of_zero_returns_no_partitions(
     sqlalchemy_engine, partition_namespace
 ):
     registry = await _registry(sqlalchemy_engine, partition_namespace)
