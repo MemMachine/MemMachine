@@ -149,7 +149,7 @@ class PartitionRegistry(ABC):
     async def resolve(self, partition_name: str) -> Registration | None: ...
 
     async def list_partitions(
-        self, *, prefix: str = "", after: str | None = None, limit: int
+        self, *, limit: int, prefix: str = "", after: str | None = None
     ) -> list[ListedPartition]: ...
     async def unregister(self, partition_name: str) -> None: ...
     async def claim_tombstone(self) -> TombstoneClaim | None: ...
@@ -202,7 +202,7 @@ class PartitionManager:
     async def resolve_partition(self, partition_name: str) -> Registration | None: ...
 
     async def list_partitions(
-        self, *, prefix: str = "", after: str | None = None, limit: int
+        self, *, limit: int, prefix: str = "", after: str | None = None
     ) -> list[ListedPartition]: ...
     async def delete_partition(self, partition_name: str) -> None: ...
     async def run_purge_round(self) -> bool: ...
@@ -412,7 +412,7 @@ the first:
 When the conditional write matches nothing, a read in the same transaction
 tells a live partition from a gone one.
 
-**`list_partitions(*, prefix, after, limit) -> list[ListedPartition]`**
+**`list_partitions(*, limit, prefix, after) -> list[ListedPartition]`**
 (`_list_partitions`). Returns the namespace's registered partitions, pending and
 live, whose names start with `prefix`. The partitions are ordered by their
 names' UTF-8 bytes, and a call returns at most `limit` of them. When `after` is

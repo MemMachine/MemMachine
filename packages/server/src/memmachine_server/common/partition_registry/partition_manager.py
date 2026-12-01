@@ -118,9 +118,9 @@ class PartitionManager:
     async def list_partitions(
         self,
         *,
+        limit: int,
         prefix: str = "",
         after: str | None = None,
-        limit: int,
     ) -> list[ListedPartition]:
         """
         List the namespace's partitions, pending and live, whose names start with a prefix.
@@ -128,6 +128,8 @@ class PartitionManager:
         The result reflects the registry at a single point in time.
 
         Args:
+            limit (int):
+                Maximum number of partitions to return.
             prefix (str):
                 Only partitions whose names start with this string are
                 returned. The empty string matches every partition
@@ -137,8 +139,6 @@ class PartitionManager:
                 returned. The name does not have to be registered.
                 If None, the call starts at the first name that has the
                 prefix (default: None).
-            limit (int):
-                Maximum number of partitions to return.
 
         Returns:
             list[ListedPartition]:
