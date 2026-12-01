@@ -126,9 +126,7 @@ def test_create_project(client, mock_memmachine):
     assert response_detail["trace"] == ""
 
 
-def test_create_project_another_creation_holds_pending_answers_409(
-    client, mock_memmachine
-):
+def test_create_project_under_a_pending_project_returns_409(client, mock_memmachine):
     mock_memmachine.create_session.side_effect = PartitionPendingError(
         "memmachine", "test_org/test_proj", datetime(2026, 1, 2, tzinfo=UTC)
     )
@@ -139,7 +137,7 @@ def test_create_project_another_creation_holds_pending_answers_409(
 
     assert response.status_code == 409
     response_detail = response.json()["detail"]
-    assert response_detail["message"] == "Project is being created"
+    assert response_detail["message"] == "Project creation has not completed"
     assert response_detail["exception"] == "PartitionPendingError"
     assert "pending since 2026-01-02" in response_detail["internal_error"]
     assert response_detail["trace"] == ""
@@ -442,7 +440,7 @@ def test_add_memories_refuses_an_invalid_argument_with_422(client, mock_memmachi
     assert "userId" in response.json()["detail"]["internal_error"]
 
 
-def test_add_memories_to_a_project_deleted_meanwhile_answers_404(
+def test_add_memories_to_a_project_deleted_meanwhile_returns_404(
     client, mock_memmachine
 ):
     payload = {
