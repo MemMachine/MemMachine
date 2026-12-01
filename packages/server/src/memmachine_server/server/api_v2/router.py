@@ -173,7 +173,9 @@ async def create_project(
     except SessionAlreadyExistsError as e:
         raise RestError(code=409, message="Project already exists", ex=e) from e
     except PartitionPendingError as e:
-        raise RestError(code=409, message="Project is being created", ex=e) from e
+        raise RestError(
+            code=409, message="Project creation has not completed", ex=e
+        ) from e
     except ValueError as e:
         raise RestError(
             code=500, message="server internal error: " + str(e), ex=e

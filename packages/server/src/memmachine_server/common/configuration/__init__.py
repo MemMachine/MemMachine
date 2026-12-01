@@ -89,9 +89,7 @@ class SessionManagerConf(YamlSerializableMixin):
         gt=0,
         description=(
             "Seconds between a session's deletion and the start of its purge. "
-            "It must be longer than any request takes to finish its writes, so "
-            "that the purge deletes every write that was in flight at the "
-            "deletion"
+            "It must be longer than any request takes to finish its writes"
         ),
     )
 

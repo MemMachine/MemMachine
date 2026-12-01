@@ -250,7 +250,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
       | Parameter | Description                                                                 | Default    |
       |-----------|-----------------------------------------------------------------------------|------------|
       | `database`| The ID of a database defined in `resources.databases` for session data storage. | *Required* |
-      | `tombstone_retention_seconds` | Seconds between a project's deletion and the start of its purge. No request can reach the project once it is deleted. | `86400` |
+      | `tombstone_retention_seconds` | Seconds between a project's deletion and the start of the purge that deletes its stored data. It must be longer than any request takes to finish its writes. | `86400` |
     </Accordion>
 
   <Accordion title="Server">

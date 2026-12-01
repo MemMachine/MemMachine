@@ -110,19 +110,16 @@ ALL_MEMORY_TYPES: Final[list[MemoryType]] = list(MemoryType)
 _PARTITION_NAMESPACE = "memmachine"
 """The partition namespace MemMachine owns, the same in every deployment.
 
-It never changes: the registry finds a partition's registration by the
-namespace and the name, so a partition registered under one namespace is not
-found under another.
+The registry finds a partition by its namespace and its name, so the
+namespace stays the same for the registered partitions to stay findable.
 """
 
-# How many times `_get_or_create_partition` tries,
-# _GET_OR_CREATE_RETRY_DELAY_SECONDS apart, before it gives up. It gives up
-# on a partition that stays pending, and on a name under which other callers
-# keep creating and deleting partitions.
+# Maximum number of attempts to get or create a partition, and the seconds
+# between two attempts.
 _MAX_GET_OR_CREATE_ATTEMPTS = 10
 _GET_OR_CREATE_RETRY_DELAY_SECONDS = 1
 
-# How many sessions `search_sessions` asks the registry for in each call.
+# Number of partitions requested from the registry in one listing call.
 _SESSION_LIST_PAGE_SIZE = 1000
 
 
@@ -405,20 +402,21 @@ class MemMachine:
         create_session_record: Callable[[str], Awaitable[None]] | None = None,
     ) -> PartitionManager:
         """
-        Build the partition manager of MemMachine's partition namespace.
+        Build a partition manager for MemMachine's partition namespace.
 
-        A session is a partition of the namespace, and the partition's name
-        is the session key. Every component stores a session's data under
-        the string of the partition's UUID, so a session created again under
-        the same session key shares no data with the session deleted before
-        it.
+        A session is a partition of the namespace. The partition's name is
+        the session key, and the string of the partition's UUID is the
+        partition key, under which the components store the session's data.
 
-        Every call builds stores over the same components. The partition
-        managers of every process, and the purge rounds that the resource
-        manager runs in the background, therefore purge and drop the same
-        data. A manager that creates a partition is built with
-        `create_session_record`, the function that writes the partition's
-        record.
+        The first call in a process starts the namespace's registry and its
+        background purge rounds.
+
+        Args:
+            create_session_record:
+                Writes the record of a partition being created, under the
+                partition key passed to it. If None, the manager cannot
+                create a partition: its session data store raises
+                RuntimeError (default: None).
         """
         episode_store = EpisodePartitionedStore(self._resources)
         long_term_memory_store = LongTermMemoryPartitionedStore(self._resources)
@@ -453,8 +451,8 @@ class MemMachine:
         """
         Return the live partition registered under a session key, or None.
 
-        None is returned when no partition holds the key, when the partition
-        that holds the key is pending, and when the registry refuses the key
+        Returns None if no partition has the session key, if the partition
+        that has it is pending, or if the registry refuses the session key
         as a partition name.
         """
         partition_manager = await self._partition_manager()
@@ -465,26 +463,22 @@ class MemMachine:
 
     async def _get_or_create_partition(self, session_key: str) -> Registration:
         """
-        Return the live partition registered under a session key, creating the partition when no partition holds the key.
+        Return the live partition registered under a session key, creating it if no partition has the session key.
 
-        Each attempt reads the registry and acts on what it finds. A live
-        partition is returned. A pending partition belongs to another
-        creation, so the call waits and tries again. When no partition holds
-        the key, the call creates one with the deployment's default settings
-        and reads the registry again. The call also tries again when its
-        creation finds that another caller took the key first, and when the
-        partition is deleted during the creation or before the second read.
-        The number of attempts is bounded.
+        A partition created here has the deployment's default configuration.
+        If another creation has the session key pending, this waits and
+        retries a bounded number of times.
 
         Raises:
             ValueError:
                 If the registry refuses the session key as a partition name.
             PartitionPendingError:
-                If, at the last attempt, the partition was still pending
-                under another creation.
+                If the partition is pending under another creation at the
+                last attempt.
             PartitionCreateAttemptsExhaustedError:
-                If, at the last attempt, another caller took the key first
-                or deleted the partition.
+                If the registry gave up creating the partition, or if every
+                attempt was interrupted by a concurrent creation or deletion
+                under the same session key.
 
         """
         partition_manager = await self._partition_manager()
@@ -520,7 +514,7 @@ class MemMachine:
         registration: Registration, session_key: str
     ) -> None:
         """
-        Raise if the session's partition has been deleted since the registration was resolved.
+        Check that a registration's partition has not been deleted.
 
         Raises:
             SessionNotFoundError: If the partition has been deleted.
@@ -565,9 +559,9 @@ class MemMachine:
         """
         if self._started:
             return
-        # Starts the registry of MemMachine's partition namespace and the
-        # namespace's purge rounds, so this process purges deleted
-        # partitions from the time it starts.
+        # This call starts the registry of MemMachine's partition namespace
+        # and the namespace's background purge rounds, so this process purges
+        # deleted partitions from the time it starts.
         await self._partition_manager()
         self._started = True
 
@@ -669,9 +663,9 @@ class MemMachine:
         Create and persist a new session.
 
         Creates the session's partition and writes the session's record
-        under the partition's key. When a live partition already holds the
-        session key, the existing session is returned if the request's
-        description and configuration match the stored record.
+        under the partition key. If a live partition already has the session
+        key, the existing session is returned when `user_conf` resolves to
+        the configuration in its stored record.
 
         Args:
             session_key: Unique identifier for the session.
@@ -685,11 +679,11 @@ class MemMachine:
             InvalidArgumentError:
                 If the registry refuses the session key as a partition name.
             PartitionPendingError:
-                If another creation reserved the session key and has not
-                completed. A caller that decides the other creation was
-                abandoned deletes the session and creates it again.
+                If another creation has reserved the session key and has
+                not completed.
             SessionAlreadyExistsError:
-                If the stored session data conflicts with the request.
+                If a live partition has the session key and its stored
+                configuration differs from the one `user_conf` resolves to.
             SessionNotFoundError:
                 If the session was deleted while it was being created.
 
@@ -700,8 +694,9 @@ class MemMachine:
 
         partition_manager = await self._partition_manager()
         try:
-            # When a partition already holds the key, that partition is live
-            # or pending, and resolving the key tells which.
+            # A partition that already has the session key is live or
+            # pending. Resolving the session key returns a live partition and
+            # raises for a pending one.
             with contextlib.suppress(PartitionAlreadyExistsError):
                 await self._create_partition(
                     session_key, description=description, user_conf=user_conf
@@ -714,8 +709,8 @@ class MemMachine:
         partition_key = str(registration.partition_uuid)
 
         try:
-            # When the partition was already live, this compares the stored
-            # record with the request.
+            # For a partition that was already live, this compares the
+            # stored configuration with `user_conf`.
             await self._create_or_validate_session_record(
                 partition_key, description=description, user_conf=user_conf
             )
@@ -768,14 +763,12 @@ class MemMachine:
         user_conf: EpisodicMemoryConfPartial | None,
     ) -> None:
         """
-        Write a session's record under its partition's key, or accept a record already stored there.
-
-        A record already stored is accepted when its description and
-        configuration match the request.
+        Write a session's record under its partition key, or check the record already stored there.
 
         Raises:
             SessionAlreadyExistsError:
-                If a record is already stored and differs from the request.
+                If a record is already stored and its configuration differs
+                from the one `user_conf` resolves to.
 
         """
         session_data_manager = await self._resources.get_session_data_manager()
@@ -827,16 +820,15 @@ class MemMachine:
 
     async def delete_session(self, session_data: SessionData) -> None:
         """
-        Delete all data associated with a session.
+        Delete a session.
 
-        For a live session, the features of the session's semantic sets are
-        deleted first, while the session key still refers to this session.
-        Semantic sets are named by organization and project, so a later
-        session under the same key uses the same sets. The session's
-        partition is then unregistered, in one transaction. Once this
-        returns, no request resolves the session and its session key is
-        free. The namespace's purge rounds delete the session's data after
-        the retention has passed.
+        For a live session, when semantic storage is configured, the
+        features of the project's default semantic set and of the
+        organization's default semantic set are deleted first. The session's
+        partition is then unregistered, in one transaction: once this
+        returns, a request that resolves the session key finds no session,
+        and the session key is free. The data stored under the partition key
+        is deleted afterward, by the namespace's purge rounds.
 
         Args:
             session_data: Session context providing the session key.
@@ -856,8 +848,9 @@ class MemMachine:
         except ValueError as err:
             raise SessionNotFoundError(session_data.session_key) from err
         except PartitionPendingError:
-            # A pending partition is unregistered below, as a live one is. It
-            # has served no request, so it has no semantic features to delete.
+            # The partition is pending. No episode was added to it, so
+            # semantic memory extracted no features from it, and it is
+            # unregistered below.
             pass
         else:
             if registration is None:
@@ -871,20 +864,19 @@ class MemMachine:
 
     async def search_sessions(self, prefix: str = "") -> list[ListedPartition]:
         """
-        List the sessions, pending and live, whose keys start with a prefix.
+        List the sessions, pending and live, whose session keys start with a prefix.
 
-        A session is listed from the time its key is reserved until the
-        session is deleted. The sessions are read from the registry in
-        several calls, so a session created or deleted while this runs may
-        or may not be returned.
+        The sessions are read from the registry in several calls, so a
+        session created or deleted while this runs may or may not be
+        returned.
 
         Args:
-            prefix: Only sessions whose keys start with this string are
-                returned. The empty string matches every session.
+            prefix: Only sessions whose session keys start with this string
+                are returned.
 
         Returns:
             One `ListedPartition` for each session, in ascending order of
-            the sessions' keys' UTF-8 bytes.
+            the session keys' UTF-8 bytes.
 
         Raises:
             ValueError: If the registry refuses the prefix.
@@ -1424,7 +1416,7 @@ class MemMachine:
             episode_storage = await self._resources.get_episode_storage()
             registration = await self._live_partition(session_data.session_key)
             if registration is None:
-                # No live session holds the session key, so there are no
+                # No live session has the session key, so there are no
                 # episodes to return.
                 episodic_result = []
             else:
@@ -2065,10 +2057,10 @@ async def prepare_memmachine_partition_registry(
     resource_manager: ResourceManagerImpl,
 ) -> None:
     """
-    Prepare the registry of MemMachine's partition namespace.
+    Create the tables of the registry of MemMachine's partition namespace.
 
-    Run it before any server starts, while no server is using the session
-    manager's database.
+    Run it before any server starts, while no server is using the database
+    that the `session_manager` configuration names.
     """
     session_manager = resource_manager.config.session_manager
     partition_registry = await resource_manager.build_partition_registry(
