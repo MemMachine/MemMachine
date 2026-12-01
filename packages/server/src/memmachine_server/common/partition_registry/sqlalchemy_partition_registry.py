@@ -88,9 +88,9 @@ class PartitionRow(BasePartitionRegistry):
     partition_namespace: MappedColumn[str] = mapped_column(
         String(_PARTITION_NAMESPACE_MAX_BYTES), primary_key=True
     )
-    # Sorted by its UTF-8 bytes, which `list_partitions` relies on.
-    # PostgreSQL needs the `C` collation for that. SQLite's default
-    # collation already compares bytes.
+    # Names are sorted by their UTF-8 bytes, which the range read in
+    # `_list_partitions` depends on. PostgreSQL needs the `C` collation for
+    # that. SQLite's default collation already compares bytes.
     partition_name: MappedColumn[str] = mapped_column(
         String(_PARTITION_NAME_MAX_BYTES).with_variant(
             String(_PARTITION_NAME_MAX_BYTES, collation="C"), "postgresql"
@@ -399,10 +399,9 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
         self, prefix: str, after: str | None, limit: int
     ) -> list[ListedPartition]:
         # The name column is sorted by UTF-8 bytes, so the names that start
-        # with the prefix are one contiguous range of the primary key: from
-        # the prefix up to, and not including, `range_end`. The read starts
-        # at the prefix, or just after `after` when `after` is at or beyond
-        # the prefix.
+        # with the prefix are one contiguous range of the primary key. The
+        # range runs from the prefix up to, and not including, `range_end`,
+        # or to the namespace's last name when the prefix has no range end.
         conditions = [
             PartitionRow.partition_namespace == self._partition_namespace,
             PartitionRow.partition_name > after
@@ -720,9 +719,9 @@ def _prefix_range_end(prefix: str) -> str | None:
     for the empty prefix and for a prefix made only of U+10FFFF, the highest
     code point.
     """
-    # Walk back to the last code point that has a next scalar value.
-    # Replacing it with that value, and dropping the U+10FFFF code points
-    # after it, gives the first string past every string with the prefix.
+    # The code points after the last one that has a next scalar value are
+    # all U+10FFFF. The result sorts after every string with the prefix
+    # without them, so they are dropped.
     for index in reversed(range(len(prefix))):
         next_scalar_value = _next_scalar_value(prefix[index])
         if next_scalar_value is not None:
@@ -732,11 +731,11 @@ def _prefix_range_end(prefix: str) -> str | None:
 
 def _next_scalar_value(scalar_value: str) -> str | None:
     """
-    The Unicode scalar value after a given one, or None after the highest.
+    The Unicode scalar value after a given one, or None if the given one is U+10FFFF, the highest.
 
     The scalar values are the code points other than the surrogates, and are
-    exactly the code points that UTF-8 encodes. Each is given and returned
-    as a string of one code point.
+    exactly the code points that UTF-8 encodes. The argument and the result
+    are each a string of one code point.
     """
     code_point = ord(scalar_value) + 1
     if code_point > sys.maxunicode:

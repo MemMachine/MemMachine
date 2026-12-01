@@ -377,25 +377,26 @@ class PartitionRegistry(ABC):
         """
         List the registered partitions, pending and live, whose names start with a prefix.
 
-        The result reflects the registry at a single point in time.
+        The partitions returned are those registered at a single point in
+        time during the call, each with its `live` as of that time.
 
         Args:
             limit (int):
                 Maximum number of partitions to return.
             prefix (str):
                 Only partitions whose names start with this string are
-                returned. The empty string matches every partition
-                (default: "").
+                returned (default: "").
             after (str | None):
                 Only partitions whose names sort after this name are
-                returned. The name does not have to be registered.
-                If None, the call starts at the first name that has the
-                prefix (default: None).
+                returned. Any valid partition name is accepted, registered
+                or not. If None, the result begins with the first partition
+                that has the prefix (default: None).
 
         Returns:
             list[ListedPartition]:
                 The matching partitions, in ascending order of their names'
-                UTF-8 bytes.
+                UTF-8 bytes. If more than `limit` match, the first `limit`
+                in that order are returned.
 
         Raises:
             ValueError:
@@ -426,11 +427,11 @@ class PartitionRegistry(ABC):
         Called by `list_partitions` with validated arguments: a prefix that
         is empty or a valid partition name, an `after` that is None or a
         valid partition name, and a limit of at least 1. It is called
-        concurrently with any other call on any process. The result reflects
-        the registry at a single point in time, and includes every
-        reservation, confirmation, and deletion committed before the call.
-        Names are compared and sorted by their UTF-8 bytes. It only reads,
-        so a call that raises changes nothing.
+        concurrently with any other call on any process. The partitions
+        returned are those registered at a single point in time, which
+        reflects every reservation, confirmation, and deletion committed
+        before the call. Names are compared and sorted by their UTF-8 bytes.
+        It only reads, so a call that raises changes nothing.
 
         Args:
             prefix (str):
@@ -438,16 +439,16 @@ class PartitionRegistry(ABC):
                 returned.
             after (str | None):
                 Only partitions whose names sort after this name are
-                returned. If None, the call starts at the first name that
-                has the prefix.
+                returned. If None, the result begins with the first
+                partition that has the prefix.
             limit (int):
                 Maximum number of partitions to return.
 
         Returns:
             list[ListedPartition]:
                 The matching partitions, in ascending order of their names'
-                UTF-8 bytes. When more than `limit` match, the first `limit`
-                of them.
+                UTF-8 bytes. If more than `limit` match, the first `limit`
+                in that order are returned.
         """
         raise NotImplementedError
 
