@@ -1,6 +1,7 @@
 """The SQLAlchemy partition registry of one partition namespace: creation arbitrated by the database, deletion queued, purge claimed."""
 
 import asyncio
+import itertools
 import logging
 import random
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
@@ -44,6 +45,7 @@ from memmachine_server.common.partition_registry.sqlalchemy_partition_registry i
     PurgeQueueRow,
     SQLAlchemyPartitionRegistry,
     SQLAlchemyPartitionRegistryParams,
+    _prefix_range_end,
 )
 from memmachine_server.common.sql import enable_sqlite_explicit_begin
 
@@ -2163,6 +2165,41 @@ async def test_a_listing_ends_at_the_last_name_with_its_prefix(
     listed = await registry.list_partitions(prefix=prefix, limit=100)
 
     assert [partition.partition_name for partition in listed] == expected
+
+
+# The lowest and highest character of each UTF-8 length, the characters on
+# both sides of the surrogates, and the two highest code points.
+BOUNDARY_CHARACTERS = [
+    "\x01",
+    "\x7f",
+    "\x80",
+    "\u07ff",
+    "\u0800",
+    "\ud7ff",
+    "\ue000",
+    "\uffff",
+    "\U00010000",
+    "\U0010fffe",
+    "\U0010ffff",
+]
+
+
+def test_a_prefixs_range_end_bounds_exactly_the_strings_with_the_prefix():
+    strings = [
+        "".join(characters)
+        for length in range(4)
+        for characters in itertools.product(BOUNDARY_CHARACTERS, repeat=length)
+    ]
+    encoded = {string: string.encode() for string in strings}
+
+    for prefix in (string for string in strings if len(string) <= 2):
+        range_end = _prefix_range_end(prefix)
+        encoded_range_end = None if range_end is None else range_end.encode()
+        for string in strings:
+            in_range = encoded[prefix] <= encoded[string] and (
+                encoded_range_end is None or encoded[string] < encoded_range_end
+            )
+            assert in_range == string.startswith(prefix), (prefix, string)
 
 
 @pytest.mark.asyncio
