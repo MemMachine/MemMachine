@@ -75,15 +75,17 @@ async def test_creating_a_partition_writes_its_record_under_its_key(resource_man
 
 
 @pytest.mark.asyncio
-async def test_a_store_built_without_a_record_refuses_to_create_a_partition(
+async def test_a_session_data_store_built_without_a_record_writer_raises_on_create(
     resource_manager,
 ):
-    with pytest.raises(RuntimeError, match="without a session record"):
+    with pytest.raises(
+        RuntimeError, match="without a function that writes session records"
+    ):
         await SessionDataPartitionedStore(resource_manager).create_partition(uuid4())
 
 
 @pytest.mark.asyncio
-async def test_a_partitions_record_is_left_to_the_drop(resource_manager):
+async def test_the_session_data_stores_purge_deletes_nothing(resource_manager):
     store = SessionDataPartitionedStore(resource_manager)
 
     assert await store.purge_partition(uuid4()) is False
@@ -114,7 +116,7 @@ async def test_a_purge_deletes_one_batch_of_the_partitions_episodes(resource_man
 
 
 @pytest.mark.asyncio
-async def test_a_purge_that_finds_no_episodes_reports_none(resource_manager):
+async def test_a_purge_that_finds_no_episodes_returns_false(resource_manager):
     episode_storage = resource_manager.get_episode_storage.return_value
     episode_storage.get_episode_ids.return_value = []
 
@@ -201,7 +203,7 @@ async def test_a_purge_deletes_a_partitions_event_memory_storage(
 
 
 @pytest.mark.asyncio
-async def test_a_purge_deletes_the_declarative_memory_a_partitions_record_selects(
+async def test_a_purge_deletes_declarative_episodes_when_the_record_selects_declarative_memory(
     resource_manager, long_term_memory_storage
 ):
     partition_uuid = uuid4()

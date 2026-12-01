@@ -45,7 +45,7 @@ async def _wait_for_history(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("semantic_enabled", [True, False])
-async def test_delete_session_clears_semantic_history_and_citations(
+async def test_a_deleted_sessions_purge_clears_its_semantic_history_and_citations(
     memmachine: MemMachine,
     semantic_enabled: bool,
 ) -> None:
@@ -116,8 +116,8 @@ async def test_delete_session_clears_semantic_history_and_citations(
         await memmachine.delete_session(session_data)
         deleted = True
 
-        # The session is unreachable and its project's features are deleted
-        # when the deletion returns.
+        # Once delete_session has returned, getting the session returns
+        # None, and the features of its default semantic sets are deleted.
         assert await memmachine.get_session(session_key) is None
         assert await semantic_storage.get_feature(project_feature_id) is None
 

@@ -199,7 +199,7 @@ async def partition_registry(tmp_path):
 
 @pytest.fixture
 def partitioned_store(monkeypatch) -> NonCallableMagicMock:
-    """The one store MemMachine builds its partition manager over, in place of its three."""
+    """One store double that takes the place of all three of MemMachine's partitioned stores."""
     store = create_autospec(PartitionedStore, instance=True)
     store.purge_partition.return_value = False
     for name in (
@@ -1598,7 +1598,8 @@ async def test_a_sessions_record_is_written_while_its_partition_is_pending(
 
     await machine.create_session("alpha", description="demo")
 
-    # Written by the creation, then checked once the partition is live.
+    # The creation writes the record while the partition is pending, and
+    # `create_session` compares it once the partition is live.
     assert states == ["pending", "live"]
     partition_key = await _partition_key(partition_registry, "alpha")
     for call in session_manager.create_or_validate_session.await_args_list:
@@ -1626,7 +1627,7 @@ async def test_creating_a_session_whose_partition_is_live_checks_its_record(
 
 
 @pytest.mark.asyncio
-async def test_creating_a_session_another_creation_holds_pending_raises_pending(
+async def test_creating_a_session_whose_key_is_pending_raises_partition_pending(
     minimal_conf, patched_resource_manager, partition_registry
 ):
     machine, session_manager = _session_machine(minimal_conf, patched_resource_manager)
@@ -1640,7 +1641,7 @@ async def test_creating_a_session_another_creation_holds_pending_raises_pending(
 
 
 @pytest.mark.asyncio
-async def test_a_stored_record_that_conflicts_names_the_session_not_its_partition(
+async def test_a_conflicting_stored_record_is_reported_with_the_session_key(
     minimal_conf, patched_resource_manager
 ):
     machine, session_manager = _session_machine(minimal_conf, patched_resource_manager)
@@ -1696,7 +1697,8 @@ async def test_deleting_a_session_frees_its_key_for_a_session_with_another_parti
     await machine.delete_session(DummySessionData("alpha"))
 
     assert await machine.get_session("alpha") is None
-    # The record stays for the partition's purge, under the deleted key.
+    # The record stays under the deleted partition's key until the drop
+    # that completes the partition's purge.
     session_manager.delete_session.assert_not_awaited()
 
     await machine.create_session("alpha")
@@ -1727,7 +1729,7 @@ async def test_deleting_a_pending_session_frees_its_key(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("enabled", [True, False])
-async def test_deleting_a_session_deletes_its_projects_semantic_sets_before_freeing_its_key(
+async def test_deleting_a_session_deletes_semantic_features_before_unregistering_it(
     minimal_conf, patched_resource_manager, partition_registry, enabled
 ):
     minimal_conf.semantic_memory.enabled = enabled
@@ -1838,7 +1840,7 @@ async def test_search_sessions_lists_the_pending_and_live_sessions_with_a_key_pr
 
 
 @pytest.mark.asyncio
-async def test_search_sessions_reads_a_listing_longer_than_one_registry_read(
+async def test_search_sessions_returns_more_sessions_than_one_registry_call(
     minimal_conf, patched_resource_manager, partition_registry, monkeypatch
 ):
     monkeypatch.setattr(memmachine_module, "_SESSION_LIST_PAGE_SIZE", 2)
@@ -1933,7 +1935,7 @@ async def test_an_add_to_a_session_deleted_meanwhile_is_not_acknowledged(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("no_retry_delay")
-async def test_an_add_waits_for_a_session_another_creation_holds_pending(
+async def test_an_add_waits_for_a_pending_session_to_become_live(
     minimal_conf, patched_resource_manager, partition_registry
 ):
     machine, episode_storage, _ = _add_episodes_machine(
@@ -1963,7 +1965,7 @@ async def test_an_add_waits_for_a_session_another_creation_holds_pending(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("no_retry_delay")
-async def test_an_add_reports_a_session_that_stays_pending(
+async def test_an_add_raises_partition_pending_for_a_session_that_stays_pending(
     minimal_conf, patched_resource_manager, partition_registry
 ):
     machine, episode_storage, _ = _add_episodes_machine(
@@ -1980,7 +1982,7 @@ async def test_an_add_reports_a_session_that_stays_pending(
 
 
 @pytest.mark.asyncio
-async def test_a_session_no_partition_holds_lists_and_counts_no_episodes(
+async def test_listing_and_counting_episodes_of_a_missing_session_return_none(
     minimal_conf, patched_resource_manager
 ):
     episode_storage = AsyncMock()
