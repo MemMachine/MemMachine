@@ -1654,6 +1654,21 @@ async def test_a_conflicting_stored_record_is_reported_with_the_session_key(
 
 
 @pytest.mark.asyncio
+async def test_creating_a_session_deleted_during_its_creation_raises_session_not_found(
+    minimal_conf, patched_resource_manager, partition_registry, partitioned_store
+):
+    machine, _ = _session_machine(minimal_conf, patched_resource_manager)
+
+    async def delete_the_session(_partition_uuid) -> None:
+        await partition_registry.unregister("alpha")
+
+    partitioned_store.create_partition.side_effect = delete_the_session
+
+    with pytest.raises(SessionNotFoundError):
+        await machine.create_session("alpha")
+
+
+@pytest.mark.asyncio
 async def test_an_invalid_configuration_creates_no_partition(
     minimal_conf_factory, patched_resource_manager, partition_registry
 ):
