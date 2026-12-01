@@ -426,8 +426,10 @@ the prefix's range end, which is the least string ordered after every string
 that starts with the prefix. The empty prefix has no range end, and its range is
 every name of the namespace. The read begins at the start of the range. When
 `after` is at or past the start of the range, the read begins just after `after`
-instead, so a call never returns a partition named `after`. The call returns the
-first `limit` rows from there, in order.
+instead, so a call never returns a partition named `after`. The read stays
+inside the range: the call returns the first `limit` rows of the range from
+where the read begins, in order, so an `after` at or past the last name with the
+prefix returns nothing.
 
 A prefix is valid when it is the empty string or is valid as a partition name.
 Every name starts with the empty string. Any other string that a partition name
