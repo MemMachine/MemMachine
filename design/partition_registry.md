@@ -714,19 +714,20 @@ differs where a store is remote:
   stays pending until its caller deletes the name: the registry offers the
   deletion and holds no policy on when to give up.
 - **`list_partitions` selects partitions by name prefix, and by nothing else.**
-  The registry records every registered partition, so `list_partitions` can
-  return every one. An owner could keep a table of its partitions' names and
-  list from that table. The owner's write to that table and the registry's
-  reservation of a name are two transactions, so one can happen without the
-  other: a process that reserves a name and stops before it writes the table
-  leaves a pending partition that the table lacks. A read of the table never
-  returns that partition, although the partition keeps its name reserved. A
-  prefix is a string the owner chooses, so the registry needs no knowledge of
-  what a name means, and `list_partitions` works for any owner's way of
-  grouping. Selecting by something other than the name, such as an attribute
-  that an owner keeps for each partition, needs data the registry does not hold.
-  An owner with that need would keep a table of that data and call `resolve`
-  with each name it finds there.
+  The registry is the one place that records every registered partition. The
+  transaction that reserves a name writes the partition's row, and the
+  transaction that unregisters the name deletes the row. `list_partitions` reads
+  those rows, so it can return every registered partition, pending or live. An
+  index of the partitions that is kept anywhere else is written in a transaction
+  of its own, so it can differ from the registry.
+  [Alternatives considered](#alternatives-considered) describes two such
+  indexes: one that a store of the namespace keeps, and one that each owner
+  keeps on top of the registry. A prefix is a string the owner chooses, so the
+  registry needs no knowledge of what a name means, and `list_partitions` works
+  for any owner's way of grouping. Selecting by something other than the name,
+  such as an attribute that an owner keeps for each partition, needs data the
+  registry does not hold. An owner with that need would keep a table of that
+  data and call `resolve` with each name it finds there.
 - **`list_partitions` returns pending partitions as well as live ones.** A
   pending partition keeps its name reserved until it is deleted. The caller that
   started the creation, or an operator, decides whether the creation was
@@ -876,18 +877,36 @@ differs where a store is remote:
 - **Returning the whole namespace, with no prefix, cursor, or limit.** Every
   call would read every name of the namespace, even when its caller wants a few
   of them, and the caller could not bound the size of the result.
-- **Each owner keeps a table of its partitions' names and lists from it.** Such
-  a table can be kept complete and accurate, with three mechanisms. The owner
-  writes a partition's row before it reserves the partition's name, so that the
-  table has pending partitions. The owner checks every row against the registry
-  on each read, so that a read returns only registered partitions. The owner
-  deletes a row after its partition is deleted. Every owner that lists its
-  partitions would build the table and all three mechanisms. In a hierarchy,
-  every level would build them, and the store that deletes a group's members
-  would find the members in that table, so a member that the table lacks would
-  outlive its group. A registry operation that resolves many names in one call
-  would reduce the number of registry reads such an owner makes on each read of
-  its table. The owner would build and maintain the table all the same.
+- **An index that a store of the namespace keeps.** The store would write a
+  partition's entry in its create step and delete the entry in its drop, so the
+  index would be created and deleted by the same steps as the rest of the
+  partition's data. A store's create step runs after the registry has reserved
+  the partition's name. The entry cannot be written earlier: the registry mints
+  the partition's UUID in the reservation, and a store is called with that UUID.
+  A creation that stops between the reservation and that step leaves a pending
+  partition that has no entry. No read of the index returns that partition,
+  although the partition keeps its name reserved until it is deleted, so the
+  caller or operator who would delete it cannot find its name there. In a
+  hierarchy, the store that deletes a group's members would not find that
+  member, and the member would outlive its group.
+- **An index that each owner keeps on top of the registry:** a table of its
+  partitions' names that the owner writes itself, apart from the partition
+  manager's steps. Such a table can be kept complete and accurate, with three
+  mechanisms. The owner writes a partition's row before it reserves the
+  partition's name, so that the table has pending partitions. The owner checks
+  every row against the registry on each read, so that a read returns only
+  registered partitions. The owner deletes a row after its partition is deleted.
+  The table can also hold whatever else the owner selects by, such as an
+  attribute or a creation time, which a name prefix cannot express. Every owner
+  that lists its partitions would build the table and all three mechanisms. In a
+  hierarchy, every level would build them, and the store that deletes a group's
+  members would find the members in that table, so a member that the table lacks
+  would outlive its group. A registry operation that resolves many names in one
+  call would reduce the number of registry reads such an owner makes on each
+  read of its table. The owner would build and maintain the table all the same.
+  `list_partitions` gives an owner that selects by name a complete list without
+  the table or its mechanisms, and an owner that selects by something else can
+  keep such a table beside it.
 - **A group column beside the namespace**, with partitions listed by equality on
   it. This needs no prefix matching. It gives every owner exactly one level of
   grouping, whereas a prefix supports any number of levels without a column.
