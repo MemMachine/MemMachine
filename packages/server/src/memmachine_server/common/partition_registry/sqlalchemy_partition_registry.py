@@ -720,23 +720,29 @@ def _prefix_range_end(prefix: str) -> str | None:
     for the empty prefix and for a prefix made only of U+10FFFF, the highest
     code point.
     """
-    # Walk back to the last character that has a next character. Replacing
-    # it with that next character, and dropping the U+10FFFF characters
+    # Walk back to the last code point that has a next scalar value.
+    # Replacing it with that value, and dropping the U+10FFFF code points
     # after it, gives the first string past every string with the prefix.
     for index in reversed(range(len(prefix))):
-        next_character = _next_character(prefix[index])
-        if next_character is not None:
-            return prefix[:index] + next_character
+        next_scalar_value = _next_scalar_value(prefix[index])
+        if next_scalar_value is not None:
+            return prefix[:index] + next_scalar_value
     return None
 
 
-def _next_character(character: str) -> str | None:
-    """The character with the next higher code point, or None for the highest code point."""
-    code_point = ord(character) + 1
+def _next_scalar_value(scalar_value: str) -> str | None:
+    """
+    The Unicode scalar value after a given one, or None after the highest.
+
+    The scalar values are the code points other than the surrogates, and are
+    exactly the code points that UTF-8 encodes. Each is given and returned
+    as a string of one code point.
+    """
+    code_point = ord(scalar_value) + 1
     if code_point > sys.maxunicode:
         return None
-    # U+D800 through U+DFFF are surrogates, the only code points that UTF-8
-    # cannot encode, so the character after U+D7FF is U+E000.
+    # The surrogates are U+D800 through U+DFFF, so the scalar value after
+    # U+D7FF is U+E000.
     if code_point == 0xD800:
         code_point = 0xE000
     return chr(code_point)
