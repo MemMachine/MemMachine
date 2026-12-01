@@ -713,25 +713,33 @@ def _prefix_range_end(prefix: str) -> str | None:
     """
     The first string that sorts after every string starting with a prefix.
 
-    Strings are sorted by their UTF-8 bytes. The strings that start with the
-    prefix are exactly the strings from the prefix up to, and not including,
-    the returned string. Returns None when no string sorts after all of
-    them, which is the case for the empty prefix and for a prefix made only
-    of U+10FFFF, the highest code point.
+    Strings are sorted by their UTF-8 bytes, which is also their order by
+    code point. The strings that start with the prefix are exactly the
+    strings from the prefix up to, and not including, the returned string.
+    Returns None when no string sorts after all of them, which is the case
+    for the empty prefix and for a prefix made only of U+10FFFF, the highest
+    code point.
     """
-    # Strings sort by their UTF-8 bytes exactly as they sort by code point,
-    # so the result is the prefix with its last code point incremented. A
-    # trailing U+10FFFF cannot be incremented, so trailing ones are dropped
-    # first.
-    stem = prefix.rstrip(chr(sys.maxunicode))
-    if not stem:
+    # Walk back to the last character that has a next character. Replacing
+    # it with that next character, and dropping the U+10FFFF characters
+    # after it, gives the first string past every string with the prefix.
+    for index in reversed(range(len(prefix))):
+        next_character = _next_character(prefix[index])
+        if next_character is not None:
+            return prefix[:index] + next_character
+    return None
+
+
+def _next_character(character: str) -> str | None:
+    """The character with the next higher code point, or None for the highest code point."""
+    code_point = ord(character) + 1
+    if code_point > sys.maxunicode:
         return None
-    successor = ord(stem[-1]) + 1
     # U+D800 through U+DFFF are surrogates, which cannot appear in a string,
-    # so the code point after U+D7FF is U+E000.
-    if successor == 0xD800:
-        successor = 0xE000
-    return stem[:-1] + chr(successor)
+    # so the character after U+D7FF is U+E000.
+    if code_point == 0xD800:
+        code_point = 0xE000
+    return chr(code_point)
 
 
 def _has_elapsed(

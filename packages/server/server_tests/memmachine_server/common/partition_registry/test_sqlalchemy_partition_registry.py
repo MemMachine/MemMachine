@@ -2135,6 +2135,22 @@ async def test_a_listing_answers_the_names_with_its_prefix_ordered_by_their_byte
             ["z", "\U0010ffff", "\U0010ffffa"],
             ["\U0010ffff", "\U0010ffffa"],
         ),
+        # Prefixes whose range ends at a noncharacter or in the next plane.
+        (
+            "p\ufffd",
+            ["p\ufffc", "p\ufffd", "p\ufffda", "p\ufffe"],
+            ["p\ufffd", "p\ufffda"],
+        ),
+        (
+            "p\ufdcf",
+            ["p\ufdcf", "p\ufdcfa", "p\ufdd0"],
+            ["p\ufdcf", "p\ufdcfa"],
+        ),
+        (
+            "p\uffff",
+            ["p\uffff", "p\uffffa", "p\U00010000"],
+            ["p\uffff", "p\uffffa"],
+        ),
     ],
 )
 async def test_a_listing_ends_at_the_last_name_with_its_prefix(
