@@ -70,10 +70,10 @@ stores address them by UUID.
 - **The registry** belongs to one *partition namespace*: a scope of partition
   names, chosen by whoever builds the namespace's owner and shared by every
   process serving it. It arbitrates creation, answers a live partition's
-  registration, makes deletion one transaction, queues each deleted partition
-  as a tombstone, and hands out claims on due tombstones under leases, with
-  backoff. It knows partition names, UUIDs, and
-  tombstones, and nothing of the stores. `PartitionRegistry`
+  registration, lists its partitions by name prefix, makes deletion one
+  transaction, queues each deleted partition as a tombstone, and hands out
+  claims on due tombstones under leases, with backoff. It knows partition
+  names, UUIDs, and tombstones, and nothing of the stores. `PartitionRegistry`
   (`common/partition_registry/`) is the ABC; its by-name methods check the
   name and run the catalog steps an implementation supplies, and
   `SQLAlchemyPartitionRegistry` is its one implementation. It supports
@@ -81,12 +81,12 @@ stores address them by UUID.
   any other dialect or an older SQLite.
 - **The partition manager** (`PartitionManager`) is a namespace's partitions
   in every store that holds them. It creates a partition (reserve, create in
-  every store, confirm or cancel), resolves and deletes partitions by name,
-  and runs purge rounds (claim a tombstone, purge from every store, drop once
-  no store finds records, and end the claim). Each step runs on every store
-  at once: every store finishes, each error is logged, and the first is
-  raised, so the stores that answer keep their progress while another is
-  down.
+  every store, confirm or cancel), resolves, lists, and deletes partitions
+  by name, and runs purge rounds (claim a tombstone, purge from every store,
+  drop once no store finds records, and end the claim). Each step runs on
+  every store at once: every store finishes, each error is logged, and the
+  first is raised, so the stores that answer keep their progress while
+  another is down.
 - **The owner** is the memory system. It holds its stores and the
   namespace's registry, builds its partition manager over them, creates,
   gets, and deletes partitions by name through the manager, builds its handle
@@ -424,9 +424,10 @@ A call is one read. Ordered by their bytes, the names that start with a prefix
 are one range of the primary key. The range begins at the prefix. It ends before
 the prefix's range end, which is the least string ordered after every string
 that starts with the prefix. The empty prefix has no range end, and its range is
-every name of the namespace. The read begins at the start of the range, or after
-`after` when `after` is ordered after the start of the range, and it returns the
-first `limit` rows in order.
+every name of the namespace. The read begins at the start of the range. When
+`after` is at or past the start of the range, the read begins just after `after`
+instead, so a call never returns a partition named `after`. The call returns the
+first `limit` rows from there, in order.
 
 A prefix is valid when it is the empty string or is valid as a partition name.
 Every name starts with the empty string. Any other string that a partition name
@@ -745,8 +746,11 @@ differs where a store is remote:
   level of a hierarchy uses `list_partitions` in the same way, and the registry
   stores nothing about levels.
 - **A call is bounded, and the registry keeps no state between calls.** Every
-  call states its limit, and a call reads at most that many rows of the primary
-  key, so the cost of a call stays the same as the namespace grows. A call
+  call states its limit and returns at most that many partitions. A call reads
+  rows of the primary key only inside the prefix's range, so its cost depends on
+  that range and the limit, and not on the rest of the namespace. The database
+  decides how much of the range to read: the first `limit` rows in order, or the
+  whole range, sorted, when it expects the range to hold few rows. A call
   returns fewer partitions than its limit only when it has returned the last
   name in its range.
 - **A `ListedPartition` is data, not a handle.** It reports whether the
@@ -940,9 +944,10 @@ differs where a store is remote:
   partition manager, and read and written through the handles its owner gets
   from the store.
 - Stores address partitions by UUID, not by name.
-- A call to `list_partitions` is one read of at most `limit` rows, in the order
-  of the primary key, whatever the size of the namespace. A listing that returns
-  more partitions than one call's limit is several calls, and each call is a
-  separate read.
+- A call to `list_partitions` is one read inside the prefix's range of the
+  primary key, and returns at most `limit` partitions. The database reads the
+  first `limit` rows of the range in order, or the whole range when it expects
+  the range to hold few rows. A listing that returns more partitions than one
+  call's limit is several calls, and each call is a separate read.
 - A partition's group is part of its name, so a partition stays in its group for
   as long as it keeps its name.
