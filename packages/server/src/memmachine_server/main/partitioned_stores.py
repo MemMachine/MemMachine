@@ -2,9 +2,8 @@
 Partitioned stores over the components that hold a MemMachine partition's data.
 
 Each component stores a partition's data under one key, the value of the
-component's `session_key` parameter. MemMachine passes the string of the
-partition's UUID as that key, so each store here addresses a partition's data
-in its component by `str(partition_uuid)`.
+component's `session_key` parameter. The key is the string of the partition's
+UUID.
 """
 
 import contextlib
@@ -36,11 +35,9 @@ class SessionDataPartitionedStore(PartitionedStore):
     """
     The session data manager as a partitioned store.
 
-    The session data manager stores a partition's record, and the
-    partition's short-term memory summary, under the partition's key.
-    Creating the partition writes the record, so every live partition has
-    one. The drop deletes the record. A drop runs after every store's purge
-    has finished, so a purge can read the record.
+    Creating a partition writes the partition's record. Purging deletes
+    nothing and returns False. Dropping deletes the record, and the
+    short-term memory summary stored beside it.
     """
 
     def __init__(
@@ -55,9 +52,9 @@ class SessionDataPartitionedStore(PartitionedStore):
             resource_manager:
                 Provides the session data manager.
             create_session_record:
-                A function that writes the record of the partition being
-                created, under the key passed to it. A store built without
-                it raises when it is asked to create a partition.
+                Writes the record of a partition being created, under the
+                partition key passed to it. If None, `create_partition`
+                raises RuntimeError (default: None).
         """
         self._resource_manager = resource_manager
         self._create_session_record = create_session_record
@@ -65,7 +62,7 @@ class SessionDataPartitionedStore(PartitionedStore):
     @override
     async def create_partition(self, partition_uuid: UUID) -> None:
         if self._create_session_record is None:
-            raise RuntimeError("Built without a session record to create")
+            raise RuntimeError("Built without a function that writes session records")
         await self._create_session_record(str(partition_uuid))
 
     @override
@@ -75,8 +72,8 @@ class SessionDataPartitionedStore(PartitionedStore):
     @override
     async def drop_partition(self, partition_uuid: UUID) -> None:
         session_data_manager = await self._resource_manager.get_session_data_manager()
-        # The partition has no record when its creation stopped before this
-        # store's create step, or when an earlier drop deleted the record.
+        # The partition has no record if its creation stopped before this
+        # store's create step, or if an earlier drop deleted the record.
         with contextlib.suppress(SessionNotFoundError):
             await session_data_manager.delete_session(str(partition_uuid))
 
@@ -85,11 +82,10 @@ class EpisodePartitionedStore(PartitionedStore):
     """
     The episode store as a partitioned store.
 
-    A partition's episodes are the episodes stored under the partition's
-    key. A purge deletes one batch of them. When the deployment configures
-    semantic storage, the purge first deletes the history and citations that
-    semantic memory holds for those episodes, which semantic memory records
-    by episode UUID.
+    Purging deletes one batch of the episodes stored under the partition's
+    key, and returns whether it found any. When the deployment configures
+    semantic storage, it first deletes the history and citations that
+    semantic memory has for those episodes.
     """
 
     def __init__(self, resource_manager: ResourceManagerImpl) -> None:
@@ -113,7 +109,8 @@ class EpisodePartitionedStore(PartitionedStore):
             return False
         if self._resource_manager.config.semantic_memory.storage_configured():
             semantic_storage = await self._resource_manager.get_semantic_storage()
-            # First, so a failure leaves the episodes in place for a retry.
+            # The history is deleted before the episodes, so a failure leaves
+            # the episodes in place for the next purge to find.
             await semantic_storage.delete_history(episode_ids)
         await episode_storage.delete_episodes(episode_ids)
         return True
@@ -127,13 +124,12 @@ class LongTermMemoryPartitionedStore(PartitionedStore):
     """
     Long-term memory as a partitioned store.
 
-    Event memory holds one event memory partition for each partition here,
-    named for the partition's key. Event memory has its own registry:
-    deleting the event memory partition by name is one transaction in that
-    registry, and event memory's own purge rounds then delete its records.
-    Declarative memory holds a partition's episodes in collections named for
-    the partition's key. The partition's record says whether the partition
-    uses declarative memory, and with which configuration.
+    Creating a partition creates its event memory partition, when the
+    deployment configures event memory. Purging deletes that event memory
+    partition by name and, when the partition's record selects declarative
+    memory, the partition's episodes in declarative memory. It returns
+    False. Event memory's own registry and purge rounds delete the event
+    memory partition's data afterward.
     """
 
     def __init__(self, resource_manager: ResourceManagerImpl) -> None:
