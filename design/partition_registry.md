@@ -453,6 +453,10 @@ first call to its last is returned by exactly one of the listing's calls. A
 partition that is registered or deleted between two of the listing's calls may
 or may not be returned.
 
+**`claim_tombstone()`** and the claim's `complete`, `progress`, and `fail` are
+described in [Deletion and purge](#deletion-and-purge) and
+[purge](vector_store_purge.md).
+
 ### Creation
 
 The manager's `create_partition(partition_name)` is *reserved, created, then
