@@ -19,12 +19,17 @@ First of all, install the MemMachine package if you haven't already:
 pip install memmachine-server
 ```
 
-To generate a configuration that uses an optional VectorStore backend, install
-the matching extra before running the wizard. For example:
+To generate a configuration that uses an optional provider, install the
+matching extra before running the wizard: `qdrant`, `milvus` or `sqlite-vec`
+for a VectorStore backend, and `bedrock` for AWS Bedrock models. For example:
 
 ```bash
 pip install "memmachine-server[milvus]"
 ```
+
+The wizard offers a VectorStore backend only when its extra is installed. If
+you select Bedrock without the `bedrock` extra, the wizard still writes the
+configuration and warns you to install the extra before starting the server.
 
 Next, run the configuration wizard using the following command:
 
@@ -49,6 +54,9 @@ If the Qdrant extra is installed, Qdrant is selected by default. If Qdrant is
 not installed but the Milvus extra is installed, Milvus is selected and the
 generated `uri` points at a Milvus server on `http://localhost:19530`. Without
 those optional extras, the wizard falls back to the local SQLiteVectorStore.
+The sqlite-vec store is never the default, even with the `sqlite-vec` extra
+installed, because it needs a host SQLite built with loadable-extension
+support.
 You can edit the generated `cfg.yml` afterward to point Milvus at another
 server or Zilliz Cloud by changing `uri`, `token`, and `db_name`.
 

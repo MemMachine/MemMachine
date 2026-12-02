@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, InstanceOf
 
 from memmachine_server.common.data_types import ExternalServiceAPIError
 from memmachine_server.common.metrics_factory import MetricsFactory, OperationTracker
+from memmachine_server.common.optional_dependencies import requires_extra
 
 from .openai_chat_completions_language_model import (
     OpenAIChatCompletionsLanguageModel,
@@ -156,13 +157,8 @@ class LiteLLMLanguageModel(OpenAIChatCompletionsLanguageModel):
         max_attempts: int,
         generate_response_call_uuid: object,
     ) -> ChatCompletion | AsyncIterator[object] | object:
-        try:
+        with requires_extra("litellm", "LiteLLMLanguageModel"):
             import litellm  # type: ignore[import-untyped]
-        except ImportError as e:
-            raise ImportError(
-                "litellm is required for LiteLLMLanguageModel. "
-                "Install it with: pip install memmachine-server[litellm]"
-            ) from e
 
         merged_args: dict[str, Any] = dict(args)
         # MemMachine's parent OpenAI implementation passes `store=False`,

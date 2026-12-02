@@ -12,7 +12,7 @@ from memmachine_server.common.configuration.mixin_confs import (
     MetricsFactoryIdMixin,
     YamlSerializableMixin,
 )
-from memmachine_server.common.language_model.amazon_bedrock_language_model import (
+from memmachine_server.common.language_model.amazon_bedrock_inference_config import (
     AmazonBedrockConverseInferenceConfig,
 )
 

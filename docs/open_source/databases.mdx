@@ -30,7 +30,9 @@ keeps event segments in a relational database. Configure the VectorStore under
 `episodic_memory.long_term_memory.vector_store`.
 
 Supported VectorStore providers include Qdrant, Milvus, SQLiteVectorStore, and
-SQLiteVecVectorStore. The event backend keeps one store, with the vector
+SQLiteVecVectorStore. SQLiteVectorStore is installed by default; the others
+need an extra: `pip install "memmachine-server[qdrant]"`,
+`"memmachine-server[milvus]"` or `"memmachine-server[sqlite-vec]"`. The event backend keeps one store, with the vector
 store name `event_memory`, and each session's data is a partition of it; a
 Milvus collection is named `sys_` followed by the vector store name. Event
 memory keeps the registry of its partitions in the relational database that
@@ -114,6 +116,9 @@ For information on the table structures utilized by MemMachine in neo4j, please 
 ## PostgreSQL
 
 PostgreSQL is an advanced, open-source **relational database management system (RDBMS)**. This means it stores data in structured tables, with defined rows and columns, and allows you to create explicit relationships between different pieces of data. It's known for its reliability, feature richness, and strong compliance with SQL standards, making it a trusted choice for applications that need durable and organized data storage.
+
+PostgreSQL support, including the pgvector storage for semantic memory, is
+installed with the `postgres` extra: `pip install "memmachine-server[postgres]"`.
 
 ### How MemMachine Uses PostgreSQL for Semantic Memory 
 

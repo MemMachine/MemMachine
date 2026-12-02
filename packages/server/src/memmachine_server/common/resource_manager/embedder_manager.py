@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from memmachine_server.common.embedder import Embedder
 from memmachine_server.common.errors import InvalidEmbedderError
+from memmachine_server.common.optional_dependencies import requires_extra
 from memmachine_server.common.resource_manager.base_manager import BaseResourceManager
 
 if TYPE_CHECKING:
@@ -145,13 +146,14 @@ class EmbedderManager(BaseResourceManager[Embedder]):
     def _build_amazon_bedrock_embedders(self, name: str) -> Embedder:
         conf = self.conf.amazon_bedrock[name]
 
-        from botocore.config import Config
-        from langchain_aws import BedrockEmbeddings
+        with requires_extra("bedrock", f"Amazon Bedrock embedder '{name}'"):
+            from botocore.config import Config
+            from langchain_aws import BedrockEmbeddings
 
-        from memmachine_server.common.embedder.amazon_bedrock_embedder import (
-            AmazonBedrockEmbedder,
-            AmazonBedrockEmbedderParams,
-        )
+            from memmachine_server.common.embedder.amazon_bedrock_embedder import (
+                AmazonBedrockEmbedder,
+                AmazonBedrockEmbedderParams,
+            )
 
         client = BedrockEmbeddings(
             region_name=conf.region,
@@ -210,12 +212,13 @@ class EmbedderManager(BaseResourceManager[Embedder]):
     def _build_sentence_transformer_embedders(self, name: str) -> Embedder:
         conf = self.conf.sentence_transformer[name]
 
-        from sentence_transformers import SentenceTransformer
+        with requires_extra("gpu", f"sentence-transformers embedder '{name}'"):
+            from sentence_transformers import SentenceTransformer
 
-        from memmachine_server.common.embedder.sentence_transformer_embedder import (
-            SentenceTransformerEmbedder,
-            SentenceTransformerEmbedderParams,
-        )
+            from memmachine_server.common.embedder.sentence_transformer_embedder import (
+                SentenceTransformerEmbedder,
+                SentenceTransformerEmbedderParams,
+            )
 
         model_name = conf.model
         sentence_transformer = SentenceTransformer(model_name)

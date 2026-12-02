@@ -51,6 +51,7 @@ from memmachine_server.common.configuration.reranker_conf import (
     RRFHybridRerankerConf,
 )
 from memmachine_server.common.configuration.retrieval_config import RetrievalAgentConf
+from memmachine_server.common.optional_dependencies import EXTRA_MODULES
 from memmachine_server.installation.utilities import (
     DEFAULT_BEDROCK_EMBEDDING_MODEL,
     DEFAULT_BEDROCK_MODEL,
@@ -103,6 +104,19 @@ class ConfigurationWizard:
     def _milvus_available() -> bool:
         """Return True if the `pymilvus` extra is installed."""
         return importlib.util.find_spec("pymilvus") is not None
+
+    @staticmethod
+    def _sqlite_vec_available() -> bool:
+        """Return True if the `sqlite-vec` extra is installed."""
+        return importlib.util.find_spec("sqlite_vec") is not None
+
+    @staticmethod
+    def _bedrock_available() -> bool:
+        """Return True if every library of the `bedrock` extra is installed."""
+        return all(
+            importlib.util.find_spec(module) is not None
+            for module in EXTRA_MODULES["bedrock"]
+        )
 
     @dataclass
     class Params:
@@ -183,13 +197,15 @@ class ConfigurationWizard:
             partition_registry=self.SQLITE_DB_ID,
         )
 
-    def _available_vector_store_choices(self) -> tuple[set[str], str, bool, bool]:
+    def _available_vector_store_choices(
+        self,
+    ) -> tuple[set[str], str, bool, bool, bool]:
         qdrant_ok = self._qdrant_available()
         milvus_ok = self._milvus_available()
-        valid = {
-            self._VECTOR_STORE_SQLITE,
-            self._VECTOR_STORE_SQLITE_VEC,
-        }
+        sqlite_vec_ok = self._sqlite_vec_available()
+        valid = {self._VECTOR_STORE_SQLITE}
+        if sqlite_vec_ok:
+            valid.add(self._VECTOR_STORE_SQLITE_VEC)
 
         if qdrant_ok:
             valid.add(self._VECTOR_STORE_QDRANT)
@@ -203,10 +219,12 @@ class ConfigurationWizard:
         if milvus_ok:
             valid.add(self._VECTOR_STORE_MILVUS)
 
-        return valid, default_choice, qdrant_ok, milvus_ok
+        return valid, default_choice, qdrant_ok, milvus_ok, sqlite_vec_ok
 
     @staticmethod
-    def _log_vector_store_choices(qdrant_ok: bool, milvus_ok: bool) -> None:
+    def _log_vector_store_choices(
+        qdrant_ok: bool, milvus_ok: bool, sqlite_vec_ok: bool
+    ) -> None:
         logger.info("Available vector stores:")
         if qdrant_ok:
             logger.info(
@@ -229,10 +247,17 @@ class ConfigurationWizard:
             "  sqlite_vector_store - in-process USearch index "
             "(broad compatibility, no SQLite extension support needed)"
         )
-        logger.info(
-            "  sqlite_vec          - sqlite-vec extension "
-            "(requires host SQLite with loadable-extension support)"
-        )
+        if sqlite_vec_ok:
+            logger.info(
+                "  sqlite_vec          - sqlite-vec extension "
+                "(requires host SQLite with loadable-extension support)"
+            )
+        else:
+            logger.info(
+                "  (sqlite_vec        - install memmachine-server[sqlite-vec] "
+                "extra to enable; requires host SQLite with "
+                "loadable-extension support)"
+            )
 
     @staticmethod
     def _log_vector_store_hints(qdrant_ok: bool, milvus_ok: bool) -> None:
@@ -280,7 +305,8 @@ class ConfigurationWizard:
             Milvus instance.
           - `sqlite_vector_store`: in-process USearch index. Broad
             compatibility — no host SQLite extension support needed.
-          - `sqlite_vec`: sqlite-vec extension. Requires host SQLite built
+          - `sqlite_vec`: sqlite-vec extension. Requires
+            `pip install memmachine-server[sqlite-vec]` and host SQLite built
             with loadable-extension support.
 
         The default (empty input) is `qdrant` when its extra is installed,
@@ -293,12 +319,12 @@ class ConfigurationWizard:
         The chosen backend is always logged, plus a hint if Qdrant isn't
         available.
         """
-        valid, default_choice, qdrant_ok, milvus_ok = (
+        valid, default_choice, qdrant_ok, milvus_ok, sqlite_vec_ok = (
             self._available_vector_store_choices()
         )
 
         if self.prompt:
-            self._log_vector_store_choices(qdrant_ok, milvus_ok)
+            self._log_vector_store_choices(qdrant_ok, milvus_ok, sqlite_vec_ok)
 
         # default_choice is always one of `valid` (constructed above). In
         # silent mode (`self.prompt == False`), `ask_for` returns this default
@@ -341,6 +367,12 @@ class ConfigurationWizard:
         )
         provider = ModelProvider.parse(raw)
         logger.info("%s provider selected.", provider.value)
+        if provider == ModelProvider.BEDROCK and not self._bedrock_available():
+            logger.warning(
+                "The Bedrock provider needs the `memmachine-server[bedrock]` "
+                "extra. Install it before starting the server: "
+                'pip install "memmachine-server[bedrock]"'
+            )
         return provider
 
     @cached_property
