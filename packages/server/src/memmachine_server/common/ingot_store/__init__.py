@@ -1,4 +1,4 @@
-"""Ingot stores: ingots accepted once, with a job for each registered consumer."""
+"""Ingot stores, their consumers, and the job runner that delivers ingots to a consumer."""
 
 from .data_types import (
     Ingot,
@@ -7,6 +7,8 @@ from .data_types import (
     IngotTooLargeError,
     RequestTooLargeError,
 )
+from .ingot_consumer import IngotConsumer
+from .ingot_job_runner import IngotJobRunner
 from .ingot_store import (
     AddJobClaim,
     DeleteJobClaim,
@@ -19,6 +21,8 @@ __all__ = [
     "DeleteJobClaim",
     "Ingot",
     "IngotAlreadyExistsError",
+    "IngotConsumer",
+    "IngotJobRunner",
     "IngotRecord",
     "IngotStore",
     "IngotStorePartition",
