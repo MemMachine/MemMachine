@@ -1,0 +1,1457 @@
+"""
+An ingot store in a relational database, through SQLAlchemy.
+
+The store keeps each live ingot as a row, each consumer's add jobs and
+delete jobs as rows of their own, and its registered consumers. An add is
+one transaction that inserts the ingots and their add jobs; a unique key on
+the partition and the ingot UUID refuses a UUID a live ingot holds. A
+deletion is one transaction that deletes the ingots, and their add jobs by
+cascade, and inserts their delete jobs. A claim is a lease on a job, taken by
+one short write and ended by another.
+"""
+
+import json
+import logging
+import sqlite3
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import override
+from uuid import UUID, uuid4
+
+from pydantic import BaseModel, Field, InstanceOf, JsonValue, field_validator
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    ColumnElement,
+    DateTime,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    Interval,
+    LargeBinary,
+    Row,
+    Select,
+    SQLColumnExpression,
+    String,
+    UniqueConstraint,
+    Uuid,
+    and_,
+    case,
+    delete,
+    func,
+    insert,
+    literal,
+    literal_column,
+    select,
+    true,
+    update,
+)
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+from sqlalchemy.orm import (
+    DeclarativeBase,
+    InstrumentedAttribute,
+    MappedColumn,
+    mapped_column,
+)
+
+from memmachine_server.common.metrics_factory import MetricsFactory, OperationTracker
+from memmachine_server.common.properties_json import (
+    decode_properties,
+    encode_properties,
+)
+from memmachine_server.common.sql import validate_engine_connections, write_connection
+from memmachine_server.common.utils import ensure_tz_aware
+
+from .data_types import (
+    _CONSUMER_NAME_MAX_BYTES,
+    _CONTENT_KIND_MAX_BYTES,
+    Ingot,
+    IngotAlreadyExistsError,
+    IngotRecord,
+    IngotTooLargeError,
+    RequestTooLargeError,
+    validate_consumer_name,
+    validate_content_kind,
+)
+from .ingot_store import (
+    AddJobClaim,
+    DeleteJobClaim,
+    IngotStore,
+    IngotStorePartition,
+)
+
+logger = logging.getLogger(__name__)
+
+_JSON_AUTO = JSON().with_variant(JSONB, "postgresql")
+
+# The first SQLite with RETURNING and materialized common table expressions,
+# which the store uses.
+_MIN_SQLITE_VERSION = (3, 35)
+
+
+class BaseIngotStore(DeclarativeBase):
+    """Base class for ingot store tables."""
+
+
+class PartitionRow(BaseIngotStore):
+    """
+    One row per created partition.
+
+    The row holds the purge's cursors, one per table the purge walks: the
+    current walk passed the partition's rows of that table keyed at or below
+    the cursor, deleting them. A cursor is NULL until its walk's first full
+    batch, and again once the walks reach the end. Dropping the partition
+    deletes the row.
+    """
+
+    __tablename__ = "ingot_store_pt"
+
+    partition_uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
+    ingots_purged_through: MappedColumn[UUID | None] = mapped_column(
+        Uuid, nullable=True
+    )
+    delete_jobs_purged_through: MappedColumn[UUID | None] = mapped_column(
+        Uuid, nullable=True
+    )
+
+
+class ConsumerRow(BaseIngotStore):
+    """A registered consumer, and its backfill's walk over the ingots accepted before its registration."""
+
+    __tablename__ = "ingot_store_cs"
+
+    consumer_name: MappedColumn[str] = mapped_column(
+        String(_CONSUMER_NAME_MAX_BYTES), primary_key=True
+    )
+    # The sequence number of the last ingot accepted before the registration,
+    # or NULL when there was none.
+    backfill_through_seq: MappedColumn[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )
+    # The walk passed the ingots with sequence numbers at or below this.
+    backfilled_through_seq: MappedColumn[int] = mapped_column(
+        BigInteger, nullable=False, default=0
+    )
+
+
+class IngotRow(BaseIngotStore):
+    """
+    A live ingot.
+
+    Deleting the row deletes its add jobs, by cascade.
+    """
+
+    __tablename__ = "ingot_store_ig"
+
+    # Assigned at insert and never reused: the order of acceptance, which a
+    # backfill walks.
+    seq: MappedColumn[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+    )
+    partition_uuid: MappedColumn[UUID] = mapped_column(Uuid, nullable=False)
+    ingot_uuid: MappedColumn[UUID] = mapped_column(Uuid, nullable=False)
+    incarnation_uuid: MappedColumn[UUID] = mapped_column(Uuid, nullable=False)
+    added_at: MappedColumn[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    content_kind: MappedColumn[str] = mapped_column(
+        String(_CONTENT_KIND_MAX_BYTES), nullable=False
+    )
+    content: MappedColumn[bytes] = mapped_column(LargeBinary, nullable=False)
+    properties: MappedColumn[dict[str, JsonValue]] = mapped_column(
+        _JSON_AUTO, nullable=False
+    )
+
+    # No foreign key to the partition's row: the purge deletes a partition's
+    # ingots in bounded batches, and the drop deletes the row alone.
+    __table_args__ = (
+        # Refuses a UUID a live ingot of the partition holds, and serves the
+        # purge's walk.
+        UniqueConstraint("partition_uuid", "ingot_uuid", name="ingot_store_ig__pu_iu"),
+        # Serves reads by incarnation and the add jobs' foreign key.
+        UniqueConstraint(
+            "partition_uuid", "incarnation_uuid", name="ingot_store_ig__pu_in"
+        ),
+        # SQLite would reuse the largest sequence number once its row is
+        # deleted.
+        {"sqlite_autoincrement": True},
+    )
+
+
+class AddJobRow(BaseIngotStore):
+    """
+    A consumer's add job: an accepted ingot it has yet to process.
+
+    Deleted with its ingot, by cascade, and with its consumer.
+    """
+
+    __tablename__ = "ingot_store_aj"
+
+    partition_uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
+    incarnation_uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
+    consumer_name: MappedColumn[str] = mapped_column(
+        String(_CONSUMER_NAME_MAX_BYTES), primary_key=True
+    )
+    # When a claim may take the job: at once from its write, once an open
+    # claim's lease and then the backoff have passed, or once the backoff
+    # after a failed claim has passed.
+    claimable_at: MappedColumn[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    # Claims taken, the open one included.
+    attempts: MappedColumn[int] = mapped_column(Integer, nullable=False, default=0)
+    # Incremented by each claim and each failure; a claim's renewal and
+    # failure act only under its own generation.
+    claim_generation: MappedColumn[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["partition_uuid", "incarnation_uuid"],
+            ["ingot_store_ig.partition_uuid", "ingot_store_ig.incarnation_uuid"],
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["consumer_name"],
+            ["ingot_store_cs.consumer_name"],
+            ondelete="CASCADE",
+        ),
+        # Serves the consumer's claims and its unregistration's cascade.
+        Index("ingot_store_aj__cn_ca", "consumer_name", "claimable_at"),
+    )
+
+
+class DeleteJobRow(BaseIngotStore):
+    """
+    A consumer's delete job: a deleted incarnation whose data it has yet to remove, in a first pass and a second.
+
+    Deleted with its consumer.
+    """
+
+    __tablename__ = "ingot_store_dj"
+
+    partition_uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
+    incarnation_uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
+    consumer_name: MappedColumn[str] = mapped_column(
+        String(_CONSUMER_NAME_MAX_BYTES), primary_key=True
+    )
+    ingot_uuid: MappedColumn[UUID] = mapped_column(Uuid, nullable=False)
+    # Whether the first pass is done and the job awaits its second.
+    second_pass: MappedColumn[bool] = mapped_column(Boolean, nullable=False)
+    # When a claim may take the job: at once from the deletion, once the
+    # second-pass delay has passed since the first pass, once an open claim's
+    # lease and then the backoff have passed, or once the backoff after a
+    # failed claim has passed.
+    claimable_at: MappedColumn[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    # Claims taken since the last pass, the open one included.
+    attempts_without_progress: MappedColumn[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+    # Incremented by each claim and each end of a claim, so an end takes
+    # effect once, and only under the latest claim.
+    claim_generation: MappedColumn[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["consumer_name"],
+            ["ingot_store_cs.consumer_name"],
+            ondelete="CASCADE",
+        ),
+        # Serves the consumer's claims and its unregistration's cascade.
+        Index("ingot_store_dj__cn_ca", "consumer_name", "claimable_at"),
+    )
+
+
+class SQLAlchemyIngotStoreParams(BaseModel):
+    """
+    Parameters for SQLAlchemyIngotStore.
+
+    Attributes:
+        engine (AsyncEngine):
+            Async SQLAlchemy engine, on PostgreSQL or SQLite. On SQLite it
+            must enforce foreign keys on every connection, registered at
+            engine creation (enable_sqlite_foreign_keys): the store relies on
+            the add jobs' cascades and does not verify enforcement. It must
+            also begin its transactions explicitly, set up at engine creation
+            (enable_sqlite_explicit_begin): the store's write transactions
+            take SQLite's write lock at BEGIN.
+        metrics_factory (MetricsFactory | None):
+            An instance of MetricsFactory for collecting usage metrics
+            (default: None).
+        second_pass_delay_seconds (int):
+            Seconds from a delete job's first pass until its second comes
+            due, on the database clock. It must exceed, by a wide margin, the
+            longest a consumer's write can be in flight after the renewal
+            before it.
+        max_ingots_per_request (int):
+            The most ingots an add, or UUIDs a deletion, holds
+            (default: 1000).
+        max_ingot_bytes (int):
+            The largest ingot an add accepts: its content's bytes and its
+            properties' encoded bytes (default: 1048576).
+        max_request_bytes (int):
+            The most bytes of ingots an add holds (default: 16777216).
+        max_claim_attempts (int):
+            The most claims on a job, or on a delete job since its last pass,
+            after which the job is no longer claimed (default: 10).
+        base_claim_retry_backoff_seconds (int):
+            Seconds before a job is claimable again after a failed claim, or
+            after the lease of a claim never ended, doubled for each further
+            attempt (default: 30).
+        max_claim_retry_backoff_seconds (int):
+            The longest the claim retry backoff grows to (default: 86400).
+        purge_max_rows (int):
+            The most rows of one table a purge call finds and deletes. An
+            ingot's add jobs are deleted with it by cascade, so a call's
+            transaction scales with the registered consumers too
+            (default: 10000).
+    """
+
+    engine: InstanceOf[AsyncEngine] = Field(
+        ...,
+        description=(
+            "Async SQLAlchemy engine, on PostgreSQL or SQLite. On SQLite it "
+            "must enforce foreign keys on every connection, registered at "
+            "engine creation (enable_sqlite_foreign_keys): the store relies on "
+            "the add jobs' cascades and does not verify enforcement. It must "
+            "also begin its transactions explicitly, set up at engine creation "
+            "(enable_sqlite_explicit_begin): the store's write transactions "
+            "take SQLite's write lock at BEGIN"
+        ),
+    )
+    metrics_factory: InstanceOf[MetricsFactory] | None = Field(
+        None,
+        description="An instance of MetricsFactory for collecting usage metrics",
+    )
+    second_pass_delay_seconds: int = Field(
+        ...,
+        ge=0,
+        description=(
+            "Seconds from a delete job's first pass until its second comes "
+            "due, on the database clock. It must exceed, by a wide margin, the "
+            "longest a consumer's write can be in flight after the renewal "
+            "before it"
+        ),
+    )
+    max_ingots_per_request: int = Field(
+        1000,
+        gt=0,
+        description="The most ingots an add, or UUIDs a deletion, holds",
+    )
+    max_ingot_bytes: int = Field(
+        1_048_576,
+        gt=0,
+        description=(
+            "The largest ingot an add accepts: its content's bytes and its "
+            "properties' encoded bytes"
+        ),
+    )
+    max_request_bytes: int = Field(
+        16_777_216,
+        gt=0,
+        description="The most bytes of ingots an add holds",
+    )
+    max_claim_attempts: int = Field(
+        10,
+        gt=0,
+        description=(
+            "The most claims on a job, or on a delete job since its last pass, "
+            "after which the job is no longer claimed"
+        ),
+    )
+    base_claim_retry_backoff_seconds: int = Field(
+        30,
+        gt=0,
+        description=(
+            "Seconds before a job is claimable again after a failed claim, or "
+            "after the lease of a claim never ended, doubled for each further "
+            "attempt"
+        ),
+    )
+    max_claim_retry_backoff_seconds: int = Field(
+        86400, gt=0, description="The longest the claim retry backoff grows to"
+    )
+    purge_max_rows: int = Field(
+        10_000,
+        gt=0,
+        description=(
+            "The most rows of one table a purge call finds and deletes. An "
+            "ingot's add jobs are deleted with it by cascade, so a call's "
+            "transaction scales with the registered consumers too"
+        ),
+    )
+
+    @field_validator("engine")
+    @classmethod
+    def _validate_engine(cls, engine: AsyncEngine) -> AsyncEngine:
+        if engine.dialect.name not in ("postgresql", "sqlite"):
+            raise ValueError(
+                f"Engine uses the {engine.dialect.name} dialect, which the store "
+                "does not support. Use PostgreSQL or SQLite."
+            )
+        # The store's arbitration needs every transaction on its own
+        # connection to one database.
+        validate_engine_connections(engine)
+        if (
+            engine.dialect.name == "sqlite"
+            and sqlite3.sqlite_version_info < _MIN_SQLITE_VERSION
+        ):
+            minimum = ".".join(str(part) for part in _MIN_SQLITE_VERSION)
+            raise ValueError(
+                f"SQLite runtime {sqlite3.sqlite_version} lacks the RETURNING "
+                f"support the store depends on. Use SQLite {minimum} or newer."
+            )
+        return engine
+
+
+@dataclass(frozen=True)
+class _ClaimSettings:
+    """What every claim of a store needs to end itself."""
+
+    engine: AsyncEngine = field(repr=False, compare=False)
+    tracker: OperationTracker = field(repr=False, compare=False)
+    max_claim_attempts: int
+    base_claim_retry_backoff_seconds: int
+    max_claim_retry_backoff_seconds: int
+    second_pass_delay_seconds: int
+
+
+class SQLAlchemyIngotStorePartition(IngotStorePartition):
+    """A handle on one partition's ingots, whose methods read and write the store's tables directly."""
+
+    def __init__(
+        self,
+        partition_uuid: UUID,
+        params: SQLAlchemyIngotStoreParams,
+        tracker: OperationTracker,
+    ) -> None:
+        """Initialize with a partition, the store's parameters, and the store's tracker."""
+        # Ingot rows are keyed by the partition's UUID, so the handle reaches
+        # its partition's rows alone.
+        self._partition_uuid = partition_uuid
+        self._engine = params.engine
+        self._max_ingots_per_request = params.max_ingots_per_request
+        self._max_ingot_bytes = params.max_ingot_bytes
+        self._max_request_bytes = params.max_request_bytes
+        self._tracker = tracker
+        self._is_sqlite = self._engine.dialect.name == "sqlite"
+
+    @override
+    async def add(self, ingots: Iterable[Ingot]) -> list[IngotRecord]:
+        ingots = list(ingots)
+        if not ingots:
+            return []
+        encoded_properties = self._check_add_request(ingots)
+
+        incarnation_uuids = {ingot.ingot_uuid: uuid4() for ingot in ingots}
+        # Inserted in UUID order, so adds of overlapping UUIDs wait on one
+        # another's keys in one order and cannot deadlock.
+        order = sorted(range(len(ingots)), key=lambda i: ingots[i].ingot_uuid)
+        try:
+            async with (
+                self._tracker("add"),
+                write_connection(self._engine) as connection,
+            ):
+                inserted = (
+                    await connection.execute(
+                        insert(IngotRow).returning(
+                            IngotRow.ingot_uuid,
+                            IngotRow.added_at,
+                            sort_by_parameter_order=True,
+                        ),
+                        [
+                            {
+                                "partition_uuid": self._partition_uuid,
+                                "ingot_uuid": ingots[i].ingot_uuid,
+                                "incarnation_uuid": incarnation_uuids[
+                                    ingots[i].ingot_uuid
+                                ],
+                                "content_kind": ingots[i].content_kind,
+                                "content": ingots[i].content,
+                                "properties": encoded_properties[i],
+                            }
+                            for i in order
+                        ],
+                    )
+                ).all()
+                consumer_names = await _consumer_names(connection)
+                if consumer_names:
+                    await connection.execute(
+                        insert(AddJobRow).values(claimable_at=func.now()),
+                        [
+                            {
+                                "partition_uuid": self._partition_uuid,
+                                "incarnation_uuid": incarnation_uuid,
+                                "consumer_name": consumer_name,
+                            }
+                            for incarnation_uuid in incarnation_uuids.values()
+                            for consumer_name in consumer_names
+                        ],
+                    )
+        except IntegrityError as err:
+            existing = await self._live_ingot_uuids(
+                ingot.ingot_uuid for ingot in ingots
+            )
+            if existing:
+                raise IngotAlreadyExistsError(existing) from err
+            raise
+
+        added_at = {row.ingot_uuid: ensure_tz_aware(row.added_at) for row in inserted}
+        return [
+            IngotRecord(
+                ingot=ingot,
+                incarnation_uuid=incarnation_uuids[ingot.ingot_uuid],
+                added_at=added_at[ingot.ingot_uuid],
+            )
+            for ingot in ingots
+        ]
+
+    def _check_add_request(
+        self, ingots: Sequence[Ingot]
+    ) -> list[dict[str, dict[str, bool | int | float | str]]]:
+        """Refuse an add request the store does not accept, on the ingots alone; return each ingot's encoded properties."""
+        if len(ingots) > self._max_ingots_per_request:
+            raise RequestTooLargeError(
+                unit="ingots",
+                requested=len(ingots),
+                maximum=self._max_ingots_per_request,
+            )
+        if len({ingot.ingot_uuid for ingot in ingots}) < len(ingots):
+            raise ValueError("The request holds two ingots under one UUID")
+        encoded_properties = []
+        sizes = []
+        for ingot in ingots:
+            validate_content_kind(ingot.content_kind)
+            encoded = encode_properties(ingot.properties)
+            encoded_properties.append(encoded)
+            sizes.append(len(ingot.content) + len(json.dumps(encoded).encode()))
+        too_large = [
+            ingot.ingot_uuid
+            for ingot, size in zip(ingots, sizes, strict=True)
+            if size > self._max_ingot_bytes
+        ]
+        if too_large:
+            raise IngotTooLargeError(too_large, maximum_bytes=self._max_ingot_bytes)
+        if sum(sizes) > self._max_request_bytes:
+            raise RequestTooLargeError(
+                unit="bytes", requested=sum(sizes), maximum=self._max_request_bytes
+            )
+        return encoded_properties
+
+    async def _live_ingot_uuids(self, ingot_uuids: Iterable[UUID]) -> set[UUID]:
+        """Which of the UUIDs live ingots of the partition hold."""
+        async with self._engine.connect() as connection:
+            rows = await connection.execute(
+                _restrict_to_keys(
+                    select(IngotRow.ingot_uuid).where(
+                        IngotRow.partition_uuid == self._partition_uuid
+                    ),
+                    IngotRow.ingot_uuid,
+                    set(ingot_uuids),
+                    is_sqlite=self._is_sqlite,
+                )
+            )
+            return set(rows.scalars())
+
+    @override
+    async def delete(self, ingot_uuids: Iterable[UUID]) -> None:
+        ingot_uuids = set(ingot_uuids)
+        if not ingot_uuids:
+            return
+        if len(ingot_uuids) > self._max_ingots_per_request:
+            raise RequestTooLargeError(
+                unit="ingots",
+                requested=len(ingot_uuids),
+                maximum=self._max_ingots_per_request,
+            )
+
+        async with (
+            self._tracker("delete"),
+            write_connection(self._engine) as connection,
+        ):
+            # The partition's row is locked first, in a mode the purge's lock
+            # on it conflicts with: a deletion and a purge of the partition
+            # lock its ingots in different orders, and would deadlock if they
+            # ran at once. A dropped partition has no row to lock, and no
+            # ingots.
+            await _lock_partition_rows(connection, [self._partition_uuid])
+
+            # One statement per ingot, in UUID order. Each locks the row it
+            # deletes, so concurrent deletions and adds of overlapping UUIDs
+            # take their locks in one order and cannot deadlock. Each also
+            # names one key, so the planner chooses its plan for that key
+            # alone. The cascade deletes each ingot's add jobs.
+            deleted: list[tuple[UUID, UUID]] = []
+            for ingot_uuid in sorted(ingot_uuids):
+                incarnation_uuid = (
+                    await connection.execute(
+                        delete(IngotRow)
+                        .where(
+                            IngotRow.partition_uuid == self._partition_uuid,
+                            IngotRow.ingot_uuid == ingot_uuid,
+                        )
+                        .returning(IngotRow.incarnation_uuid)
+                    )
+                ).scalar_one_or_none()
+                if incarnation_uuid is not None:
+                    deleted.append((ingot_uuid, incarnation_uuid))
+            if not deleted:
+                return
+
+            consumer_names = await _consumer_names(connection)
+            if consumer_names:
+                await connection.execute(
+                    insert(DeleteJobRow).values(
+                        second_pass=False, claimable_at=func.now()
+                    ),
+                    [
+                        {
+                            "partition_uuid": self._partition_uuid,
+                            "incarnation_uuid": incarnation_uuid,
+                            "consumer_name": consumer_name,
+                            "ingot_uuid": ingot_uuid,
+                        }
+                        for ingot_uuid, incarnation_uuid in deleted
+                        for consumer_name in consumer_names
+                    ],
+                )
+
+    @override
+    async def get_by_incarnation(
+        self, incarnation_uuids: Iterable[UUID]
+    ) -> dict[UUID, IngotRecord]:
+        incarnation_uuids = set(incarnation_uuids)
+        if not incarnation_uuids:
+            return {}
+
+        async with (
+            self._tracker("get_by_incarnation"),
+            self._engine.connect() as connection,
+        ):
+            rows = await connection.execute(
+                _restrict_to_keys(
+                    select(*_RECORD_COLUMNS).where(
+                        IngotRow.partition_uuid == self._partition_uuid
+                    ),
+                    IngotRow.incarnation_uuid,
+                    incarnation_uuids,
+                    is_sqlite=self._is_sqlite,
+                )
+            )
+            return {row.incarnation_uuid: _record_from_row(row) for row in rows}
+
+
+class SQLAlchemyIngotStore(IngotStore):
+    """
+    An ingot store in a relational database.
+
+    No transaction stays open while a consumer runs a job. A claim that takes
+    a job's last attempt is reported, and so is its failure. The job then
+    stays unclaimed until its ingot or its partition is deleted, or an
+    operator resets its attempts.
+    """
+
+    def __init__(self, params: SQLAlchemyIngotStoreParams) -> None:
+        """Initialize with the provided parameters."""
+        self._params = params
+        self._engine = params.engine
+        self._tracker = OperationTracker(
+            params.metrics_factory, prefix="ingot_store_sqlalchemy"
+        )
+        self._purge_max_rows = params.purge_max_rows
+        self._claim_settings = _ClaimSettings(
+            engine=self._engine,
+            tracker=self._tracker,
+            max_claim_attempts=params.max_claim_attempts,
+            base_claim_retry_backoff_seconds=params.base_claim_retry_backoff_seconds,
+            max_claim_retry_backoff_seconds=params.max_claim_retry_backoff_seconds,
+            second_pass_delay_seconds=params.second_pass_delay_seconds,
+        )
+
+    # Lifecycle
+
+    @override
+    async def prepare(self) -> None:
+        async with self._tracker("prepare"), self._engine.begin() as connection:
+            await connection.run_sync(BaseIngotStore.metadata.create_all)
+
+    @override
+    async def startup(self) -> None:
+        pass
+
+    # Consumers
+
+    @override
+    async def register_consumer(self, consumer_name: str) -> None:
+        validate_consumer_name(consumer_name)
+        async with (
+            self._tracker("register_consumer"),
+            write_connection(self._engine) as connection,
+        ):
+            registered = (
+                await connection.execute(
+                    select(ConsumerRow.consumer_name).where(
+                        ConsumerRow.consumer_name == consumer_name
+                    )
+                )
+            ).scalar_one_or_none()
+            if registered is not None:
+                return
+            # No add runs while the consumer is registered, so every ingot
+            # with a later sequence number gets the consumer's add job from
+            # its own add.
+            await connection.execute(
+                insert(ConsumerRow).values(
+                    consumer_name=consumer_name,
+                    backfill_through_seq=select(
+                        func.max(IngotRow.seq)
+                    ).scalar_subquery(),
+                    backfilled_through_seq=0,
+                )
+            )
+
+    @override
+    async def unregister_consumer(self, consumer_name: str) -> None:
+        validate_consumer_name(consumer_name)
+        async with (
+            self._tracker("unregister_consumer"),
+            write_connection(self._engine) as connection,
+        ):
+            # The cascades delete the consumer's jobs.
+            await connection.execute(
+                delete(ConsumerRow).where(ConsumerRow.consumer_name == consumer_name)
+            )
+
+    @override
+    async def backfill(self, consumer_name: str, *, limit: int) -> bool:
+        if limit < 1:
+            raise ValueError(f"Backfill limit {limit} must be at least 1")
+        async with (
+            self._tracker("backfill"),
+            write_connection(self._engine) as connection,
+        ):
+            # The consumer's row is locked first, so backfills of one consumer
+            # take turns, each from the cursor its predecessor committed.
+            consumer = (
+                await connection.execute(
+                    select(
+                        ConsumerRow.backfill_through_seq,
+                        ConsumerRow.backfilled_through_seq,
+                    )
+                    .where(ConsumerRow.consumer_name == consumer_name)
+                    .with_for_update()
+                )
+            ).one_or_none()
+            if consumer is None:
+                raise ValueError(f"No consumer is registered as {consumer_name!r}")
+            through, passed = consumer
+            if through is None or passed >= through:
+                return False
+
+            batch = (
+                select(IngotRow.seq)
+                .where(IngotRow.seq > passed, IngotRow.seq <= through)
+                .order_by(IngotRow.seq)
+                .limit(limit)
+                .subquery()
+            )
+            last = (
+                await connection.execute(select(func.max(batch.c.seq)))
+            ).scalar_one_or_none()
+            if last is None:
+                # Every ingot left to pass was deleted.
+                last = through
+            in_batch = and_(IngotRow.seq > passed, IngotRow.seq <= last)
+
+            # The batch's partition rows are locked before its ingot rows, in a
+            # mode the purge's lock conflicts with, as a deletion locks them:
+            # the purge locks a partition's ingots in an order of its own.
+            # Then the ingot rows, in the order deletions lock them, so a
+            # deletion running at once either deletes an ingot first or waits
+            # for the backfill; a deleted ingot is skipped.
+            partition_uuids = (
+                await connection.execute(
+                    select(IngotRow.partition_uuid).where(in_batch).distinct()
+                )
+            ).scalars()
+            await _lock_partition_rows(connection, partition_uuids)
+            await connection.execute(
+                select(IngotRow.seq)
+                .where(in_batch)
+                .order_by(IngotRow.partition_uuid, IngotRow.ingot_uuid)
+                .with_for_update(read=True, key_share=True)
+            )
+            await connection.execute(
+                insert(AddJobRow).from_select(
+                    [
+                        AddJobRow.partition_uuid,
+                        AddJobRow.incarnation_uuid,
+                        AddJobRow.consumer_name,
+                        AddJobRow.claimable_at,
+                    ],
+                    select(
+                        IngotRow.partition_uuid,
+                        IngotRow.incarnation_uuid,
+                        literal(consumer_name, String(_CONSUMER_NAME_MAX_BYTES)),
+                        func.now(),
+                    ).where(in_batch),
+                )
+            )
+            await connection.execute(
+                update(ConsumerRow)
+                .where(ConsumerRow.consumer_name == consumer_name)
+                .values(backfilled_through_seq=last)
+            )
+            return True
+
+    # Claims
+
+    @override
+    async def claim_add_job(
+        self, consumer_name: str, *, lease_seconds: int
+    ) -> AddJobClaim | None:
+        async with (
+            self._tracker("claim_add_job"),
+            write_connection(self._engine) as connection,
+        ):
+            claimed = await self._claim_oldest_due(
+                connection,
+                AddJobRow,
+                AddJobRow.attempts,
+                consumer_name,
+                lease_seconds=lease_seconds,
+            )
+            if claimed is None:
+                return None
+            if claimed.attempts >= self._claim_settings.max_claim_attempts:
+                _report_last_attempt(
+                    "Add job", claimed, consumer_name, AddJobRow.attempts
+                )
+            # The ingot's row exists: the claim holds its job's row, which a
+            # deletion of the ingot deletes by cascade.
+            ingot_row = (
+                await connection.execute(
+                    select(*_RECORD_COLUMNS).where(
+                        IngotRow.partition_uuid == claimed.partition_uuid,
+                        IngotRow.incarnation_uuid == claimed.incarnation_uuid,
+                    )
+                )
+            ).one()
+        return _SQLAlchemyAddJobClaim(
+            partition_uuid=claimed.partition_uuid,
+            record=_record_from_row(ingot_row),
+            attempt=claimed.attempts,
+            consumer_name=consumer_name,
+            claim_generation=claimed.claim_generation,
+            settings=self._claim_settings,
+        )
+
+    @override
+    async def claim_delete_job(
+        self, consumer_name: str, *, lease_seconds: int
+    ) -> DeleteJobClaim | None:
+        async with (
+            self._tracker("claim_delete_job"),
+            write_connection(self._engine) as connection,
+        ):
+            claimed = await self._claim_oldest_due(
+                connection,
+                DeleteJobRow,
+                DeleteJobRow.attempts_without_progress,
+                consumer_name,
+                lease_seconds=lease_seconds,
+            )
+        if claimed is None:
+            return None
+        if claimed.attempts_without_progress >= self._claim_settings.max_claim_attempts:
+            _report_last_attempt(
+                "Delete job",
+                claimed,
+                consumer_name,
+                DeleteJobRow.attempts_without_progress,
+            )
+        return _SQLAlchemyDeleteJobClaim(
+            partition_uuid=claimed.partition_uuid,
+            ingot_uuid=claimed.ingot_uuid,
+            incarnation_uuid=claimed.incarnation_uuid,
+            second_pass=claimed.second_pass,
+            attempt=claimed.attempts_without_progress,
+            consumer_name=consumer_name,
+            claim_generation=claimed.claim_generation,
+            settings=self._claim_settings,
+        )
+
+    async def _claim_oldest_due(
+        self,
+        connection: AsyncConnection,
+        table: type[AddJobRow] | type[DeleteJobRow],
+        attempts: InstrumentedAttribute[int],
+        consumer_name: str,
+        *,
+        lease_seconds: int,
+    ) -> Row | None:
+        """
+        Claim a consumer's claimable job of `table` that came due first.
+
+        A due job is claimable unless it has had the maximum of `attempts`.
+        The claim holds the job for `lease_seconds` and then the backoff, and
+        returns the job's row as the claim left it.
+        """
+        dialect_name = self._engine.dialect.name
+        # A materialized CTE is evaluated once per statement, so the update
+        # takes exactly the one job it locked, and the claim holds no other
+        # lock.
+        oldest_claimable = (
+            select(table.partition_uuid, table.incarnation_uuid)
+            .where(
+                table.consumer_name == consumer_name,
+                table.claimable_at <= func.now(),
+                attempts < self._claim_settings.max_claim_attempts,
+            )
+            .order_by(table.claimable_at)
+            .limit(1)
+            # SQLite drops this; there the write transaction serializes
+            # claims.
+            .with_for_update(skip_locked=True)
+            .cte("oldest_claimable")
+            .prefix_with("MATERIALIZED")
+        )
+        return (
+            await connection.execute(
+                update(table)
+                .where(
+                    table.consumer_name == consumer_name,
+                    table.partition_uuid == oldest_claimable.c.partition_uuid,
+                    table.incarnation_uuid == oldest_claimable.c.incarnation_uuid,
+                )
+                .values(
+                    {
+                        attempts: attempts + 1,
+                        table.claimable_at: _seconds_from_now(
+                            dialect_name,
+                            lease_seconds
+                            + _claim_retry_backoff_seconds(
+                                dialect_name,
+                                attempts + 1,
+                                base_seconds=self._claim_settings.base_claim_retry_backoff_seconds,
+                                max_seconds=self._claim_settings.max_claim_retry_backoff_seconds,
+                            ),
+                        ),
+                        table.claim_generation: table.claim_generation + 1,
+                    }
+                )
+                .returning(*table.__table__.columns)
+            )
+        ).one_or_none()
+
+    # Partitions
+
+    @override
+    async def create_partition(self, partition_uuid: UUID) -> None:
+        async with self._tracker("create_partition"):
+            try:
+                async with write_connection(self._engine) as connection:
+                    await connection.execute(
+                        insert(PartitionRow).values(partition_uuid=partition_uuid)
+                    )
+            except IntegrityError:
+                # A conflicting row means a repeat creation, which succeeds.
+                if await self._get_partition_row(partition_uuid) is None:
+                    raise
+
+    @override
+    async def get_partition(
+        self, partition_uuid: UUID
+    ) -> SQLAlchemyIngotStorePartition | None:
+        async with self._tracker("get_partition"):
+            if await self._get_partition_row(partition_uuid) is None:
+                return None
+            return SQLAlchemyIngotStorePartition(
+                partition_uuid, self._params, self._tracker
+            )
+
+    @override
+    async def purge_partition(self, partition_uuid: UUID) -> bool:
+        # One transaction per call: the call purges up to the bound and
+        # commits, or a raise rolls the whole call back, cursors included, so
+        # a call that fails on contention is safe to repeat. Purgers of one
+        # partition serialize on the partition row's lock, so each reads the
+        # cursors its predecessor committed; on SQLite, which drops locking
+        # clauses, the call holds the write lock from BEGIN.
+        #
+        # Deleting an ingot deletes its add jobs by cascade. A delete job's
+        # incarnation is one key for each consumer's job, so a batch deletes
+        # every consumer's job of each incarnation it finds.
+        walk = (
+            (IngotRow, IngotRow.ingot_uuid, PartitionRow.ingots_purged_through),
+            (
+                DeleteJobRow,
+                DeleteJobRow.incarnation_uuid,
+                PartitionRow.delete_jobs_purged_through,
+            ),
+        )
+        async with (
+            self._tracker("purge_partition"),
+            write_connection(self._engine) as connection,
+        ):
+            partition_row = (
+                await connection.execute(
+                    select(*(cursor for _, _, cursor in walk))
+                    .where(PartitionRow.partition_uuid == partition_uuid)
+                    .with_for_update()
+                )
+            ).one_or_none()
+            cursors = (
+                [None] * len(walk) if partition_row is None else list(partition_row)
+            )
+
+            remaining = self._purge_max_rows
+            passed: dict[str, UUID] = {}
+            for (table, key, cursor), purged_through in zip(walk, cursors, strict=True):
+                found, last = await _purge_batch(
+                    connection,
+                    table,
+                    key,
+                    partition_uuid,
+                    after=purged_through,
+                    limit=remaining,
+                )
+                if last is not None:
+                    passed[cursor.key] = last
+                if found >= remaining:
+                    # The search found a full batch; the partition may have
+                    # more rows, so record how far the walk got for the next
+                    # call.
+                    if partition_row is not None:
+                        await connection.execute(
+                            update(PartitionRow)
+                            .where(PartitionRow.partition_uuid == partition_uuid)
+                            .values(passed)
+                        )
+                    return True
+                remaining -= found
+
+            if any(purged_through is not None for purged_through in cursors):
+                # The walks from the cursors reached the end of every table.
+                # The next call searches from each table's first key, so a row
+                # written behind a cursor is found before a call returns False.
+                await connection.execute(
+                    update(PartitionRow)
+                    .where(PartitionRow.partition_uuid == partition_uuid)
+                    .values({cursor.key: None for _, _, cursor in walk})
+                )
+                return True
+            return bool(passed)
+
+    @override
+    async def drop_partition(self, partition_uuid: UUID) -> None:
+        async with (
+            self._tracker("drop_partition"),
+            write_connection(self._engine) as connection,
+        ):
+            await connection.execute(
+                delete(PartitionRow).where(
+                    PartitionRow.partition_uuid == partition_uuid
+                )
+            )
+
+    async def _get_partition_row(self, partition_uuid: UUID) -> UUID | None:
+        """The partition's UUID, if the store holds a row for it."""
+        async with self._engine.connect() as connection:
+            return (
+                await connection.execute(
+                    select(PartitionRow.partition_uuid).where(
+                        PartitionRow.partition_uuid == partition_uuid
+                    )
+                )
+            ).scalar_one_or_none()
+
+
+@dataclass(frozen=True)
+class _SQLAlchemyAddJobClaim(AddJobClaim):
+    """An add job claim whose methods write the store's tables directly."""
+
+    consumer_name: str
+    claim_generation: int
+    settings: _ClaimSettings = field(repr=False, compare=False)
+
+    @override
+    async def renew(self, *, lease_seconds: int) -> bool:
+        dialect_name = self.settings.engine.dialect.name
+        async with (
+            self.settings.tracker("renew_add_job_claim"),
+            write_connection(self.settings.engine) as connection,
+        ):
+            # The update holds the job's row, as the claim did: a deletion of
+            # the ingot, which deletes the job by cascade, waits for this
+            # transaction, or this update finds the job gone.
+            renewed = (
+                await connection.execute(
+                    update(AddJobRow)
+                    .where(self._latest_claim())
+                    .values(
+                        claimable_at=_seconds_from_now(
+                            dialect_name,
+                            lease_seconds
+                            + _claim_retry_backoff_seconds(
+                                dialect_name,
+                                AddJobRow.attempts,
+                                base_seconds=self.settings.base_claim_retry_backoff_seconds,
+                                max_seconds=self.settings.max_claim_retry_backoff_seconds,
+                            ),
+                        )
+                    )
+                    .returning(AddJobRow.incarnation_uuid)
+                )
+            ).one_or_none()
+        return renewed is not None
+
+    @override
+    async def complete(self) -> None:
+        async with (
+            self.settings.tracker("complete_add_job_claim"),
+            write_connection(self.settings.engine) as connection,
+        ):
+            await connection.execute(delete(AddJobRow).where(self._job()))
+
+    @override
+    async def fail(self, error: Exception) -> None:
+        error.add_note(
+            f"Add job of incarnation {self.record.incarnation_uuid} for consumer "
+            f"{self.consumer_name!r} in partition {self.partition_uuid}, attempt "
+            f"{self.attempt}"
+        )
+        dialect_name = self.settings.engine.dialect.name
+        async with (
+            self.settings.tracker("fail_add_job_claim"),
+            write_connection(self.settings.engine) as connection,
+        ):
+            ended = await connection.execute(
+                update(AddJobRow)
+                .where(self._latest_claim())
+                .values(
+                    claimable_at=_seconds_from_now(
+                        dialect_name,
+                        _claim_retry_backoff_seconds(
+                            dialect_name,
+                            AddJobRow.attempts,
+                            base_seconds=self.settings.base_claim_retry_backoff_seconds,
+                            max_seconds=self.settings.max_claim_retry_backoff_seconds,
+                        ),
+                    ),
+                    claim_generation=AddJobRow.claim_generation + 1,
+                )
+            )
+        if ended.rowcount == 1 and self.attempt >= self.settings.max_claim_attempts:
+            logger.error(
+                "Add job of incarnation %s for consumer %r in partition %s is no "
+                "longer claimed after %d attempts; last error: %r. Set its "
+                "attempts to 0 in %s to claim it again.",
+                self.record.incarnation_uuid,
+                self.consumer_name,
+                self.partition_uuid,
+                self.attempt,
+                error,
+                AddJobRow.__tablename__,
+            )
+
+    def _job(self) -> ColumnElement[bool]:
+        """The claim's job."""
+        return and_(
+            AddJobRow.partition_uuid == self.partition_uuid,
+            AddJobRow.incarnation_uuid == self.record.incarnation_uuid,
+            AddJobRow.consumer_name == self.consumer_name,
+        )
+
+    def _latest_claim(self) -> ColumnElement[bool]:
+        """The claim's job, while the claim is the latest on it."""
+        return and_(self._job(), AddJobRow.claim_generation == self.claim_generation)
+
+
+@dataclass(frozen=True)
+class _SQLAlchemyDeleteJobClaim(DeleteJobClaim):
+    """A delete job claim whose methods write the store's tables directly."""
+
+    consumer_name: str
+    claim_generation: int
+    settings: _ClaimSettings = field(repr=False, compare=False)
+
+    # Each end matches the claim's generation, and advances it or deletes the
+    # job, so it takes effect once, and only under the latest claim.
+
+    @override
+    async def progress(self) -> None:
+        async with (
+            self.settings.tracker("progress_delete_job_claim"),
+            write_connection(self.settings.engine) as connection,
+        ):
+            await connection.execute(
+                update(DeleteJobRow)
+                .where(self._latest_claim())
+                .values(
+                    second_pass=True,
+                    claimable_at=_seconds_from_now(
+                        self.settings.engine.dialect.name,
+                        self.settings.second_pass_delay_seconds,
+                    ),
+                    attempts_without_progress=0,
+                    claim_generation=DeleteJobRow.claim_generation + 1,
+                )
+            )
+
+    @override
+    async def complete(self) -> None:
+        async with (
+            self.settings.tracker("complete_delete_job_claim"),
+            write_connection(self.settings.engine) as connection,
+        ):
+            await connection.execute(delete(DeleteJobRow).where(self._latest_claim()))
+
+    @override
+    async def fail(self, error: Exception) -> None:
+        error.add_note(
+            f"{'Second' if self.second_pass else 'First'} pass of the delete job "
+            f"of incarnation {self.incarnation_uuid} for consumer "
+            f"{self.consumer_name!r} in partition {self.partition_uuid}, attempt "
+            f"{self.attempt}"
+        )
+        dialect_name = self.settings.engine.dialect.name
+        async with (
+            self.settings.tracker("fail_delete_job_claim"),
+            write_connection(self.settings.engine) as connection,
+        ):
+            ended = await connection.execute(
+                update(DeleteJobRow)
+                .where(self._latest_claim())
+                .values(
+                    claimable_at=_seconds_from_now(
+                        dialect_name,
+                        _claim_retry_backoff_seconds(
+                            dialect_name,
+                            DeleteJobRow.attempts_without_progress,
+                            base_seconds=self.settings.base_claim_retry_backoff_seconds,
+                            max_seconds=self.settings.max_claim_retry_backoff_seconds,
+                        ),
+                    ),
+                    claim_generation=DeleteJobRow.claim_generation + 1,
+                )
+            )
+        if ended.rowcount == 1 and self.attempt >= self.settings.max_claim_attempts:
+            logger.error(
+                "Delete job of incarnation %s for consumer %r in partition %s is "
+                "no longer claimed after %d attempts, so the consumer may keep "
+                "data of the deleted ingot; last error: %r. Set its "
+                "attempts_without_progress to 0 in %s to claim it again.",
+                self.incarnation_uuid,
+                self.consumer_name,
+                self.partition_uuid,
+                self.attempt,
+                error,
+                DeleteJobRow.__tablename__,
+            )
+
+    def _latest_claim(self) -> ColumnElement[bool]:
+        """The claim's job, while the claim is the latest on it."""
+        return and_(
+            DeleteJobRow.partition_uuid == self.partition_uuid,
+            DeleteJobRow.incarnation_uuid == self.incarnation_uuid,
+            DeleteJobRow.consumer_name == self.consumer_name,
+            DeleteJobRow.claim_generation == self.claim_generation,
+        )
+
+
+# The columns a record is built from.
+_RECORD_COLUMNS = (
+    IngotRow.ingot_uuid,
+    IngotRow.incarnation_uuid,
+    IngotRow.added_at,
+    IngotRow.content_kind,
+    IngotRow.content,
+    IngotRow.properties,
+)
+
+
+def _record_from_row(row: Row) -> IngotRecord:
+    """Build an ingot's record from a row of `_RECORD_COLUMNS`."""
+    return IngotRecord(
+        ingot=Ingot(
+            ingot_uuid=row.ingot_uuid,
+            content_kind=row.content_kind,
+            content=row.content,
+            properties=decode_properties(row.properties),
+        ),
+        incarnation_uuid=row.incarnation_uuid,
+        added_at=ensure_tz_aware(row.added_at),
+    )
+
+
+def _report_last_attempt(
+    job: str, claimed: Row, consumer_name: str, attempts: InstrumentedAttribute[int]
+) -> None:
+    """Report a claim that took a job's last attempt, so a job whose claims are abandoned, by a process that stops, is reported too."""
+    logger.error(
+        "%s of incarnation %s for consumer %r in partition %s is on its last "
+        "attempt, %d; if this claim fails or is abandoned, the job is no longer "
+        "claimed. Set its %s to 0 in %s to claim it again.",
+        job,
+        claimed.incarnation_uuid,
+        consumer_name,
+        claimed.partition_uuid,
+        getattr(claimed, attempts.key),
+        attempts.key,
+        attempts.class_.__tablename__,
+    )
+
+
+async def _consumer_names(connection: AsyncConnection) -> list[str]:
+    """The registered consumers' names, read in the connection's transaction."""
+    return list((await connection.execute(select(ConsumerRow.consumer_name))).scalars())
+
+
+async def _lock_partition_rows(
+    connection: AsyncConnection, partition_uuids: Iterable[UUID]
+) -> None:
+    """Lock the partitions' rows in a mode the purge's lock conflicts with and writers' locks do not, in UUID order."""
+    partition_uuids = sorted(set(partition_uuids))
+    if not partition_uuids:
+        return
+    # PostgreSQL sorts the rows before locking them, so the rows are locked
+    # in UUID order.
+    await connection.execute(
+        select(PartitionRow.partition_uuid)
+        .where(PartitionRow.partition_uuid.in_(partition_uuids))
+        .order_by(PartitionRow.partition_uuid)
+        .with_for_update(read=True, key_share=True)
+    )
+
+
+async def _purge_batch(
+    connection: AsyncConnection,
+    table: type[IngotRow] | type[DeleteJobRow],
+    key: InstrumentedAttribute[UUID],
+    partition_uuid: UUID,
+    *,
+    after: UUID | None,
+    limit: int,
+) -> tuple[int, UUID | None]:
+    """
+    Delete up to `limit` of a partition's rows of `table` in `key` order after `after`, and every other row of the last key found.
+
+    Returns how many rows the batch's search found and the last key it
+    found: every decision rests on what the search found, since another
+    transaction may delete some of the batch first. The batch continues after
+    the cursor, so it reads no row an earlier batch of its walk deleted:
+    PostgreSQL keeps deleted rows in the table and its indexes until vacuum.
+    A walk's first batch, from the partition's first key, steps over the rows
+    earlier walks deleted.
+    """
+    after_cursor = [] if after is None else [key > after]
+    batch = (
+        select(key)
+        .where(table.partition_uuid == partition_uuid, *after_cursor)
+        .order_by(key)
+        .limit(limit)
+        .subquery()
+    )
+    # The batch's size and its last key, in one statement.
+    row = (
+        await connection.execute(
+            select(batch.c[key.key], func.count().over())
+            .order_by(batch.c[key.key].desc())
+            .limit(1)
+        )
+    ).one_or_none()
+    if row is None:
+        return 0, None
+    last, found = row
+    await connection.execute(
+        delete(table).where(
+            table.partition_uuid == partition_uuid,
+            *after_cursor,
+            key <= last,
+        )
+    )
+    return found, last
+
+
+def _restrict_to_keys(
+    rows: Select,
+    key_column: SQLColumnExpression[UUID],
+    keys: set[UUID],
+    *,
+    is_sqlite: bool,
+) -> Select:
+    """
+    Select the `rows` whose `key_column` is one of `keys`.
+
+    `rows` selects from one partition's rows of one table. On PostgreSQL the
+    statement joins each key to a subquery of that key's rows, so the planner
+    chooses a plan for one key at a time: given the keys as one `IN` list, it
+    would choose one plan for the whole list, and where it estimates the
+    partition to hold few rows, that plan would scan all the partition's
+    rows, however many the partition holds.
+    """
+    if is_sqlite:
+        return rows.where(key_column.in_(keys))
+    key_table = (
+        func.unnest(literal(list(keys), ARRAY(Uuid)))
+        .table_valued("key")
+        .render_derived(name="keys")
+    )
+    # The OFFSET keeps the planner from merging the subquery into the
+    # statement, where it would choose one plan for all the keys. Its zero is
+    # a literal: PostgreSQL plans a Limit node for an OFFSET given as a
+    # parameter.
+    rows_of_key = (
+        rows.where(key_column == key_table.c.key)
+        .offset(literal_column("0"))
+        .lateral("rows")
+    )
+    return select(rows_of_key).select_from(key_table.join(rows_of_key, true()))
+
+
+def _seconds_from_now(
+    dialect_name: str, seconds: int | ColumnElement[int]
+) -> ColumnElement[datetime]:
+    """The time `seconds` from now, on the database clock."""
+    if dialect_name == "sqlite":
+        # datetime() emits CURRENT_TIMESTAMP's text form, so stored stamps
+        # compare with it in time order.
+        return func.datetime(
+            "now",
+            func.printf("+%d seconds", seconds),
+            type_=DateTime(timezone=True),
+        )
+    return func.now() + literal(timedelta(seconds=1), Interval) * seconds
+
+
+def _claim_retry_backoff_seconds(
+    dialect_name: str,
+    attempts: ColumnElement[int] | InstrumentedAttribute[int],
+    *,
+    base_seconds: int,
+    max_seconds: int,
+) -> ColumnElement[int]:
+    """The claim retry backoff in seconds after `attempts` attempts, computed by the database: `base_seconds` doubled for each attempt after the first, at most `max_seconds`."""
+    # 1 << (a - 1) is 2 ** (a - 1) on both dialects. The shift stops at the
+    # first doubling that reaches `max_seconds`, so the backoff neither
+    # overflows nor wraps however many attempts a job has had.
+    max_shift = 0
+    while base_seconds << max_shift < max_seconds:
+        max_shift += 1
+    doublings = literal(1, Integer).op("<<")(
+        case((attempts > max_shift, max_shift), else_=attempts - 1)
+    )
+    smaller = func.min if dialect_name == "sqlite" else func.least
+    return smaller(base_seconds * doublings, max_seconds, type_=Integer)
