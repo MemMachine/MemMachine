@@ -761,6 +761,16 @@ differs where a store is remote:
   or, when it expected the range to hold few rows, the whole range, which it
   then sorted. A call returns fewer partitions than its limit only when no
   partitions remain in its range after the ones it returned.
+- **The order of names is declared on the name column.** `list_partitions`
+  computes a prefix's range in the order of the names' UTF-8 bytes and reads
+  that range from the primary key, so the primary key has to be in that order.
+  On PostgreSQL the column is declared with the `C` collation, and the primary
+  key's index and every comparison of names use it. On a name column that has
+  another collation, the names with a prefix are not one range of the primary
+  key, and `list_partitions` returns wrong results. Measured on PostgreSQL 18
+  with the column in the database's collation, `en_US.utf8`, one call returned
+  none of the names with its prefix, and another returned a name without its
+  prefix. `prepare` leaves a table that exists as it is.
 - **A `ListedPartition` is data, not a handle.** It reports whether the
   partition was live at the moment of the query that read it, and it has no
   operations. A caller that acts on a listed partition passes the partition's
@@ -925,6 +935,12 @@ differs where a store is remote:
   pattern also needs the wildcard characters in the caller's prefix escaped.
   Selecting the range directly gives the same result on both databases under
   every plan.
+- **Naming the collation in each query** (`partition_name COLLATE "C"`), with
+  the column left in the database's collation. Every comparison in the query
+  would then be by bytes, whatever collation the column has. The primary key's
+  index is in the column's collation, so PostgreSQL cannot use it to read a
+  range in another one. Measured on PostgreSQL 18 with 100,000 names in the
+  namespace, such a query read every row and sorted the ones that matched.
 - **An opaque continuation token in place of `after`.** A token could carry more
   than a name, for example a position after the last member of a group, or the
   snapshot to read, and the registry could change what a token contains without
