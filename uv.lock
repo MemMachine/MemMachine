@@ -46,6 +46,7 @@ dev = [
     { name = "testcontainers", extras = ["neo4j", "postgres", "qdrant"], specifier = ">=4.15.0" },
     { name = "tomli", specifier = ">=2.4.1" },
     { name = "ty", specifier = "~=0.0.38" },
+    { name = "types-requests", specifier = ">=2.33.0" },
 ]
 multihop = [
     { name = "en-core-web-sm", marker = "python_full_version < '3.14'", url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl" },

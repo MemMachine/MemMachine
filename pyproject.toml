@@ -35,6 +35,7 @@ dev = [
     "pytest-xdist>=3.8.0",
     "httpx>=0.25.1",
     "python-dateutil>=2.9.0",
+    "types-requests>=2.33.0",
 ]
 # Optional spaCy deps for the non-LLM multi-hop decomposer. Not a hard runtime
 # dependency of memmachine-server: when spaCy is absent, RaragQueryAgent falls
