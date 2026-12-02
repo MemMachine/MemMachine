@@ -429,6 +429,22 @@ Access the API from outside the cluster:
 curl http://<node-ip>:31001/api/v2/health
 ```
 
+### Health probes
+
+The readiness probe uses `/api/v2/health`, which answers 503 while a database
+the memory configuration uses does not answer, so Kubernetes stops routing
+requests to the pod until it recovers. A database that is only listed under
+`resources.databases`, such as the store of the backend not chosen, is not
+checked. The liveness probe uses `/api/v2/live`, which answers whenever the
+server runs, so a database outage does not restart the pod.
+
+> **Keeping chart 0.2.0 or earlier, or your own manifests, with a newer
+> image:** those probe liveness on `/api/v2/health`, which that image answers
+> with 503 during a database outage, so Kubernetes restarts the pod. Point the
+> liveness probe at `/api/v2/live`. The liveness path needs an image that
+> serves `/api/v2/live`; an older image answers it with 404. The chart at this
+> version is meant for the image released with it.
+
 ---
 
 ### Verifying the deployment

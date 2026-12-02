@@ -633,6 +633,42 @@ class Configuration(BaseModel):
         if not self.resources.language_models.contains_language_model(llm_model_name):
             raise LanguageModelNotFoundError(llm_model_name)
 
+    def referenced_database_ids(self) -> set[str]:
+        """
+        Return the ids of the databases the memory configuration uses.
+
+        A database listed under `resources.databases` that no memory section
+        names is left out. A store named by a disabled section is included,
+        because deleting a project still uses it. A field that a memory
+        section gains to name a database or store must be added here too.
+        """
+        ids = {self.session_manager.database, self.episode_store.database}
+        long_term_memory = self.episodic_memory.long_term_memory
+        if long_term_memory is not None:
+            # Both backends' stores count: a project can select either
+            # backend, and then uses the deployment's store for it.
+            ids.update(
+                (
+                    long_term_memory.vector_graph_store,
+                    long_term_memory.vector_store,
+                    long_term_memory.segment_store,
+                    long_term_memory.partition_registry,
+                )
+            )
+        semantic_memory = self.semantic_memory
+        if semantic_memory.storage_configured():
+            if (
+                semantic_memory.storage_backend
+                == SemanticMemoryStorageBackend.VECTOR_STORE
+            ):
+                ids.update(
+                    (semantic_memory.feature_store, semantic_memory.vector_collection)
+                )
+            else:
+                ids.add(semantic_memory.database)
+        ids.add(semantic_memory.config_database)
+        return {database_id for database_id in ids if database_id}
+
     def to_yaml(self) -> str:
         data = {
             "episodic_memory": self.episodic_memory.to_yaml_dict(),

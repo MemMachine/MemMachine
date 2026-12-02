@@ -301,6 +301,30 @@ class SpecDoc:
     CLIENT_VERSION = """
     The version of the MemMachine client."""
 
+    SERVICE_NAME = """
+    The name of the service, always `memmachine`."""
+
+    HEALTH_STATUS = """
+    `healthy` when every checked store answered, `unhealthy` otherwise."""
+
+    HEALTH_STORES = """
+    The outcome of checking each database the memory configuration uses and
+    each store the server holds a connection to."""
+
+    LIVENESS_STATUS = """
+    Always `alive`: the server answers requests."""
+
+    STORE_NAME = """
+    The name the store is configured under."""
+
+    STORE_KIND = """
+    The kind of database. `sqlite_vector_store` is the SQLite database behind a
+    SQLite vector store."""
+
+    STORE_STATUS = """
+    `ok` when the store answered, `unreachable` when connecting to it or
+    checking it failed, and `timeout` when it did not answer in time."""
+
     RESOURCE_NAME = """
     The unique name/identifier of the resource."""
 
@@ -807,7 +831,33 @@ class RouterDoc:
     Expose Prometheus metrics."""
 
     HEALTH_CHECK = """
-    Health check endpoint to verify server is running."""
+    Check that the databases the memory configuration uses answer.
+
+    The server checks each SQL database, Neo4j, NebulaGraph, Qdrant, and
+    Milvus instance that the session, episode store, episodic memory, or
+    semantic memory configuration names, connecting to one it has not used
+    yet. A database that is only listed under `resources.databases` is not
+    checked. A project can select a store other than the deployment's; that
+    store is checked once the server has connected to it, as is any other
+    store the server holds a connection to. A SQLite database, including one
+    behind a SQLite vector store, is checked once the server has opened it,
+    because connecting creates its file. Embedders, language models, and
+    rerankers are not checked.
+
+    Answers 200 with status `healthy` when every store answers, and 503 with
+    status `unhealthy` when any store fails its check or does not answer
+    within 5 seconds. Concurrent requests share one round of checks, and a
+    finished round's result is reused for about 2 seconds.
+
+    Use this endpoint as a readiness check. For a liveness check, use
+    `/api/v2/live`, which does not depend on the stores."""
+
+    LIVENESS_CHECK = """
+    Check that the server answers requests.
+
+    Always answers 200 while the server runs, without checking any store, so
+    a store outage does not make an orchestrator restart the server. Use
+    `/api/v2/health` to check the stores."""
 
     # --- Configuration API Router Docs ---
 

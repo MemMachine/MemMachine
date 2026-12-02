@@ -65,7 +65,7 @@ spec:
             {{- toYaml .Values.memmachine.resources | nindent 12 }}
           livenessProbe:
             httpGet:
-              path: /api/v2/health
+              path: /api/v2/live
               port: 8080
             initialDelaySeconds: 60
             periodSeconds: 30

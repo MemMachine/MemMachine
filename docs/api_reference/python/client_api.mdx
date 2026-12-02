@@ -80,7 +80,7 @@ status = client.health_check()
 
 **Returns:**
 
-A dictionary containing `status`, `service`, and `version`.
+A dictionary containing `status`, `service`, `version`, and `stores`, the result of checking each database the memory configuration uses. Raises `requests.RequestException` when a database does not answer, because the server then answers 503.
 
 ------
 

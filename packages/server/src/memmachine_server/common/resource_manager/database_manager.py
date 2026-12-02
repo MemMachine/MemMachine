@@ -390,25 +390,35 @@ class DatabaseManager:
             await graph_store.prepare()
 
     @staticmethod
+    async def ping_neo4j_driver(driver: AsyncDriver) -> None:
+        """
+        Ask a Neo4j instance to answer `RETURN 1`, leaving the driver open.
+
+        An error the driver raises when the instance does not answer
+        propagates.
+
+        Raises:
+            ValueError:
+                If the instance answers anything but 1.
+        """
+        async with driver.session() as session:
+            result = await session.run("RETURN 1 AS ok")
+            record = await result.single()
+        if not record or record["ok"] != 1:
+            raise ValueError(f"RETURN 1 answered {record!r}")
+
+    @staticmethod
     async def validate_neo4j_driver(name: str, driver: AsyncDriver) -> None:
         """Validate connectivity to a Neo4j instance."""
         try:
             logger.info("Validating Neo4j driver '%s'", name)
-            async with driver.session() as session:
-                result = await session.run("RETURN 1 AS ok")
-                record = await result.single()
+            await DatabaseManager.ping_neo4j_driver(driver)
             logger.info("Neo4j driver '%s' validated successfully", name)
         except Exception as e:
             await driver.close()
             raise Neo4JConfigurationError(
                 f"Neo4j config '{name}' failed verification: {e}",
             ) from e
-
-        if not record or record["ok"] != 1:
-            await driver.close()
-            raise Neo4JConfigurationError(
-                f"Verification failed for Neo4j config '{name}'",
-            )
 
     async def _validate_neo4j_drivers(self) -> None:
         """Validate connectivity to each Neo4j instance."""
@@ -452,7 +462,13 @@ class DatabaseManager:
                 engine, pool_name=name, metrics_factory=conf.get_metrics_factory()
             )
             if validate:
-                await self.validate_sql_engine(name, engine)
+                try:
+                    await self.validate_sql_engine(name, engine)
+                except Exception:
+                    # The engine is not stored, so nothing else would dispose
+                    # of it.
+                    await engine.dispose()
+                    raise
             self.sql_engines[name] = engine
             return engine
 
@@ -461,23 +477,34 @@ class DatabaseManager:
         return asyncio.run(self.async_get_sql_engine(name, validate=True))
 
     @staticmethod
+    async def ping_sql_engine(engine: AsyncEngine) -> None:
+        """
+        Ask a SQL database to answer `SELECT 1`, leaving the engine open.
+
+        An error the driver raises when the database does not answer
+        propagates.
+
+        Raises:
+            ValueError:
+                If the database answers anything but 1.
+        """
+        async with engine.connect() as conn:
+            result = await conn.execute(text("SELECT 1;"))
+            row = result.fetchone()
+        if not row or row[0] != 1:
+            raise ValueError(f"SELECT 1 answered {row!r}")
+
+    @staticmethod
     async def validate_sql_engine(name: str, engine: AsyncEngine) -> None:
         """Validate connectivity for a single SQL engine."""
         try:
             logger.info("Validating SQL engine '%s'", name)
-            async with engine.connect() as conn:
-                result = await conn.execute(text("SELECT 1;"))
-                row = result.fetchone()
+            await DatabaseManager.ping_sql_engine(engine)
             logger.info("SQL engine '%s' validated successfully", name)
         except Exception as e:
             raise SQLConfigurationError(
                 f"SQL config '{name}' failed verification: {e}",
             ) from e
-
-        if not row or row[0] != 1:
-            raise SQLConfigurationError(
-                f"Verification failed for SQL config '{name}'",
-            )
 
     async def _validate_sql_engines(self) -> None:
         """Validate connectivity for each SQL engine."""
@@ -581,37 +608,41 @@ class DatabaseManager:
             return client
 
     @staticmethod
+    async def ping_nebula_client(client: "NebulaAsyncClient") -> None:
+        """
+        Ask a NebulaGraph instance to answer `RETURN 1`, leaving the client open.
+
+        An error the client raises when the instance does not answer
+        propagates.
+
+        Raises:
+            ValueError:
+                If the instance answers anything but 1.
+        """
+        result = await client.execute("RETURN 1 AS ok")
+
+        # Extract first row using iteration (consistent with vector_graph_store usage)
+        rows = list(result)
+        if not rows:
+            raise ValueError("Query returned no results")
+
+        ok = rows[0]["ok"]
+        # Normalize wrapped values: some versions return ValueWrapper, others return primitives
+        ok_value = ok.cast_primitive() if hasattr(ok, "cast_primitive") else ok
+        if ok_value != 1:
+            raise ValueError(f"RETURN 1 answered {ok_value!r}")
+
+    @staticmethod
     async def validate_nebula_client(name: str, client: "NebulaAsyncClient") -> None:
         """Validate connectivity to a NebulaGraph instance."""
-
-        def _check_query_results(rows: list) -> None:
-            """Check if query returned results."""
-            if not rows:
-                raise ValueError("Query returned no results")
-
         try:
             logger.info("Validating NebulaGraph client '%s'", name)
-            result = await client.execute("RETURN 1 AS ok")
-
-            # Extract first row using iteration (consistent with vector_graph_store usage)
-            rows = list(result)
-            _check_query_results(rows)
-
-            row = rows[0]
-            ok = row["ok"]
-            # Normalize wrapped values: some versions return ValueWrapper, others return primitives
-            ok_value = ok.cast_primitive() if hasattr(ok, "cast_primitive") else ok
+            await DatabaseManager.ping_nebula_client(client)
         except Exception as e:
             await client.close()
             raise ValueError(
                 f"NebulaGraph config '{name}' failed verification: {e}",
             ) from e
-
-        if ok_value != 1:
-            await client.close()
-            raise ValueError(
-                f"Verification failed for NebulaGraph config '{name}'",
-            )
         logger.info("NebulaGraph client '%s' validated successfully", name)
 
     async def _validate_nebula_clients(self) -> None:
@@ -691,11 +722,21 @@ class DatabaseManager:
         )
 
     @staticmethod
+    async def ping_qdrant_client(client: "AsyncQdrantClient") -> None:
+        """
+        Ask a Qdrant instance to list its collections, leaving the client open.
+
+        An error the client raises when the instance does not answer
+        propagates.
+        """
+        await client.get_collections()
+
+    @staticmethod
     async def validate_qdrant_client(name: str, client: "AsyncQdrantClient") -> None:
         """Validate connectivity to a Qdrant instance."""
         try:
             logger.info("Validating Qdrant client '%s'", name)
-            await client.get_collections()
+            await DatabaseManager.ping_qdrant_client(client)
             logger.info("Qdrant client '%s' validated successfully", name)
         except Exception as e:
             await client.close()
@@ -786,13 +827,27 @@ class DatabaseManager:
         )
 
     @staticmethod
+    async def ping_milvus_client(
+        client: "AsyncMilvusClient", *, timeout_seconds: float
+    ) -> None:
+        """
+        Ask a Milvus instance to list its collections, leaving the client open.
+
+        An error the client raises when the instance does not answer within
+        `timeout_seconds` propagates.
+        """
+        await client.list_collections(timeout=timeout_seconds)
+
+    @staticmethod
     async def validate_milvus_client(
         name: str, client: "AsyncMilvusClient", *, request_timeout_seconds: int
     ) -> None:
         """Validate connectivity to a Milvus instance, within the request timeout."""
         try:
             logger.info("Validating Milvus client '%s'", name)
-            await client.list_collections(timeout=request_timeout_seconds)
+            await DatabaseManager.ping_milvus_client(
+                client, timeout_seconds=request_timeout_seconds
+            )
             logger.info("Milvus client '%s' validated successfully", name)
         except Exception as e:
             await client.close()

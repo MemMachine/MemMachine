@@ -1,13 +1,21 @@
 import logging
+import re
+import types
+import typing
 from pathlib import Path
 
 import pytest
 import yaml
-from pydantic import SecretStr, ValidationError
+from pydantic import BaseModel, SecretStr, ValidationError
+from pydantic.fields import FieldInfo
 
 from memmachine_server.common.configuration import (
     Configuration,
+    EpisodeStoreConf,
     EpisodicMemoryConfPartial,
+    SemanticMemoryConf,
+    SemanticMemoryStorageBackend,
+    SessionManagerConf,
 )
 from memmachine_server.common.configuration.episodic_config import (
     DeclarativeLongTermMemoryConf,
@@ -19,6 +27,9 @@ from memmachine_server.common.configuration.episodic_config import (
     WholeTextDeriverConf,
 )
 from memmachine_server.common.configuration.log_conf import LogLevel
+from server_tests.memmachine_server.common.configuration.helm_default_configuration import (
+    helm_default_configuration,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -542,3 +553,130 @@ def _event_memory_config_data(
         "tombstone_retention_seconds": tombstone_retention_seconds,
     }
     return data
+
+
+def test_an_event_deployment_references_its_vector_store_and_no_graph_store():
+    assert helm_default_configuration("event").referenced_database_ids() == {
+        "db_postgres",
+        "event_vector_store",
+    }
+
+
+def test_a_declarative_deployment_references_its_graph_store_and_no_vector_store():
+    assert helm_default_configuration("declarative").referenced_database_ids() == {
+        "db_postgres",
+        "db_neo4j",
+    }
+
+
+def test_disabled_semantic_memory_still_references_its_storage():
+    configuration = Configuration.model_construct(
+        session_manager=SessionManagerConf(),
+        episode_store=EpisodeStoreConf(),
+        episodic_memory=EpisodicMemoryConfPartial(),
+        semantic_memory=SemanticMemoryConf(
+            enabled=False, database="db_semantic", config_database="db_config"
+        ),
+    )
+
+    assert configuration.referenced_database_ids() == {"db_semantic", "db_config"}
+
+
+def test_disabled_long_term_memory_still_references_its_stores():
+    configuration = Configuration.model_construct(
+        session_manager=SessionManagerConf(),
+        episode_store=EpisodeStoreConf(),
+        episodic_memory=EpisodicMemoryConfPartial(
+            enabled=False,
+            long_term_memory_enabled=False,
+            long_term_memory=LongTermMemoryConfPartial(
+                backend="event",
+                vector_store="db_vectors",
+                segment_store="db_segments",
+                partition_registry="db_registry",
+            ),
+        ),
+        semantic_memory=SemanticMemoryConf(enabled=False),
+    )
+
+    assert configuration.referenced_database_ids() == {
+        "db_vectors",
+        "db_segments",
+        "db_registry",
+    }
+
+
+def test_vector_store_semantic_storage_references_its_feature_store_and_collection():
+    configuration = Configuration.model_construct(
+        session_manager=SessionManagerConf(),
+        episode_store=EpisodeStoreConf(),
+        episodic_memory=EpisodicMemoryConfPartial(),
+        semantic_memory=SemanticMemoryConf(
+            storage_backend=SemanticMemoryStorageBackend.VECTOR_STORE,
+            database="db_unused",
+            feature_store="db_features",
+            vector_collection="db_vectors",
+        ),
+    )
+
+    assert configuration.referenced_database_ids() == {"db_features", "db_vectors"}
+
+
+# A string field whose description says it names a database, a store, or a
+# registry holds the id of an entry under `resources.databases`.
+_NAMES_A_DATABASE = re.compile("database|store|registry", re.IGNORECASE)
+
+
+def _is_string_field(field: FieldInfo) -> bool:
+    annotation = field.annotation
+    if annotation is str:
+        return True
+    return typing.get_origin(annotation) in (typing.Union, types.UnionType) and (
+        str in typing.get_args(annotation)
+    )
+
+
+def _set_every_database_id(model: BaseModel, path: str, paths: set[str]) -> None:
+    """Set each database id field under `model` to its own path, collecting the paths."""
+    for name, field in type(model).model_fields.items():
+        # `resources` lists the configured databases; it is where ids point.
+        if not path and name == "resources":
+            continue
+        field_path = f"{path}.{name}" if path else name
+        value = getattr(model, name, None)
+        if isinstance(value, BaseModel):
+            _set_every_database_id(value, field_path, paths)
+        elif _is_string_field(field) and _NAMES_A_DATABASE.search(
+            field.description or ""
+        ):
+            setattr(model, name, field_path)
+            paths.add(field_path)
+
+
+def test_every_database_id_field_of_the_configuration_is_referenced():
+    configuration = Configuration.model_construct(
+        session_manager=SessionManagerConf(),
+        episode_store=EpisodeStoreConf(),
+        episodic_memory=EpisodicMemoryConfPartial(
+            long_term_memory=LongTermMemoryConfPartial(),
+            short_term_memory=ShortTermMemoryConfPartial(),
+        ),
+        semantic_memory=SemanticMemoryConf(),
+    )
+    paths: set[str] = set()
+    _set_every_database_id(configuration, "", paths)
+
+    # Each semantic storage backend uses its own fields, so every backend is
+    # asked in turn.
+    referenced: set[str] = set()
+    for storage_backend in SemanticMemoryStorageBackend:
+        configuration.semantic_memory.storage_backend = storage_backend
+        referenced |= configuration.referenced_database_ids()
+
+    assert {
+        "session_manager.database",
+        "episode_store.database",
+        "episodic_memory.long_term_memory.vector_store",
+        "semantic_memory.config_database",
+    } <= paths
+    assert paths - referenced == set()

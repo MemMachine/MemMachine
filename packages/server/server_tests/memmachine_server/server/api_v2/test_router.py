@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -7,6 +8,12 @@ import pytest
 from fastapi.testclient import TestClient
 from memmachine_common.api.spec import ContentType, Episode, SearchResult
 
+from memmachine_server.common.configuration.database_conf import (
+    DatabasesConf,
+    Neo4jConf,
+    QdrantConf,
+    SqlAlchemyConf,
+)
 from memmachine_server.common.configuration.episodic_config import (
     DeclarativeLongTermMemoryConf,
     EventLongTermMemoryConf,
@@ -19,10 +26,18 @@ from memmachine_server.common.errors import (
     SessionAlreadyExistsError,
     SessionNotFoundError,
 )
+from memmachine_server.common.resource_manager.database_manager import DatabaseManager
 from memmachine_server.main.memmachine import ALL_MEMORY_TYPES, MemoryType
+from memmachine_server.server.api_v2.health import (
+    StoreHealthChecker,
+    get_store_health_checker,
+)
 from memmachine_server.server.api_v2.router import RestError, get_memmachine
 from memmachine_server.server.api_v2.service import _SessionData
 from memmachine_server.server.app import MemMachineAPI
+from server_tests.memmachine_server.common.configuration.helm_default_configuration import (
+    helm_default_configuration,
+)
 
 EPISODE_UID_1 = "550e8400-e29b-41d4-a716-446655440001"
 EPISODE_UID_2 = "550e8400-e29b-41d4-a716-446655440002"
@@ -731,13 +746,165 @@ def test_metrics(client):
     assert response.status_code == 200
 
 
-def test_health_check(client):
+def _serve_qdrant_client(mock_memmachine, get_collections: AsyncMock) -> None:
+    """Give the mocked server one Qdrant client whose ping is `get_collections`."""
+    database_manager = DatabaseManager(DatabasesConf())
+    qdrant_client = AsyncMock()
+    qdrant_client.get_collections = get_collections
+    database_manager.qdrant_clients = {"db_qdrant": qdrant_client}
+    mock_memmachine.resource_manager.database_manager = database_manager
+    # Nothing references the client; the check pings it because it is held.
+    mock_memmachine.resource_manager.config.referenced_database_ids = MagicMock(
+        return_value=set()
+    )
+
+
+def test_health_checks_share_one_round_inside_the_reuse_window(client, mock_memmachine):
+    get_collections = AsyncMock(return_value=[])
+    _serve_qdrant_client(mock_memmachine, get_collections)
+
+    first = client.get("/api/v2/health")
+    second = client.get("/api/v2/health")
+
+    assert [first.status_code, second.status_code] == [200, 200]
+    get_collections.assert_awaited_once()
+
+
+def test_health_check(client, mock_memmachine):
+    _serve_qdrant_client(mock_memmachine, AsyncMock(return_value=[]))
+
     response = client.get("/api/v2/health")
+
     assert response.status_code == 200
     resp_json = response.json()
     assert resp_json["status"] == "healthy"
     assert resp_json["service"] == "memmachine"
     assert len(resp_json["version"]) > 0
+    assert resp_json["stores"] == [
+        {"name": "db_qdrant", "kind": "qdrant", "status": "ok"}
+    ]
+
+
+def test_health_check_answers_503_without_the_error_text(client, mock_memmachine):
+    _serve_qdrant_client(
+        mock_memmachine,
+        AsyncMock(side_effect=ConnectionError("db-secret.internal:6333 refused")),
+    )
+
+    response = client.get("/api/v2/health")
+
+    assert response.status_code == 503
+    resp_json = response.json()
+    assert resp_json["status"] == "unhealthy"
+    assert resp_json["service"] == "memmachine"
+    assert len(resp_json["version"]) > 0
+    assert resp_json["stores"] == [
+        {"name": "db_qdrant", "kind": "qdrant", "status": "unreachable"}
+    ]
+    assert "db-secret" not in response.text
+    assert "refused" not in response.text
+
+
+def test_health_check_answers_503_for_a_configured_store_never_reached(
+    client, mock_memmachine
+):
+    mock_memmachine.resource_manager.database_manager = DatabaseManager(
+        DatabasesConf(qdrant_confs={"db_qdrant": QdrantConf()})
+    )
+    mock_memmachine.resource_manager.config.referenced_database_ids = MagicMock(
+        return_value={"db_qdrant"}
+    )
+    refused = AsyncMock()
+    refused.get_collections = AsyncMock(side_effect=ConnectionError("refused"))
+
+    with patch("qdrant_client.AsyncQdrantClient", return_value=refused):
+        response = client.get("/api/v2/health")
+
+    assert response.status_code == 503
+    assert response.json()["stores"] == [
+        {"name": "db_qdrant", "kind": "qdrant", "status": "unreachable"}
+    ]
+
+
+def test_health_check_answers_200_for_the_helm_default_with_an_unused_store_down(
+    client, mock_memmachine
+):
+    database_manager = DatabaseManager(
+        DatabasesConf(
+            relational_db_confs={
+                "db_postgres": SqlAlchemyConf(
+                    dialect="postgresql",
+                    driver="asyncpg",
+                    host="postgres",
+                    db_name="memmachine",
+                )
+            },
+            neo4j_confs={"db_neo4j": Neo4jConf(host="neo4j")},
+            qdrant_confs={"event_vector_store": QdrantConf(host="qdrant")},
+        )
+    )
+    mock_memmachine.resource_manager.database_manager = database_manager
+    mock_memmachine.resource_manager.config = helm_default_configuration("event")
+    neo4j_getter = AsyncMock(side_effect=ConnectionError("refused"))
+
+    with patch.multiple(
+        database_manager,
+        async_get_sql_engine=AsyncMock(),
+        async_get_qdrant_client=AsyncMock(),
+        async_get_neo4j_driver=neo4j_getter,
+    ):
+        response = client.get("/api/v2/health")
+
+    assert response.status_code == 200
+    assert sorted(store["name"] for store in response.json()["stores"]) == [
+        "db_postgres",
+        "event_vector_store",
+    ]
+    neo4j_getter.assert_not_called()
+
+
+def test_health_check_answers_503_for_a_store_that_times_out(client):
+    async def never_answer() -> None:
+        await asyncio.Event().wait()
+
+    database_manager = DatabaseManager(DatabasesConf())
+    paused = AsyncMock()
+    paused.get_collections = AsyncMock(side_effect=never_answer)
+    database_manager.qdrant_clients = {"db_qdrant": paused}
+    client.app.dependency_overrides[get_store_health_checker] = lambda: (
+        StoreHealthChecker(
+            database_manager, referenced_database_ids=set, deadline_seconds=0.05
+        )
+    )
+
+    response = client.get("/api/v2/health")
+
+    assert response.status_code == 503
+    assert response.json()["stores"] == [
+        {"name": "db_qdrant", "kind": "qdrant", "status": "timeout"}
+    ]
+
+
+def test_health_check_describes_200_and_503_in_the_openapi_schema(client):
+    responses = client.app.openapi()["paths"]["/api/v2/health"]["get"]["responses"]
+
+    for status_code in ("200", "503"):
+        schema = responses[status_code]["content"]["application/json"]["schema"]
+        assert schema == {"$ref": "#/components/schemas/HealthResponse"}
+
+
+def test_liveness_answers_200_while_the_stores_fail(client, mock_memmachine):
+    get_collections = AsyncMock(side_effect=ConnectionError("refused"))
+    _serve_qdrant_client(mock_memmachine, get_collections)
+
+    response = client.get("/api/v2/live")
+
+    assert response.status_code == 200
+    resp_json = response.json()
+    assert resp_json["status"] == "alive"
+    assert resp_json["service"] == "memmachine"
+    assert len(resp_json["version"]) > 0
+    get_collections.assert_not_awaited()
 
 
 def test_rest_error():
