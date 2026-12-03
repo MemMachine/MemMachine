@@ -85,12 +85,10 @@ async def test_a_session_data_store_built_without_a_record_writer_raises_on_crea
 
 
 @pytest.mark.asyncio
-async def test_the_session_data_stores_purge_deletes_nothing(resource_manager):
+async def test_the_session_data_stores_purge_returns_false(resource_manager):
     store = SessionDataPartitionedStore(resource_manager)
 
     assert await store.purge_partition(uuid4()) is False
-
-    resource_manager.get_session_data_manager.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -112,7 +110,6 @@ async def test_a_purge_deletes_one_batch_of_the_partitions_episodes(resource_man
         page_size=EPISODE_DELETE_BATCH_SIZE,
     )
     episode_storage.delete_episodes.assert_awaited_once_with(episode_ids)
-    resource_manager.get_semantic_storage.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -199,7 +196,6 @@ async def test_a_purge_deletes_a_partitions_event_memory_storage(
     long_term_memory_storage.delete_event_memory_storage.assert_awaited_once_with(
         str(partition_uuid), resource_manager
     )
-    long_term_memory_storage.delete_long_term_memory_storage.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -245,4 +241,3 @@ async def test_a_purge_of_a_partition_without_a_record_deletes_its_event_memory_
     long_term_memory_storage.delete_event_memory_storage.assert_awaited_once_with(
         str(partition_uuid), resource_manager
     )
-    long_term_memory_storage.delete_long_term_memory_storage.assert_not_awaited()

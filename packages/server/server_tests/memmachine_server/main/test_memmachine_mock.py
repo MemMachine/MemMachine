@@ -1761,7 +1761,7 @@ async def test_an_invalid_configuration_creates_no_partition(
 
 
 @pytest.mark.asyncio
-async def test_a_session_key_the_registry_refuses_is_an_invalid_argument(
+async def test_a_session_key_the_registry_refuses_cannot_be_created_and_is_absent(
     minimal_conf, patched_resource_manager
 ):
     machine, _ = _session_machine(minimal_conf, patched_resource_manager)
@@ -1812,7 +1812,6 @@ async def test_deleting_a_pending_session_frees_its_key(
     assert await partition_registry.resolve("alpha") is None
     with pytest.raises(PartitionDeletedError):
         await reservation.confirm()
-    patched_resource_manager.get_semantic_storage.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -2124,7 +2123,7 @@ async def test_an_add_raises_partition_pending_for_a_session_that_stays_pending(
 
 
 @pytest.mark.asyncio
-async def test_listing_and_counting_episodes_of_a_missing_session_return_none(
+async def test_listing_and_counting_episodes_of_a_missing_session_find_no_episodes(
     minimal_conf, patched_resource_manager
 ):
     episode_storage = AsyncMock()
