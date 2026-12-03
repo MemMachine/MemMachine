@@ -38,12 +38,14 @@ from memmachine_server.common.errors import (
     ConfigurationError,
     InvalidArgumentError,
     ResourceNotFoundError,
+    ResourceNotReadyError,
     SessionAlreadyExistsError,
     SessionNotFoundError,
 )
 from memmachine_server.common.filter.filter_parser import And as FilterAnd
 from memmachine_server.common.filter.filter_parser import Comparison as FilterComparison
 from memmachine_server.common.partition_registry import (
+    PartitionAlreadyExistsError,
     PartitionDeletedError,
     PartitionedStore,
     PartitionPendingError,
@@ -1710,6 +1712,36 @@ async def test_creating_a_session_deleted_during_its_creation_raises_session_not
 
 
 @pytest.mark.asyncio
+async def test_a_store_failure_while_creating_a_session_raises_the_stores_error(
+    minimal_conf, patched_resource_manager, partitioned_store
+):
+    partitioned_store.create_partition.side_effect = ValueError("schema mismatch")
+    machine, _ = _session_machine(minimal_conf, patched_resource_manager)
+
+    with pytest.raises(ValueError, match="schema mismatch") as raised:
+        await machine.create_session("alpha")
+
+    assert type(raised.value) is ValueError
+
+
+@pytest.mark.asyncio
+async def test_an_episodic_search_the_deployment_refuses_creates_no_session(
+    minimal_conf, patched_resource_manager, partition_registry
+):
+    minimal_conf.episodic_memory.enabled = False
+    machine = MemMachine(minimal_conf, patched_resource_manager)
+
+    with pytest.raises(ResourceNotReadyError):
+        await machine.query_search(
+            DummySessionData("alpha"),
+            target_memories=[MemoryType.Episodic],
+            query="anything",
+        )
+
+    assert await partition_registry.resolve("alpha") is None
+
+
+@pytest.mark.asyncio
 async def test_an_invalid_configuration_creates_no_partition(
     minimal_conf_factory, patched_resource_manager, partition_registry
 ):
@@ -1815,6 +1847,34 @@ async def test_deleting_a_session_deletes_semantic_features_before_unregistering
         )
     )
     assert await partition_registry.resolve("alpha") is None
+
+
+@pytest.mark.asyncio
+async def test_a_session_created_again_while_a_delete_runs_stays_registered(
+    minimal_conf, patched_resource_manager, partition_registry
+):
+    minimal_conf.semantic_memory.storage_configured.return_value = True
+    semantic_storage = AsyncMock()
+    created_again: list[str] = []
+
+    async def deleted_and_created_again_meanwhile(**kwargs) -> None:
+        await partition_registry.unregister("alpha")
+        created_again.append(await _create_partition(partition_registry, "alpha"))
+
+    semantic_storage.delete_feature_set.side_effect = (
+        deleted_and_created_again_meanwhile
+    )
+    patched_resource_manager.get_semantic_storage = AsyncMock(
+        return_value=semantic_storage
+    )
+    machine, _ = _session_machine(minimal_conf, patched_resource_manager)
+    await _create_partition(partition_registry, "alpha")
+
+    await machine.delete_session(
+        DummySessionData("alpha", org_id="org-a", project_id="proj-a")
+    )
+
+    assert await _partition_key(partition_registry, "alpha") == created_again[0]
 
 
 @pytest.mark.asyncio
@@ -1987,6 +2047,32 @@ async def test_an_add_to_a_session_deleted_meanwhile_is_not_acknowledged(
         await machine.add_episodes(
             DummySessionData("alpha"), [_ENTRY], target_memories=[MemoryType.Episodic]
         )
+
+
+@pytest.mark.asyncio
+async def test_an_add_that_loses_a_creation_race_writes_to_the_winners_session_at_once(
+    minimal_conf, patched_resource_manager, partition_registry, monkeypatch
+):
+    monkeypatch.setattr(memmachine_module, "_GET_OR_CREATE_RETRY_DELAY_SECONDS", 3600)
+    machine, episode_storage, _ = _add_episodes_machine(
+        minimal_conf, patched_resource_manager
+    )
+    winner: list[str] = []
+
+    async def created_by_another_caller(session_key: str, **kwargs) -> None:
+        winner.append(await _create_partition(partition_registry, session_key))
+        raise PartitionAlreadyExistsError("memmachine", session_key)
+
+    monkeypatch.setattr(machine, "_create_partition", created_by_another_caller)
+
+    await asyncio.wait_for(
+        machine.add_episodes(
+            DummySessionData("alpha"), [_ENTRY], target_memories=[MemoryType.Episodic]
+        ),
+        timeout=5,
+    )
+
+    assert episode_storage.add_episodes.await_args.args[0] == winner[0]
 
 
 @pytest.mark.asyncio

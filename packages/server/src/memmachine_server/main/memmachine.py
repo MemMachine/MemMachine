@@ -60,6 +60,7 @@ from memmachine_server.common.partition_registry import (
     PartitionManager,
     PartitionPendingError,
     Registration,
+    validate_partition_name,
 )
 from memmachine_server.common.property_keys import validate_user_property_key
 from memmachine_server.common.resource_manager.resource_manager import (
@@ -114,8 +115,8 @@ The registry finds a partition by its namespace and its name, so the
 namespace stays the same for the registered partitions to stay findable.
 """
 
-# Maximum number of attempts to get or create a partition, and the seconds
-# between two attempts.
+# Maximum number of attempts to get or create a partition, and the seconds to
+# wait after an attempt that found the partition pending.
 _MAX_GET_OR_CREATE_ATTEMPTS = 10
 _GET_OR_CREATE_RETRY_DELAY_SECONDS = 1
 
@@ -408,8 +409,8 @@ class MemMachine:
         the session key, and the string of the partition's UUID is the
         partition key, under which the components store the session's data.
 
-        The first call in a process starts the namespace's registry and its
-        background purge rounds.
+        The first call for a resource manager starts the namespace's
+        registry and its background purge rounds.
 
         Args:
             create_session_record:
@@ -476,15 +477,17 @@ class MemMachine:
                 If the partition is pending under another creation at the
                 last attempt.
             PartitionCreateAttemptsExhaustedError:
-                If the registry gave up creating the partition, or if every
-                attempt was interrupted by a concurrent creation or deletion
-                under the same session key.
+                If the registry gave up creating the partition, or if the
+                last attempt was interrupted by a concurrent creation or
+                deletion under the same session key.
+            Exception:
+                Whatever a store raised while creating the partition.
 
         """
         partition_manager = await self._partition_manager()
         pending_error: PartitionPendingError | None = None
-        for attempt in range(_MAX_GET_OR_CREATE_ATTEMPTS):
-            if attempt:
+        for _ in range(_MAX_GET_OR_CREATE_ATTEMPTS):
+            if pending_error is not None:
                 await asyncio.sleep(_GET_OR_CREATE_RETRY_DELAY_SECONDS)
             try:
                 registration = await partition_manager.resolve_partition(session_key)
@@ -560,8 +563,8 @@ class MemMachine:
         if self._started:
             return
         # This call starts the registry of MemMachine's partition namespace
-        # and the namespace's background purge rounds, so this process purges
-        # deleted partitions from the time it starts.
+        # and the namespace's background purge rounds, so deleted partitions
+        # are purged from the time MemMachine starts.
         await self._partition_manager()
         self._started = True
 
@@ -696,18 +699,28 @@ class MemMachine:
         Raises:
             InvalidArgumentError:
                 If the registry refuses the session key as a partition name.
+            ConfigurationError:
+                If `user_conf` does not resolve to a valid configuration.
             PartitionPendingError:
                 If another creation has reserved the session key and has
                 not completed.
+            PartitionCreateAttemptsExhaustedError:
+                If the registry gave up reserving the session key.
             SessionAlreadyExistsError:
                 If a live partition has the session key and its stored
                 configuration differs from the one `user_conf` resolves to.
             SessionNotFoundError:
                 If the session was deleted while it was being created.
+            Exception:
+                Whatever a store raised while creating the partition.
 
         """
+        try:
+            validate_partition_name(session_key)
+        except ValueError as err:
+            raise InvalidArgumentError(str(err)) from err
         # The episodic memory configuration is resolved before the partition
-        # is created, so a configuration error leaves no partition behind.
+        # is reserved, so an invalid configuration reserves nothing.
         self._episodic_memory_conf(user_conf=user_conf, session_key=session_key)
 
         partition_manager = await self._partition_manager()
@@ -720,8 +733,6 @@ class MemMachine:
                     session_key, description=description, user_conf=user_conf
                 )
             registration = await partition_manager.resolve_partition(session_key)
-        except ValueError as err:
-            raise InvalidArgumentError(str(err)) from err
         except PartitionDeletedError as err:
             raise SessionNotFoundError(session_key) from err
         if registration is None:
@@ -764,6 +775,13 @@ class MemMachine:
             PartitionAlreadyExistsError:
                 If the session key is taken, by a live or a pending
                 partition.
+            PartitionDeletedError:
+                If the partition is deleted before its reservation is
+                confirmed.
+            PartitionCreateAttemptsExhaustedError:
+                If the registry gave up reserving the session key.
+            Exception:
+                Whatever a store raised while creating the partition.
 
         """
 
@@ -847,8 +865,11 @@ class MemMachine:
         organization's default semantic set are deleted first. The session's
         partition is then unregistered, in one transaction: once this
         returns, a request that resolves the session key finds no session,
-        and the session key is free. The data stored under the partition key
-        is deleted afterward, by the namespace's purge rounds.
+        and the session key is free. If another request deletes the session
+        while its semantic features are deleted, this returns without
+        unregistering a partition registered under the session key since.
+        The data stored under the partition key is deleted afterward, by the
+        namespace's purge rounds.
 
         Args:
             session_data: Session context providing the session key.
@@ -858,6 +879,9 @@ class MemMachine:
 
         Raises:
             SessionNotFoundError: If the session does not exist.
+            Exception:
+                Whatever semantic storage raised while deleting the features,
+                in which case the session stays registered.
 
         """
         partition_manager = await self._partition_manager()
@@ -880,6 +904,13 @@ class MemMachine:
                 await self._delete_session_semantic_memory(
                     session_data, semantic_storage
                 )
+                try:
+                    await registration.require_current()
+                except PartitionDeletedError:
+                    # Another request deleted the session while its semantic
+                    # features were deleted. A partition registered under the
+                    # session key since is a different session's.
+                    return
         await partition_manager.delete_partition(session_data.session_key)
 
     async def search_sessions(self, prefix: str = "") -> list[ListedPartition]:
@@ -1021,7 +1052,16 @@ class MemMachine:
             ValueError:
                 If an entry's metadata holds a key that is not a legal user
                 property key (`validate_user_property_key`), before any store
-                is written.
+                is written, or if the registry refuses the session key as a
+                partition name.
+            PartitionPendingError:
+                If the session's partition stays pending under another
+                creation.
+            PartitionCreateAttemptsExhaustedError:
+                If getting or creating the session's partition made no
+                progress.
+            SessionNotFoundError:
+                If the session was deleted while the episodes were added.
 
         """
         episode_storage = await self._resources.get_episode_storage()
@@ -1144,6 +1184,9 @@ class MemMachine:
 
         """
         episodic_memory_manager = await self._resources.get_episodic_memory_manager()
+        # Resolved first so that a search the configuration refuses, such as
+        # one on a deployment with episodic memory disabled, creates nothing.
+        self._with_default_episodic_memory_conf(session_key=session_data.session_key)
         registration = await self._get_or_create_partition(session_data.session_key)
         partition_key = str(registration.partition_uuid)
 

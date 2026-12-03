@@ -203,6 +203,14 @@ async def create_event_memory_storage(
         PartitionAlreadyExistsError:
             If event memory already has a partition under the name derived
             from the session id.
+        PartitionDeletedError:
+            If event memory's partition is deleted before its reservation is
+            confirmed.
+        PartitionCreateAttemptsExhaustedError:
+            If event memory's registry gave up reserving the name.
+        Exception:
+            Whatever one of event memory's stores raised while creating the
+            partition.
     """
     if not _deployment_configures_event_memory(resource_manager.config):
         return
