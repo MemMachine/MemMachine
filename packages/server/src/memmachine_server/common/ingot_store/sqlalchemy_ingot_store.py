@@ -465,10 +465,11 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
             ):
                 inserted = (
                     await connection.execute(
+                        # Matched to the ingots by UUID: asking for the
+                        # returned rows in the request's order makes
+                        # SQLAlchemy insert one row per statement on SQLite.
                         insert(IngotRow).returning(
-                            IngotRow.ingot_uuid,
-                            IngotRow.added_at,
-                            sort_by_parameter_order=True,
+                            IngotRow.ingot_uuid, IngotRow.added_at
                         ),
                         [
                             {
