@@ -314,6 +314,23 @@ class ListProjectsSpec(BaseModel):
     ]
 
 
+class ListedProject(BaseModel):
+    """A project, as it was when it was listed."""
+
+    org_id: Annotated[
+        str,
+        Field(description=SpecDoc.ORG_ID_RETURN),
+    ]
+    project_id: Annotated[
+        str,
+        Field(description=SpecDoc.PROJECT_ID_RETURN),
+    ]
+    live: Annotated[
+        bool,
+        Field(description=SpecDoc.PROJECT_LIVE),
+    ]
+
+
 class GetProjectSpec(BaseModel):
     """
     Specification model for retrieving a project.

@@ -49,6 +49,13 @@ class SpecDoc:
     Optional; defaults to an empty string.
     """
 
+    PROJECT_LIVE = """
+    Whether the project's creation had completed when the project was listed.
+
+    A project that is not live is pending: `projects/get` returns 404 for it,
+    and `projects/delete` deletes it.
+    """
+
     PROJECT_CONFIG = """
     Configuration settings associated with this project.
 
@@ -740,12 +747,9 @@ class RouterDoc:
     List projects in the specified organization.
 
     Requires `org_id` in the request body. Returns only projects belonging to
-    that organization. Each entry contains `org_id`, `project_id`, and `live`.
-    `live` is true once the project's creation has completed, and false before
-    that. For a project that is not live, `projects/get` returns 404 and
-    `projects/delete` deletes it. Identifiers follow the standard rules: no
-    slashes; only letters, numbers, underscores, hyphens, colon, and Unicode
-    characters.
+    that organization, each with its `org_id`, `project_id`, and `live`.
+    Identifiers follow the standard rules: no slashes; only letters, numbers,
+    underscores, hyphens, colon, and Unicode characters.
 
     Projects are isolated memory namespaces. Memories (episodes) belong
     exclusively to their project. All project operations, including queries and
