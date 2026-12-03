@@ -363,7 +363,10 @@ retentions, one after the other.
   parameter in place of `session_key`. That would change each component's schema
   and operations. A component changed that way would replace its store here.
 - **Semantic sets that belong to one partition.** Semantic memory is not
-  partitioned by this design (see [Semantic memory](#semantic-memory)).
+  partitioned by this design (see [Semantic memory](#semantic-memory)). A store
+  could then purge a partition's sets by its UUID, and deleting a partition's
+  semantic data would be accepted with the unregistration and completed by the
+  purge rounds, as every other store's data is.
 - **Whether a request other than a creation creates a partition.** An add, or a
   search of episodic memory, under a name that no partition has creates one.
 - **How the server's work is divided among the components.** The session data
