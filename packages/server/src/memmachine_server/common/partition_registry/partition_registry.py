@@ -353,10 +353,6 @@ class PartitionRegistry(ABC):
         """
         Resolve a partition UUID to the live partition with that UUID.
 
-        The UUID of a deleted partition resolves to None, even when a partition
-        has been registered under its name since. Only partitions of this
-        registry's namespace are found.
-
         Args:
             partition_uuid (UUID): The partition's UUID.
 
