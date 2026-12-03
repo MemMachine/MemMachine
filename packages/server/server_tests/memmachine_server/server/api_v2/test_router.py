@@ -21,6 +21,7 @@ from memmachine_server.common.errors import (
 )
 from memmachine_server.common.partition_registry import (
     ListedPartition,
+    PartitionCreateAttemptsExhaustedError,
     PartitionPendingError,
 )
 from memmachine_server.main.memmachine import ALL_MEMORY_TYPES, MemoryType
@@ -125,6 +126,66 @@ def test_create_project_under_a_pending_project_returns_409(client, mock_memmach
     assert response_detail["exception"] == "PartitionPendingError"
     assert "pending since 2026-01-02" in response_detail["internal_error"]
     assert response_detail["trace"] == ""
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (
+            SessionNotFoundError("test_org/test_proj"),
+            "Project was deleted while it was created",
+        ),
+        (
+            PartitionCreateAttemptsExhaustedError("no progress"),
+            "Project creation was interrupted by concurrent creations or deletions",
+        ),
+    ],
+)
+def test_create_project_that_conflicts_with_a_concurrent_request_returns_409(
+    client, mock_memmachine, error, message
+):
+    mock_memmachine.create_session.side_effect = error
+
+    response = client.post(
+        "/api/v2/projects", json={"org_id": "test_org", "project_id": "test_proj"}
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["message"] == message
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (
+            PartitionPendingError(
+                "memmachine", "test_org/test_proj", datetime(2026, 1, 2, tzinfo=UTC)
+            ),
+            "Project creation has not completed",
+        ),
+        (
+            PartitionCreateAttemptsExhaustedError("no progress"),
+            "Project creation was interrupted by concurrent creations or deletions",
+        ),
+    ],
+)
+@pytest.mark.parametrize("route", ["/api/v2/memories", "/api/v2/memories/search"])
+def test_adding_or_searching_a_project_whose_creation_conflicts_returns_409(
+    client, mock_memmachine, route, error, message
+):
+    mock_memmachine.add_episodes.side_effect = error
+    mock_memmachine.query_search.side_effect = error
+    payload = {
+        "org_id": "test_org",
+        "project_id": "test_proj",
+        "messages": [{"role": "user", "content": "hello"}],
+        "query": "hello",
+    }
+
+    response = client.post(route, json=payload)
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["message"] == message
 
 
 def test_create_project_with_invalid_name(client):
@@ -332,6 +393,17 @@ def test_list_projects(client, mock_memmachine):
         {"org_id": "org1", "project_id": "proj2", "live": False},
     ]
     mock_memmachine.search_sessions.assert_awaited_once_with("org1/")
+
+
+def test_list_projects_of_an_org_no_project_name_can_start_with_is_empty(
+    client, mock_memmachine
+):
+    mock_memmachine.search_sessions.side_effect = ValueError("prefix too long")
+
+    response = client.post("/api/v2/projects/list", json={"org_id": "a" * 255})
+
+    assert response.status_code == 200
+    assert response.json() == []
 
 
 def test_list_projects_requires_org_id(client, mock_memmachine):

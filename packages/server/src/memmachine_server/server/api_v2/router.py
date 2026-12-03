@@ -81,7 +81,10 @@ from memmachine_server.common.errors import (
     SessionAlreadyExistsError,
     SessionNotFoundError,
 )
-from memmachine_server.common.partition_registry import PartitionPendingError
+from memmachine_server.common.partition_registry import (
+    PartitionCreateAttemptsExhaustedError,
+    PartitionPendingError,
+)
 from memmachine_server.main.memmachine import ALL_MEMORY_TYPES
 from memmachine_server.server.api_v2.config_router import config_router
 from memmachine_server.server.api_v2.exceptions import RestError
@@ -96,6 +99,10 @@ from memmachine_server.server.metrics import metrics_registry
 
 logger = logging.getLogger(__name__)
 
+
+_CONCURRENT_CREATE_OR_DELETE_MESSAGE = (
+    "Project creation was interrupted by concurrent creations or deletions"
+)
 
 router = APIRouter()
 
@@ -177,6 +184,14 @@ async def create_project(
         raise RestError(
             code=409, message="Project creation has not completed", ex=e
         ) from e
+    except SessionNotFoundError as e:
+        raise RestError(
+            code=409, message="Project was deleted while it was created", ex=e
+        ) from e
+    except PartitionCreateAttemptsExhaustedError as e:
+        raise RestError(
+            code=409, message=_CONCURRENT_CREATE_OR_DELETE_MESSAGE, ex=e
+        ) from e
     except ValueError as e:
         raise RestError(
             code=500, message="server internal error: " + str(e), ex=e
@@ -245,7 +260,11 @@ async def list_projects(
 ) -> list[ListedProject]:
     """List projects in one organization."""
     prefix = f"{spec.org_id}/"
-    sessions = await memmachine.search_sessions(prefix)
+    try:
+        sessions = await memmachine.search_sessions(prefix)
+    except ValueError:
+        # The registry refuses a prefix that no partition name starts with.
+        return []
     return [
         ListedProject(
             org_id=spec.org_id,
@@ -295,6 +314,14 @@ async def add_memories(
         raise RestError(code=422, message="invalid argument", ex=e) from e
     except SessionNotFoundError as e:
         raise RestError(code=404, message="Project does not exist", ex=e) from e
+    except PartitionPendingError as e:
+        raise RestError(
+            code=409, message="Project creation has not completed", ex=e
+        ) from e
+    except PartitionCreateAttemptsExhaustedError as e:
+        raise RestError(
+            code=409, message=_CONCURRENT_CREATE_OR_DELETE_MESSAGE, ex=e
+        ) from e
     return AddMemoriesResponse(results=results)
 
 
@@ -316,6 +343,14 @@ async def search_memories(
         )
     except ValueError as e:
         raise RestError(code=422, message="invalid argument", ex=e) from e
+    except PartitionPendingError as e:
+        raise RestError(
+            code=409, message="Project creation has not completed", ex=e
+        ) from e
+    except PartitionCreateAttemptsExhaustedError as e:
+        raise RestError(
+            code=409, message=_CONCURRENT_CREATE_OR_DELETE_MESSAGE, ex=e
+        ) from e
     except RuntimeError as e:
         if "No session info found for session" in str(e):
             raise RestError(code=404, message="Project does not exist", ex=e) from e
