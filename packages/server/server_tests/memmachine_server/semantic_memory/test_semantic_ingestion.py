@@ -766,7 +766,6 @@ async def test_ingestion_extracts_features_from_an_episode_only_while_it_is_live
             history_store=episode_storage,
             resource_retriever=resource_retriever.get_resources,
             consolidated_threshold=2,
-            missing_episode_grace_period_sec=0,
             is_episode_live=is_episode_live,
         )
     )
@@ -780,15 +779,12 @@ async def test_ingestion_extracts_features_from_an_episode_only_while_it_is_live
         )
     )
     assert [feature.value for feature in features] == (["hello"] if live else [])
-    # Ingested when live, and delisted when not.
-    assert (
-        await _collect(
-            semantic_storage.get_history_messages(
-                set_ids=["user-777"], is_ingested=False
-            )
-        )
-        == []
+    # Marked ingested when live. Deleted when not, within the grace period
+    # that a missing episode gets.
+    history = await _collect(
+        semantic_storage.get_history_messages(set_ids=["user-777"])
     )
+    assert history == ([episode_id] if live else [])
 
 
 @pytest.mark.asyncio
