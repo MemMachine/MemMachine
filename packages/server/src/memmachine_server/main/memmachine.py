@@ -567,11 +567,29 @@ class MemMachine:
 
         if self._conf.semantic_memory.enabled:
             semantic_service = await self._resources.get_semantic_service()
-            await semantic_service.start()
+            await semantic_service.start(is_episode_live=self._is_episode_live)
         else:
             logger.info(
                 "Semantic memory is disabled; skipping semantic service startup."
             )
+
+    async def _is_episode_live(self, episode: Episode) -> bool:
+        """
+        Return whether an episode is stored under the partition key of a live session.
+
+        Raises:
+            PartitionPendingError:
+                If the partition with the episode's partition key is pending.
+        """
+        try:
+            partition_uuid = UUID(episode.session_key)
+        except ValueError:
+            # A key that is not a UUID's string is no partition's key.
+            return False
+        partition_manager = await self._partition_manager()
+        return (
+            await partition_manager.resolve_partition_uuid(partition_uuid) is not None
+        )
 
     async def stop(self) -> None:
         """
