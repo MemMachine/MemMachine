@@ -19,6 +19,7 @@ Embedders and language models are faked; no store choice depends on them.
 
 import asyncio
 import contextlib
+import sqlite3
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -344,6 +345,27 @@ async def _reached_by(
     return reached, refusal
 
 
+def _skip_if_sqlite_cannot_load_the_vector_extension(
+    configuration: Configuration,
+) -> None:
+    """Skip a case that opens a SQLite vector store where sqlite3 cannot load extensions."""
+    # The vector stores here are real sqlite-vec stores, which need a sqlite3
+    # built with extension loading; some Python builds lack it. A case opens
+    # one when its requests reach the event backend's vector store, or when
+    # semantic memory's storage is a vector store, which the prepare step
+    # opens whether or not semantic memory is enabled. The required ids are
+    # read before startup resolution, so an event case whose long-term memory
+    # resolution turns off is skipped as well.
+    if hasattr(sqlite3.Connection, "enable_load_extension"):
+        return
+    used = configuration.required_database_ids() | {
+        configuration.semantic_memory.feature_store,
+        configuration.semantic_memory.vector_collection,
+    }
+    if used & set(_VECTOR_STORES):
+        pytest.skip("sqlite3 built without extension loading support")
+
+
 async def _prepare(configuration: Configuration) -> None:
     """Prepare the stores, as the chart's prepare step does, with getters that record nothing."""
     preparing = _resource_manager(configuration)
@@ -407,6 +429,7 @@ async def test_default_requests_on_a_new_project_reach_exactly_the_required_stor
         semantic_enabled=semantic_enabled,
         storage_backend=storage_backend,
     )
+    _skip_if_sqlite_cannot_load_the_vector_extension(configuration)
     await _prepare(configuration)
 
     reached_by_add, add_refusal = await _reached_by(configuration, "add")
@@ -569,6 +592,7 @@ async def test_unset_and_resolved_settings_reach_exactly_the_required_stores(
 ):
     options: dict[str, Any] = {"semantic_enabled": False, **settings}
     configuration = _configuration(tmp_path, **options)
+    _skip_if_sqlite_cannot_load_the_vector_extension(configuration)
     await _prepare(configuration)
 
     reached_by_add, add_refusal = await _reached_by(configuration, "add")
