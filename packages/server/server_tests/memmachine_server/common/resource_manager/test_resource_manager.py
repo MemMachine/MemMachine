@@ -146,6 +146,7 @@ async def test_invalid_neo4j_driver(invalid_resource_manager):
 
 @pytest.mark.asyncio
 async def test_invalid_relational_db_engine(invalid_resource_manager):
+    pytest.importorskip("asyncpg", reason="needs the postgres extra")
     with pytest.raises(Exception, match=f"SQL config '{SQLDB_ID}' failed verification"):
         _ = await invalid_resource_manager.get_sql_engine(SQLDB_ID, validate=True)
 

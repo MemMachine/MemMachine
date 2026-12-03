@@ -14,10 +14,6 @@ from memmachine_server.common.vector_store import VectorStoreSchema
 from memmachine_server.semantic_memory.storage.neo4j_semantic_storage import (
     Neo4jSemanticStorage,
 )
-from memmachine_server.semantic_memory.storage.sqlalchemy_pgvector_semantic import (
-    BaseSemanticStorage,
-    SqlAlchemyPgVectorSemanticStorage,
-)
 from memmachine_server.semantic_memory.storage.storage_base import SemanticStorage
 from memmachine_server.semantic_memory.storage.vector_store_semantic_storage import (
     VectorStoreSemanticStorage,
@@ -31,6 +27,12 @@ pytestmark = pytest.mark.asyncio
 
 @pytest_asyncio.fixture
 async def sqlite_pgvector_history_storage(sqlalchemy_sqlite_engine: AsyncEngine):
+    pytest.importorskip("pgvector", reason="needs the postgres extra")
+    from memmachine_server.semantic_memory.storage.sqlalchemy_pgvector_semantic import (
+        BaseSemanticStorage,
+        SqlAlchemyPgVectorSemanticStorage,
+    )
+
     # Only the portable history table is needed to execute the real SQL methods.
     async with sqlalchemy_sqlite_engine.begin() as conn:
         await conn.run_sync(

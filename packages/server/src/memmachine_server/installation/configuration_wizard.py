@@ -51,7 +51,7 @@ from memmachine_server.common.configuration.reranker_conf import (
     RRFHybridRerankerConf,
 )
 from memmachine_server.common.configuration.retrieval_config import RetrievalAgentConf
-from memmachine_server.common.optional_dependencies import EXTRA_MODULES
+from memmachine_server.common.optional_dependencies import missing_distributions
 from memmachine_server.installation.utilities import (
     DEFAULT_BEDROCK_EMBEDDING_MODEL,
     DEFAULT_BEDROCK_MODEL,
@@ -113,10 +113,7 @@ class ConfigurationWizard:
     @staticmethod
     def _bedrock_available() -> bool:
         """Return True if every library of the `bedrock` extra is installed."""
-        return all(
-            importlib.util.find_spec(module) is not None
-            for module in EXTRA_MODULES["bedrock"]
-        )
+        return not missing_distributions("bedrock")
 
     @dataclass
     class Params:

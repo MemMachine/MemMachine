@@ -16,6 +16,7 @@ if os.getenv("CI") == "true":
         "hnswlib build cache mismatches CPU across GitHub-hosted runners",
         allow_module_level=True,
     )
+pytest.importorskip("hnswlib", reason="needs the hnswlib extra")
 
 from memmachine_server.common.data_types import SimilarityMetric
 from memmachine_server.common.vector_store.vector_search_engine.hnswlib_engine import (

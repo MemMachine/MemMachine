@@ -18,12 +18,12 @@ from memmachine_server.common.configuration import (
     SemanticMemoryConf,
     SemanticMemoryStorageBackend,
 )
+from memmachine_server.common.errors import ConfigurationError
 from memmachine_server.common.filter.filter_parser import In
 from memmachine_server.common.resource_manager.semantic_manager import (
     SemanticResourceManager,
 )
 from memmachine_server.common.vector_store import VectorStore
-from memmachine_server.semantic_memory.storage import sqlalchemy_pgvector_semantic
 from memmachine_server.semantic_memory.storage.vector_store_semantic_storage import (
     VectorStoreSemanticStorage,
 )
@@ -95,7 +95,37 @@ async def test_storage_is_built_once(sqlalchemy_sqlite_engine):
     resources.get_vector_store.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "storage_backend",
+    [SemanticMemoryStorageBackend.AUTO, SemanticMemoryStorageBackend.PGVECTOR],
+)
+async def test_pgvector_storage_on_sqlite_names_every_field_vector_store_needs(
+    sqlalchemy_sqlite_engine, storage_backend
+):
+    resources = MagicMock()
+    resources.get_sql_engine = AsyncMock(return_value=sqlalchemy_sqlite_engine)
+    manager = _manager(
+        SemanticMemoryConf(
+            enabled=False, database="semantic_db", storage_backend=storage_backend
+        ),
+        resources,
+    )
+
+    with pytest.raises(ConfigurationError) as exc_info:
+        await manager.get_semantic_storage()
+
+    message = str(exc_info.value)
+    assert "'semantic_db' is sqlite" in message
+    assert f"storage_backend '{storage_backend.value}'" in message
+    for field in ("storage_backend", "feature_store", "vector_collection"):
+        assert f"semantic_memory.{field}" in message
+
+
 def _alembic_config() -> Config:
+    # Imported here: it needs pgvector, from the postgres extra.
+    from memmachine_server.semantic_memory.storage import sqlalchemy_pgvector_semantic
+
     script_location = Path(sqlalchemy_pgvector_semantic.__file__).parent / "alembic_pg"
     config = Config()
     config.set_main_option("script_location", str(script_location))

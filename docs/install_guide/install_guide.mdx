@@ -53,7 +53,7 @@ A. Run the following command in your terminal:
 ```sh
 pip install memmachine-server[gpu]
 ```
- - The default configuration (SQLite, Neo4j and OpenAI) needs no extras. Any other provider needs its extra installed, for example `pip install "memmachine-server[postgres,bedrock]"`:
+ - For a distributed deployment, use PostgreSQL with Milvus or Qdrant: `pip install "memmachine-server[postgres,milvus]"` or `pip install "memmachine-server[postgres,qdrant]"`. A plain `pip install memmachine-server` covers only the configuration wizard's defaults. Each other provider needs its extra:
 
 | Provider | Extra |
 |---|---|
@@ -69,6 +69,7 @@ pip install memmachine-server[gpu]
 | sentence-transformers embedders and cross-encoder rerankers | `gpu` |
 
 A provider whose extra is missing fails with an error naming the extra to install.
+
 B. Next, install dependencies from NLTK through the following MemMachine command:
 ```sh
 memmachine-nltk-setup

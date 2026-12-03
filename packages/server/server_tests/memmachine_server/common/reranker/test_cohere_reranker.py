@@ -1,5 +1,7 @@
 import pytest
 
+pytest.importorskip("cohere", reason="needs the cohere extra")
+
 from memmachine_server.common.reranker.cohere_reranker import (
     CohereReranker,
     CohereRerankerParams,

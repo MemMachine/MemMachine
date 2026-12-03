@@ -55,9 +55,6 @@ from memmachine_server.semantic_memory.config_store.config_store_sqlalchemy impo
 from memmachine_server.semantic_memory.storage.neo4j_semantic_storage import (
     Neo4jSemanticStorage,
 )
-from memmachine_server.semantic_memory.storage.sqlalchemy_pgvector_semantic import (
-    SqlAlchemyPgVectorSemanticStorage,
-)
 from server_tests.memmachine_server.common.reranker.fake_embedder import FakeEmbedder
 from server_tests.memmachine_server.semantic_memory.storage.in_memory_semantic_storage import (
     InMemorySemanticStorage,
@@ -313,6 +310,7 @@ async def pg_server(pg_container):
 
 @pytest_asyncio.fixture
 async def sqlalchemy_pg_engine(pg_server):
+    pytest.importorskip("asyncpg", reason="needs the postgres extra")
     admin_url = URL.create(
         "postgresql+asyncpg",
         username=pg_server["user"],
@@ -363,6 +361,11 @@ def sqlalchemy_engine(request):
 
 @pytest_asyncio.fixture
 async def pgvector_semantic_storage(sqlalchemy_pg_engine):
+    # Imported here: it needs pgvector, from the postgres extra.
+    from memmachine_server.semantic_memory.storage.sqlalchemy_pgvector_semantic import (
+        SqlAlchemyPgVectorSemanticStorage,
+    )
+
     storage = SqlAlchemyPgVectorSemanticStorage(sqlalchemy_pg_engine)
     await storage.prepare()
     await storage.startup()

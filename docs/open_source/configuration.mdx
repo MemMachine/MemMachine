@@ -219,7 +219,9 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
     | `llm_model`         | The ID of a language model defined in `resources.language_models` for semantic processing. Required when semantic memory is enabled. | `null` |
     | `embedding_model`   | The ID of an embedder defined in `resources.embedders` for creating embeddings. Required when semantic memory is enabled. | `null` |
     | `database`          | The ID of a database defined in `resources.databases` for semantic storage. Required when semantic memory is enabled. | `null` |
-    | `storage_backend`   | How semantic memory stores its data: `auto`, `pgvector`, `neo4j` or `vector_store`. `auto` uses Neo4j when `database` is a Neo4j database and pgvector when it is a PostgreSQL database; any other SQL database, such as SQLite, needs `vector_store`. `pgvector` needs the `postgres` extra. | `auto` |
+    | `storage_backend`   | How semantic memory stores its data: `auto`, `pgvector`, `neo4j` or `vector_store`. `auto` uses Neo4j when `database` is a Neo4j database and pgvector when it is a PostgreSQL database; any other SQL database, such as SQLite, needs `vector_store`. `vector_store` uses `feature_store` and `vector_collection` instead of `database`, and semantic memory is turned off when either is unset. `pgvector` needs the `postgres` extra. | `auto` |
+    | `feature_store`     | The ID of a SQL database defined in `resources.databases` that stores semantic features when `storage_backend` is `vector_store`. | `null` |
+    | `vector_collection` | The ID of a vector store defined in `resources.databases` that stores semantic feature embeddings when `storage_backend` is `vector_store`. | `null` |
     | `config_database`   | The ID of a SQL database used for semantic configuration metadata. Required when semantic memory is enabled. | `null` |
     | `with_config_cache` | Whether to use an in-memory cache for semantic memory configurations. | `true` |
     | `ingestion_trigger_messages` | Number of pending messages before semantic ingestion triggers. | `5` |

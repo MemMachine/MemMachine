@@ -27,6 +27,20 @@ dependencies = [
     "memmachine-server"
 ]
 
+# Mirrors the extras of memmachine-server, so `pip install "memmachine[postgres]"`
+# installs the same libraries as `pip install "memmachine-server[postgres]"`.
+[project.optional-dependencies]
+bedrock = ["memmachine-server[bedrock]"]
+cohere = ["memmachine-server[cohere]"]
+gpu = ["memmachine-server[gpu]"]
+hnswlib = ["memmachine-server[hnswlib]"]
+litellm = ["memmachine-server[litellm]"]
+milvus = ["memmachine-server[milvus]"]
+nebula = ["memmachine-server[nebula]"]
+postgres = ["memmachine-server[postgres]"]
+qdrant = ["memmachine-server[qdrant]"]
+sqlite-vec = ["memmachine-server[sqlite-vec]"]
+
 [project.urls]
 Homepage = "https://github.com/memmachine/memmachine"
 

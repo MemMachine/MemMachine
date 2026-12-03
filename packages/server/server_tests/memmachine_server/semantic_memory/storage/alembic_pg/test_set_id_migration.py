@@ -8,6 +8,8 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+pytest.importorskip("pgvector", reason="needs the postgres extra")
+
 from memmachine_server.semantic_memory.semantic_session_manager import (
     SemanticSessionManager,
 )

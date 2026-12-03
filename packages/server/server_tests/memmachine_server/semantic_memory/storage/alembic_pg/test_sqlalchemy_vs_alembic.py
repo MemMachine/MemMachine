@@ -10,6 +10,8 @@ from sqlalchemy import text
 from sqlalchemy.engine import Inspector
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+pytest.importorskip("pgvector", reason="needs the postgres extra")
+
 from memmachine_server.semantic_memory.storage.sqlalchemy_pgvector_semantic import (
     BaseSemanticStorage,
     apply_alembic_migrations,

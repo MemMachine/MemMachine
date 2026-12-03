@@ -5,6 +5,7 @@ import logging
 import time
 from asyncio import Lock
 from collections.abc import Callable
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Self, override
 
 from neo4j import AsyncDriver, AsyncGraphDatabase
@@ -446,7 +447,13 @@ class DatabaseManager:
             if not conf:
                 raise ValueError(f"SQL config '{name}' not found.")
 
-            with requires_extra("postgres", f"SQL database '{name}'"):
+            # Only asyncpg comes from the postgres extra; any other driver
+            # missing is reported as it is.
+            with (
+                requires_extra("postgres", f"SQL database '{name}'")
+                if conf.driver == "asyncpg"
+                else nullcontext()
+            ):
                 engine = create_async_engine(conf.uri, **_sql_engine_kwargs(conf))
             enable_sqlite_foreign_keys(engine)
             enable_sqlite_explicit_begin(engine)
@@ -928,12 +935,11 @@ class DatabaseManager:
             enable_sqlite_explicit_begin(engine)
             enable_sqlite_foreign_keys(engine)
             if isinstance(conf, SQLiteVecVectorStoreConf):
-                with requires_extra(
-                    "sqlite-vec", f"sqlite-vec vector store '{vector_store_id}'"
-                ):
-                    from memmachine_server.common.vector_store.sqlite_vec_vector_store import (
-                        load_sqlite_vec_extension,
-                    )
+                # Already imported by _build_sqlite_vec_vector_store, which
+                # names the sqlite-vec extra if it is missing.
+                from memmachine_server.common.vector_store.sqlite_vec_vector_store import (
+                    load_sqlite_vec_extension,
+                )
 
                 load_sqlite_vec_extension(engine)
             self.vector_store_sql_engines[vector_store_id] = engine

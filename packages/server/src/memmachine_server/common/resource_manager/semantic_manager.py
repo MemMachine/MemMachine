@@ -77,8 +77,26 @@ _MAX_GET_OR_CREATE_ATTEMPTS = 10
 _GET_OR_CREATE_RETRY_DELAY_SECONDS = 1
 
 
-def _build_pgvector_semantic_storage(sql_engine: AsyncEngine) -> SemanticStorage:
+def _build_pgvector_semantic_storage(
+    sql_engine: AsyncEngine,
+    *,
+    database: str,
+    storage_backend: SemanticMemoryStorageBackend,
+) -> SemanticStorage:
     """Build pgvector semantic storage, importing pgvector only now."""
+    # Only PostgreSQL can host pgvector storage: its migrations create the
+    # `vector` extension. Checked before the import, so a SQLite database
+    # isn't told to install the postgres extra.
+    if sql_engine.dialect.name != "postgresql":
+        raise ConfigurationError(
+            f"Semantic memory database '{database}' is "
+            f"{sql_engine.dialect.name}, but storage_backend "
+            f"'{storage_backend.value}' stores semantic memory on a SQL database "
+            "with pgvector, which needs PostgreSQL. To store semantic memory "
+            "without PostgreSQL, set semantic_memory.storage_backend to "
+            "'vector_store' and set semantic_memory.feature_store and "
+            "semantic_memory.vector_collection."
+        )
     with requires_extra("postgres", "pgvector semantic memory storage"):
         from memmachine_server.semantic_memory.storage.sqlalchemy_pgvector_semantic import (
             SqlAlchemyPgVectorSemanticStorage,
@@ -164,7 +182,11 @@ class SemanticResourceManager:
             sql_engine = await self._resource_manager.get_sql_engine(
                 database, validate=True
             )
-            return _build_pgvector_semantic_storage(sql_engine)
+            return _build_pgvector_semantic_storage(
+                sql_engine,
+                database=database,
+                storage_backend=self._conf.storage_backend,
+            )
 
         if self._conf.storage_backend == SemanticMemoryStorageBackend.NEO4J:
             neo4j_engine = await self._resource_manager.get_neo4j_driver(
@@ -183,17 +205,10 @@ class SemanticResourceManager:
             )
             return Neo4jSemanticStorage(neo4j_engine)
 
-        # 'auto' treats any SQL database as pgvector storage, which only
-        # PostgreSQL can host: its migrations create the `vector` extension.
-        if sql_engine.dialect.name != "postgresql":
-            raise ConfigurationError(
-                f"Semantic memory database '{database}' is "
-                f"{sql_engine.dialect.name}, but storage_backend 'auto' stores "
-                "semantic memory on a SQL database with pgvector, which needs "
-                "PostgreSQL. To keep semantic memory on this database, set "
-                "semantic_memory.storage_backend to 'vector_store'."
-            )
-        return _build_pgvector_semantic_storage(sql_engine)
+        # 'auto' treats any SQL database as pgvector storage.
+        return _build_pgvector_semantic_storage(
+            sql_engine, database=database, storage_backend=self._conf.storage_backend
+        )
 
     async def _prepare_vector_store_semantic_storage(self) -> None:
         (
