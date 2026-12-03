@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from .data_types import (
+    ListedPartition,
     PartitionAlreadyConfirmedError,
     PartitionDeletedError,
     validate_partition_name,
@@ -363,6 +364,91 @@ class PartitionRegistry(ABC):
 
         Returns:
             Registration: The partition's registration.
+        """
+        raise NotImplementedError
+
+    async def list_partitions(
+        self,
+        *,
+        limit: int,
+        prefix: str = "",
+        after: str | None = None,
+    ) -> list[ListedPartition]:
+        """
+        List the registered partitions, pending and live, whose names start with a prefix.
+
+        The partitions returned are those registered at a single point in
+        time during the call, each with its `live` as of that time.
+
+        Args:
+            limit (int):
+                Maximum number of partitions to return.
+            prefix (str):
+                Only partitions whose names start with this string are
+                returned (default: "").
+            after (str | None):
+                Only partitions whose names sort after this name are
+                returned. Any valid partition name is accepted, registered
+                or not. If None, the result begins with the first partition
+                that has the prefix (default: None).
+
+        Returns:
+            list[ListedPartition]:
+                The matching partitions, in ascending order of their names'
+                UTF-8 bytes. If more than `limit` match, the first `limit`
+                in that order are returned.
+
+        Raises:
+            ValueError:
+                If `prefix` is not empty and is not a valid partition name,
+                if `after` is not a valid partition name, or if `limit` is
+                negative.
+        """
+        # Any non-empty string that a partition name starts with is itself a
+        # valid partition name, so this rejects only a prefix that no name
+        # can start with.
+        if prefix:
+            validate_partition_name(prefix)
+        if after is not None:
+            validate_partition_name(after)
+        if limit < 0:
+            raise ValueError(f"Limit {limit} must not be negative")
+        if limit == 0:
+            return []
+        return await self._list_partitions(prefix, after, limit)
+
+    @abstractmethod
+    async def _list_partitions(
+        self, prefix: str, after: str | None, limit: int
+    ) -> list[ListedPartition]:
+        """
+        List the registered partitions, pending and live, whose names start with a prefix.
+
+        Called by `list_partitions` with validated arguments: a prefix that
+        is empty or a valid partition name, an `after` that is None or a
+        valid partition name, and a limit of at least 1. It is called
+        concurrently with any other call on any process. The partitions
+        returned are those registered at a single point in time, which
+        reflects every reservation, confirmation, and deletion committed
+        before the call. Names are compared and sorted by their UTF-8 bytes.
+        It only reads, so a call that raises changes nothing.
+
+        Args:
+            prefix (str):
+                Only partitions whose names start with this string are
+                returned.
+            after (str | None):
+                Only partitions whose names sort after this name are
+                returned. If None, the result begins with the first
+                partition that has the prefix.
+            limit (int):
+                Maximum number of partitions to return.
+
+        Returns:
+            list[ListedPartition]:
+                The matching partitions, in ascending order of their names'
+                UTF-8 bytes. If more than `limit` match, the first `limit`
+                in that order are returned.
         """
         raise NotImplementedError
 

@@ -1,6 +1,7 @@
 """The SQLAlchemy partition registry of one partition namespace: creation arbitrated by the database, deletion queued, purge claimed."""
 
 import asyncio
+import itertools
 import logging
 import random
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
@@ -24,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool, StaticPool
 
 from memmachine_server.common.partition_registry import (
+    ListedPartition,
     PartitionAlreadyExistsError,
     PartitionCreateAttemptsExhaustedError,
     PartitionDeletedError,
@@ -43,6 +45,7 @@ from memmachine_server.common.partition_registry.sqlalchemy_partition_registry i
     PurgeQueueRow,
     SQLAlchemyPartitionRegistry,
     SQLAlchemyPartitionRegistryParams,
+    _prefix_range_end,
 )
 from memmachine_server.common.sql import enable_sqlite_explicit_begin
 
@@ -52,6 +55,27 @@ PURGE_LEASE = timedelta(minutes=5)
 # A partition name of the maximum length in bytes, with characters no
 # identifier allows.
 ANY_CHARACTERS_NAME = "Session/ID-1 ü".ljust(254, "x")
+# Names that sort differently by their UTF-8 bytes than under a locale's
+# collation, which weighs case, accents, and punctuation. Some contain `%` or
+# `_`.
+REGISTERED_NAMES = [
+    "ORG/a",
+    "or",
+    "org",
+    "org a",
+    "org%/a",
+    "org-a",
+    "org/",
+    "org/B",
+    "org/a",
+    "org/b",
+    "org0/a",
+    "org_/a",
+    "orgé",
+    "orh/a",
+    "z",
+    "órg/a",
+]
 
 
 @pytest.fixture
@@ -79,6 +103,20 @@ async def _registry(
     await registry.prepare()
     await registry.startup()
     return registry
+
+
+async def _listed(
+    registry: SQLAlchemyPartitionRegistry, *, prefix: str = "", limit: int = 3
+) -> list[ListedPartition]:
+    """Every partition with a prefix, read by a listing of `limit` partitions per call."""
+    listed: list[ListedPartition] = []
+    after: str | None = None
+    while True:
+        page = await registry.list_partitions(prefix=prefix, after=after, limit=limit)
+        listed.extend(page)
+        if len(page) < limit:
+            return listed
+        after = page[-1].partition_name
 
 
 async def _queued(registry: SQLAlchemyPartitionRegistry) -> list[UUID]:
@@ -1975,6 +2013,20 @@ class _ModelCheckedRegistry:
         elif outcome == "raise":
             self.backing_off[claimed[0]] = True
 
+    async def list_partitions(self, name: str) -> None:
+        prefix = self.rng.choice(["", name])
+        listed = await _listed(
+            self.registry, prefix=prefix, limit=self.rng.randint(1, 3)
+        )
+        assert [
+            (partition.partition_name, partition.partition_uuid, partition.live)
+            for partition in listed
+        ] == sorted(
+            (held_name, partition_uuid, live)
+            for held_name, (partition_uuid, live) in self.partitions.items()
+            if held_name.startswith(prefix)
+        )
+
     async def check_state(self) -> None:
         async with self.registry._engine.connect() as connection:
             rows = await connection.execute(
@@ -2015,9 +2067,216 @@ async def test_random_operation_sequences_agree_with_a_model(
         model.delete_partition,
         model.get_partition,
         model.require_current,
+        model.list_partitions,
         model.purge,
     ]
     for _ in range(80):
         step = rng.choice(steps)
         await step(rng.choice(["a", "b", "c"]))
         await model.check_state()
+
+
+@pytest.mark.asyncio
+async def test_list_partitions_returns_the_namespaces_pending_and_live_partitions(
+    sqlalchemy_engine, partition_namespace
+):
+    registry = await _registry(sqlalchemy_engine, partition_namespace)
+    other_registry = await _registry(sqlalchemy_engine, f"{partition_namespace}_o")
+    live = await registry._reserve("live")
+    await live.confirm()
+    pending = await registry._reserve("pending")
+    await (await registry._reserve("deleted")).confirm()
+    await registry.unregister("deleted")
+    await (await other_registry._reserve("elsewhere")).confirm()
+
+    listed = await registry.list_partitions(limit=100)
+
+    assert [
+        (partition.partition_name, partition.partition_uuid, partition.live)
+        for partition in listed
+    ] == [
+        ("live", live.partition_uuid, True),
+        ("pending", pending.partition_uuid, False),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "prefix", ["", "org", "org/", "org_", "org%", "ORG", "ó", "orgs", "org/a"]
+)
+async def test_a_listing_returns_the_names_with_its_prefix_sorted_by_their_bytes(
+    sqlalchemy_engine, partition_namespace, prefix
+):
+    registry = await _registry(sqlalchemy_engine, partition_namespace)
+    for name in REGISTERED_NAMES:
+        await registry._reserve(name)
+
+    listed = await _listed(registry, prefix=prefix)
+
+    assert [partition.partition_name for partition in listed] == sorted(
+        (name for name in REGISTERED_NAMES if name.startswith(prefix)), key=str.encode
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("prefix", "names", "expected"),
+    [
+        ("p/", ["p.", "p/", "p/a", "p0"], ["p/", "p/a"]),
+        (
+            "p\U0010ffff",
+            ["p\U0010fffe", "p\U0010ffff", "p\U0010ffffa", "q"],
+            ["p\U0010ffff", "p\U0010ffffa"],
+        ),
+        (
+            "p\ud7ff",
+            ["p\ud7fe", "p\ud7ff", "p\ud7ffa", "p\ue000"],
+            ["p\ud7ff", "p\ud7ffa"],
+        ),
+        (
+            "\U0010ffff",
+            ["z", "\U0010ffff", "\U0010ffffa"],
+            ["\U0010ffff", "\U0010ffffa"],
+        ),
+        # Prefixes whose range end is a noncharacter, or a character with a longer
+        # encoding.
+        (
+            "p\ufffd",
+            ["p\ufffc", "p\ufffd", "p\ufffda", "p\ufffe"],
+            ["p\ufffd", "p\ufffda"],
+        ),
+        (
+            "p\ufdcf",
+            ["p\ufdcf", "p\ufdcfa", "p\ufdd0"],
+            ["p\ufdcf", "p\ufdcfa"],
+        ),
+        (
+            "p\uffff",
+            ["p\uffff", "p\uffffa", "p\U00010000"],
+            ["p\uffff", "p\uffffa"],
+        ),
+    ],
+)
+async def test_list_partitions_returns_only_the_names_with_its_prefix(
+    sqlalchemy_engine, partition_namespace, prefix, names, expected
+):
+    registry = await _registry(sqlalchemy_engine, partition_namespace)
+    for name in names:
+        await registry._reserve(name)
+
+    listed = await registry.list_partitions(prefix=prefix, limit=100)
+
+    assert [partition.partition_name for partition in listed] == expected
+
+
+# The lowest and highest character of each encoded length in UTF-8, the
+# characters on both sides of the surrogates, and the two highest code points.
+# U+0001 stands for the lowest character, since no name contains U+0000.
+BOUNDARY_CHARACTERS = [
+    "\x01",
+    "\x7f",
+    "\x80",
+    "\u07ff",
+    "\u0800",
+    "\ud7ff",
+    "\ue000",
+    "\uffff",
+    "\U00010000",
+    "\U0010fffe",
+    "\U0010ffff",
+]
+
+
+def test_a_prefixs_range_end_bounds_exactly_the_strings_with_the_prefix():
+    strings = [
+        "".join(characters)
+        for length in range(4)
+        for characters in itertools.product(BOUNDARY_CHARACTERS, repeat=length)
+    ]
+    encoded = {string: string.encode() for string in strings}
+
+    for prefix in (string for string in strings if len(string) <= 2):
+        range_end = _prefix_range_end(prefix)
+        encoded_range_end = None if range_end is None else range_end.encode()
+        for string in strings:
+            in_range = encoded[prefix] <= encoded[string] and (
+                encoded_range_end is None or encoded[string] < encoded_range_end
+            )
+            assert in_range == string.startswith(prefix), (prefix, string)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("after", "expected"),
+    [
+        ("a", ["p/", "p/1", "p/2", "p/3"]),
+        ("p/", ["p/1", "p/2", "p/3"]),
+        ("p/1", ["p/2", "p/3"]),
+        ("p/1x", ["p/2", "p/3"]),
+        ("p/3", []),
+        ("q", []),
+    ],
+)
+async def test_list_partitions_after_a_name_returns_the_names_with_its_prefix_that_sort_after_it(
+    sqlalchemy_engine, partition_namespace, after, expected
+):
+    registry = await _registry(sqlalchemy_engine, partition_namespace)
+    for name in ("o/1", "p/", "p/1", "p/2", "p/3", "q/1"):
+        await registry._reserve(name)
+
+    listed = await registry.list_partitions(prefix="p/", after=after, limit=5)
+
+    assert [partition.partition_name for partition in listed] == expected
+
+
+@pytest.mark.asyncio
+async def test_a_listing_continues_after_its_cursors_partition_is_deleted(
+    sqlalchemy_engine, partition_namespace
+):
+    registry = await _registry(sqlalchemy_engine, partition_namespace)
+    for name in ("p/1", "p/2", "p/3", "p/4"):
+        await registry._reserve(name)
+    first = await registry.list_partitions(prefix="p/", limit=2)
+
+    await registry.unregister(first[-1].partition_name)
+    rest = await registry.list_partitions(
+        prefix="p/", after=first[-1].partition_name, limit=2
+    )
+
+    assert [partition.partition_name for partition in first] == ["p/1", "p/2"]
+    assert [partition.partition_name for partition in rest] == ["p/3", "p/4"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"limit": -1},
+        {"prefix": "a\x00", "limit": 1},
+        {"prefix": "a\x00", "limit": 0},
+        {"prefix": "x" * 256, "limit": 1},
+        {"prefix": "x" * 256, "limit": 0},
+        {"after": "", "limit": 1},
+        {"after": "", "limit": 0},
+        {"after": "x" * 256, "limit": 1},
+        {"after": "x" * 256, "limit": 0},
+    ],
+)
+async def test_list_partitions_refuses_invalid_arguments(
+    sqlalchemy_engine, partition_namespace, arguments
+):
+    registry = await _registry(sqlalchemy_engine, partition_namespace)
+    await registry._reserve("a")
+
+    with pytest.raises(ValueError, match=r"Limit|Partition name"):
+        await registry.list_partitions(**arguments)
+
+
+@pytest.mark.asyncio
+async def test_list_partitions_with_a_limit_of_zero_returns_no_partitions(
+    sqlalchemy_engine, partition_namespace
+):
+    registry = await _registry(sqlalchemy_engine, partition_namespace)
+    await registry._reserve("a")
+
+    assert await registry.list_partitions(limit=0) == []

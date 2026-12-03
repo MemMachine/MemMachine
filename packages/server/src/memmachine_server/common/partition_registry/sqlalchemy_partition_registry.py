@@ -12,6 +12,7 @@ write and ended by another.
 
 import logging
 import sqlite3
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import NoReturn, override
@@ -51,6 +52,7 @@ from memmachine_server.common.utils import ensure_tz_aware
 from .data_types import (
     _PARTITION_NAME_MAX_BYTES,
     _PARTITION_NAMESPACE_MAX_BYTES,
+    ListedPartition,
     PartitionAlreadyConfirmedError,
     PartitionAlreadyExistsError,
     PartitionCreateAttemptsExhaustedError,
@@ -86,8 +88,14 @@ class PartitionRow(BasePartitionRegistry):
     partition_namespace: MappedColumn[str] = mapped_column(
         String(_PARTITION_NAMESPACE_MAX_BYTES), primary_key=True
     )
+    # Names are sorted by their UTF-8 bytes, which the range read in
+    # `_list_partitions` depends on. PostgreSQL needs the `C` collation for
+    # that. SQLite's default collation already compares bytes.
     partition_name: MappedColumn[str] = mapped_column(
-        String(_PARTITION_NAME_MAX_BYTES), primary_key=True
+        String(_PARTITION_NAME_MAX_BYTES).with_variant(
+            String(_PARTITION_NAME_MAX_BYTES, collation="C"), "postgresql"
+        ),
+        primary_key=True,
     )
     partition_uuid: MappedColumn[UUID] = mapped_column(
         Uuid, nullable=False, unique=True
@@ -387,6 +395,45 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
         )
 
     @override
+    async def _list_partitions(
+        self, prefix: str, after: str | None, limit: int
+    ) -> list[ListedPartition]:
+        # The name column is sorted by UTF-8 bytes, so the names that start
+        # with the prefix are one contiguous range of the primary key. The
+        # range runs from the prefix up to, and not including, `range_end`,
+        # or to the namespace's last name when the prefix has no range end.
+        conditions = [
+            PartitionRow.partition_namespace == self._partition_namespace,
+            PartitionRow.partition_name > after
+            if after is not None and after >= prefix
+            else PartitionRow.partition_name >= prefix,
+        ]
+        range_end = _prefix_range_end(prefix)
+        if range_end is not None:
+            conditions.append(PartitionRow.partition_name < range_end)
+        async with self._engine.connect() as connection:
+            rows = (
+                await connection.execute(
+                    select(
+                        PartitionRow.partition_name,
+                        PartitionRow.partition_uuid,
+                        PartitionRow.live,
+                    )
+                    .where(*conditions)
+                    .order_by(PartitionRow.partition_name)
+                    .limit(limit)
+                )
+            ).all()
+        return [
+            ListedPartition(
+                partition_name=row.partition_name,
+                partition_uuid=row.partition_uuid,
+                live=row.live,
+            )
+            for row in rows
+        ]
+
+    @override
     async def _unregister(self, partition_name: str) -> None:
         async with write_connection(self._engine) as connection:
             await _unregister_where(
@@ -659,6 +706,45 @@ async def _unregister_where(
         )
     )
     return True
+
+
+def _prefix_range_end(prefix: str) -> str | None:
+    """
+    The first string that sorts after every string starting with a prefix.
+
+    Strings are sorted by their UTF-8 bytes, which is also their order by
+    code point. The strings that start with the prefix are exactly the
+    strings from the prefix up to, and not including, the returned string.
+    Returns None when no string sorts after all of them, which is the case
+    for the empty prefix and for a prefix made only of U+10FFFF, the highest
+    code point.
+    """
+    # The code points after the last one that has a next scalar value are
+    # all U+10FFFF. The result sorts after every string with the prefix
+    # without them, so they are dropped.
+    for index in reversed(range(len(prefix))):
+        next_scalar_value = _next_scalar_value(prefix[index])
+        if next_scalar_value is not None:
+            return prefix[:index] + next_scalar_value
+    return None
+
+
+def _next_scalar_value(scalar_value: str) -> str | None:
+    """
+    The Unicode scalar value after a given one, or None if the given one is U+10FFFF, the highest.
+
+    The scalar values are the code points other than the surrogates, and are
+    exactly the code points that UTF-8 encodes. The argument and the result
+    are each a string of one code point.
+    """
+    code_point = ord(scalar_value) + 1
+    if code_point > sys.maxunicode:
+        return None
+    # The surrogates are U+D800 through U+DFFF, so the scalar value after
+    # U+D7FF is U+E000.
+    if code_point == 0xD800:
+        code_point = 0xE000
+    return chr(code_point)
 
 
 def _has_elapsed(
