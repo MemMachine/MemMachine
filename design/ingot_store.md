@@ -336,9 +336,11 @@ locks in one order:
 
 - **Adds** insert their ingots in UUID order, so two adds of overlapping
   UUIDs wait on each other's keys in one order.
-- **Deletions** lock the partition's row in a shared mode, then delete their
-  ingots one statement per UUID, in UUID order. Each statement names one
-  key, so the planner chooses its plan for that key alone.
+- **Deletions** lock the partition's row in a shared mode, then lock their
+  ingots' rows in UUID order, with one lookup per UUID in a single
+  statement, so the planner chooses its plan for one key at a time. They
+  then delete those rows in one statement, which waits on no other
+  transaction.
 - **The purge** locks the partition's row exclusively first. Deletions and
   backfills of the partition lock its ingots in an order the purge does not
   follow, so they take turns with it on that row.

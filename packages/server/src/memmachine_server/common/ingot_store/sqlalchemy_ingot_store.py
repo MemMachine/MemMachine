@@ -588,27 +588,33 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
             # ingots.
             await _lock_partition_rows(connection, [self._partition_uuid])
 
-            # One statement per ingot, in UUID order. Each locks the row it
-            # deletes, so concurrent deletions and adds of overlapping UUIDs
-            # take their locks in one order and cannot deadlock. Each also
-            # names one key, so the planner chooses its plan for that key
-            # alone. The cascade deletes each ingot's add jobs.
-            deleted: list[tuple[UUID, UUID]] = []
-            for ingot_uuid in sorted(ingot_uuids):
-                incarnation_uuid = (
-                    await connection.execute(
-                        delete(IngotRow)
-                        .where(
-                            IngotRow.partition_uuid == self._partition_uuid,
-                            IngotRow.ingot_uuid == ingot_uuid,
+            # The ingots' rows are locked in UUID order, one lookup per key,
+            # so concurrent deletions and adds of overlapping UUIDs take
+            # their locks in one order and cannot deadlock, and the planner
+            # chooses its plan for one key at a time. The delete then waits
+            # on no other transaction. The cascade deletes each ingot's add
+            # jobs.
+            deleted = (
+                await connection.execute(
+                    _restrict_to_keys(
+                        select(
+                            IngotRow.seq,
+                            IngotRow.ingot_uuid,
+                            IngotRow.incarnation_uuid,
                         )
-                        .returning(IngotRow.incarnation_uuid)
+                        .where(IngotRow.partition_uuid == self._partition_uuid)
+                        .with_for_update(),
+                        IngotRow.ingot_uuid,
+                        ingot_uuids,
+                        is_sqlite=self._is_sqlite,
                     )
-                ).scalar_one_or_none()
-                if incarnation_uuid is not None:
-                    deleted.append((ingot_uuid, incarnation_uuid))
+                )
+            ).all()
             if not deleted:
                 return
+            await connection.execute(
+                delete(IngotRow).where(IngotRow.seq.in_([row.seq for row in deleted]))
+            )
 
             consumer_names = await _consumer_names(connection)
             if consumer_names:
@@ -623,7 +629,7 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
                             "consumer_name": consumer_name,
                             "ingot_uuid": ingot_uuid,
                         }
-                        for ingot_uuid, incarnation_uuid in deleted
+                        for _, ingot_uuid, incarnation_uuid in deleted
                         for consumer_name in consumer_names
                     ],
                 )
@@ -1401,12 +1407,13 @@ def _restrict_to_keys(
     chooses a plan for one key at a time: given the keys as one `IN` list, it
     would choose one plan for the whole list, and where it estimates the
     partition to hold few rows, that plan would scan all the partition's
-    rows, however many the partition holds.
+    rows, however many the partition holds. The keys are looked up in UUID
+    order, so `rows` that lock what they select lock it in that order.
     """
     if is_sqlite:
         return rows.where(key_column.in_(keys))
     key_table = (
-        func.unnest(literal(list(keys), ARRAY(Uuid)))
+        func.unnest(literal(sorted(keys), ARRAY(Uuid)))
         .table_valued("key")
         .render_derived(name="keys")
     )

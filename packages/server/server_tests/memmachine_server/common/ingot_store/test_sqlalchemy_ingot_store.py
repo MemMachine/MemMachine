@@ -660,6 +660,36 @@ async def test_adds_of_overlapping_uuids_in_any_order_do_not_deadlock(
 
 
 @pytest.mark.asyncio
+async def test_deletions_of_overlapping_uuids_do_not_deadlock(sqlalchemy_engine):
+    if sqlalchemy_engine.dialect.name != "postgresql":
+        pytest.skip("SQLite serializes writers")
+    store = await _store(sqlalchemy_engine)
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+
+    for _ in range(10):
+        records = await partition.add([_ingot() for _ in range(1000)])
+        ingot_uuids = [record.ingot.ingot_uuid for record in records]
+        # Overlapping requests of different sizes, so their UUIDs come in
+        # different orders.
+        await asyncio.gather(
+            partition.delete(ingot_uuids[:700]),
+            partition.delete(ingot_uuids[300:]),
+            partition.delete(ingot_uuids[100:900:3]),
+            partition.delete(ingot_uuids[::7]),
+        )
+        assert (
+            await partition.get_by_incarnation(
+                [record.incarnation_uuid for record in records]
+            )
+            == {}
+        )
+
+    # Each ingot was deleted once.
+    assert await _count(store, DeleteJobRow) == 10 * 1000
+
+
+@pytest.mark.asyncio
 async def test_a_deletion_waits_for_a_purge_of_its_partition(sqlalchemy_engine):
     if sqlalchemy_engine.dialect.name != "postgresql":
         pytest.skip("SQLite serializes writers")
