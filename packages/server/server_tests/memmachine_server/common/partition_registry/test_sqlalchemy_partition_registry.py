@@ -2253,9 +2253,13 @@ async def test_a_listing_continues_after_its_cursors_partition_is_deleted(
     [
         {"limit": -1},
         {"prefix": "a\x00", "limit": 1},
+        {"prefix": "a\x00", "limit": 0},
         {"prefix": "x" * 256, "limit": 1},
+        {"prefix": "x" * 256, "limit": 0},
         {"after": "", "limit": 1},
+        {"after": "", "limit": 0},
         {"after": "x" * 256, "limit": 1},
+        {"after": "x" * 256, "limit": 0},
     ],
 )
 async def test_list_partitions_refuses_invalid_arguments(
