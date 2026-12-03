@@ -388,3 +388,6 @@ retentions, one after the other.
   cannot be created.
 - Semantic data is shared by every partition created under the same name, and
   the organization's default set by every project of the organization.
+- No migration is provided. Data that a component stores under a partition's
+  name is not found under the partition's key, and a name that the
+  `memmachine` namespace's registry does not have is not a partition.
