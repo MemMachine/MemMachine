@@ -206,6 +206,11 @@ in the registry: when it commits, resolving the name finds no partition, the
 name is free, and the registry has a tombstone for the partition's UUID, which
 marks the data under that UUID's key for purge.
 
+The semantic step and the unregistration are separate steps. When either raises,
+the request raises and the partition stays live. The semantic step may have
+deleted some or all of the two sets' features by then, and a later delete
+request deletes the rest.
+
 The data under the key is deleted later, by purge rounds. The registry makes a
 tombstone claimable once the namespace's retention has passed since the
 unregistration. Every server process runs the namespace's purge rounds in the
@@ -248,13 +253,22 @@ project's sets that have tags are kept
 ([#1732](https://github.com/MemMachine/MemMachine/issues/1732)).
 
 Semantic memory stores its history and citations by episode UUID, and the
-episode store's purge deletes them for the episodes it deletes.
+episode store's purge deletes them for the episodes it deletes. Until then, a
+deleted partition's episodes are still stored, and semantic memory's background
+ingestion loads the episodes of pending history by episode UUID. MemMachine
+gives ingestion a check that resolves an episode's key with the partition
+manager's `resolve_partition_uuid` (see
+[Operations](partition_registry.md#operations)), and ingestion handles an
+episode whose partition is not live as a missing episode: it extracts no
+features from the episode, and deletes the episode's history once the history is
+older than `missing_episode_grace_period_sec`.
 
 A later partition under the same name can therefore read semantic data that came
 from a deleted partition: features in the project's sets that have tags,
-features that semantic memory extracts after the delete request deleted the two
-default sets' features, and features written through the API's feature
-operations, which take a set id and resolve no partition.
+features that an ingestion pass extracts from an episode it loaded before the
+unregistration and writes after the delete request deleted the two default sets'
+features, and features written through the API's feature operations, which take
+a set id and resolve no partition.
 
 ### Retention
 
