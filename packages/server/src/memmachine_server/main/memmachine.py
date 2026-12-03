@@ -917,9 +917,9 @@ class MemMachine:
         """
         List the sessions, pending and live, whose session keys start with a prefix.
 
-        The sessions are read from the registry in several calls, so a
-        session created or deleted while this runs may or may not be
-        returned.
+        The sessions are read from the registry in calls of up to
+        `_SESSION_LIST_PAGE_SIZE` sessions, so a session created or deleted
+        while this runs may or may not be returned.
 
         Args:
             prefix: Only sessions whose session keys start with this string
