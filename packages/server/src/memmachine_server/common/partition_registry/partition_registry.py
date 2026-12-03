@@ -375,10 +375,10 @@ class PartitionRegistry(ABC):
         """
         Resolve a partition UUID to the name of the live partition with that UUID, or None when no partition of the namespace has it.
 
-        Called by `resolve_uuid`, concurrently with any other call on any
-        process. It reads the registry once, and its result reflects every
-        reservation, confirmation, and deletion committed before that read.
-        It only reads, so a call that raises changes nothing.
+        Runs concurrently with any other call on any process. It reads the
+        registry once, and its result reflects every reservation,
+        confirmation, and deletion committed before that read. It only reads,
+        so a call that raises changes nothing.
 
         Args:
             partition_uuid (UUID): The partition's UUID.
@@ -399,9 +399,9 @@ class PartitionRegistry(ABC):
         """
         Build the registration of a live partition.
 
-        Called by `resolve` with the UUID `_resolve` returned. Reads and
-        writes nothing, so the registration's `require_current` reports a
-        partition deleted since.
+        The name and the UUID are those of a partition that one read of the
+        registry found live. Reads and writes nothing, so the registration's
+        `require_current` reports a partition deleted since.
 
         Args:
             partition_name (str): The name the partition is registered under.

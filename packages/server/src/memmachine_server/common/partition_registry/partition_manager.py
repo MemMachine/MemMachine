@@ -125,7 +125,7 @@ class PartitionManager:
         Returns:
             Registration | None:
                 The live partition's registration, or None when no partition
-                has the UUID.
+                of the namespace has the UUID.
 
         Raises:
             PartitionPendingError:

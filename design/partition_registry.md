@@ -62,8 +62,9 @@ reserving its name and confirming it, and purges a deleted partition from
 every store under a claim on its tombstone. The registry is the catalog
 alone: it holds names, UUIDs, and tombstones, calls no other code, and holds
 none of the owner's resources, so an owner may partition stores or any other
-resource by its UUIDs. The registry addresses partitions by name, and the
-stores address them by UUID.
+resource by its UUIDs. The registry addresses partitions by name, except
+`resolve_uuid`, which looks a live partition up by its UUID, and the stores
+address them by UUID.
 
 ### Roles
 
@@ -1008,7 +1009,7 @@ differs where a store is remote:
 
 - An operation reads the registry once, or twice when it writes, however many
   stores it calls; getting a tenant's partition reads it once. Each of
-  these reads is one primary-key lookup on the registry's database.
+  these reads is one indexed read on the registry's database.
 - A deleted tenant's records stay physically until its purge, after the
   retention; they are unreachable from the deletion.
 - A store's partitions are created, purged, and dropped by its owner's
