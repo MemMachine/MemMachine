@@ -41,6 +41,7 @@ from memmachine_common.api.spec import (
     GetSemanticSetIdResponse,
     GetSemanticSetIdSpec,
     GetShortTermMemoryConfigSpec,
+    ListedProject,
     ListMemoriesSpec,
     ListProjectsSpec,
     ListResult,
@@ -241,16 +242,16 @@ async def get_episode_count(
 async def list_projects(
     spec: ListProjectsSpec,
     memmachine: Annotated[MemMachine, Depends(get_memmachine)],
-) -> list[dict[str, str | bool]]:
+) -> list[ListedProject]:
     """List projects in one organization."""
     prefix = f"{spec.org_id}/"
     sessions = await memmachine.search_sessions(prefix)
     return [
-        {
-            "org_id": spec.org_id,
-            "project_id": session.partition_name.removeprefix(prefix),
-            "live": session.live,
-        }
+        ListedProject(
+            org_id=spec.org_id,
+            project_id=session.partition_name.removeprefix(prefix),
+            live=session.live,
+        )
         for session in sessions
     ]
 

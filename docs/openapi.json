@@ -986,7 +986,7 @@
           "Projects"
         ],
         "summary": "List Projects",
-        "description": "List projects in the specified organization.\n\n    Requires `org_id` in the request body. Returns only projects belonging to\n    that organization. Each entry contains `org_id`, `project_id`, and `live`.\n    `live` is true once the project's creation has completed, and false before\n    that. For a project that is not live, `projects/get` returns 404 and\n    `projects/delete` deletes it. Identifiers follow the standard rules: no\n    slashes; only letters, numbers, underscores, hyphens, colon, and Unicode\n    characters.\n\n    Projects are isolated memory namespaces. Memories (episodes) belong\n    exclusively to their project. All project operations, including queries and\n    any background processes (e.g., memory summarization or knowledge\n    extraction), only operate within the project's own data. No cross-project\n    access is allowed.",
+        "description": "List projects in the specified organization.\n\n    Requires `org_id` in the request body. Returns only projects belonging to\n    that organization, each with its `org_id`, `project_id`, and `live`.\n    Identifiers follow the standard rules: no slashes; only letters, numbers,\n    underscores, hyphens, colon, and Unicode characters.\n\n    Projects are isolated memory namespaces. Memories (episodes) belong\n    exclusively to their project. All project operations, including queries and\n    any background processes (e.g., memory summarization or knowledge\n    extraction), only operate within the project's own data. No cross-project\n    access is allowed.",
         "operationId": "list_projects",
         "requestBody": {
           "content": {
@@ -1005,17 +1005,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "additionalProperties": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    },
-                    "type": "object"
+                    "$ref": "#/components/schemas/ListedProject"
                   },
                   "type": "array",
                   "title": "Response List Projects Api V2 Projects List Post"
@@ -4274,6 +4264,33 @@
         "type": "object",
         "title": "ListSemanticSetTypesSpec",
         "description": "Specification model for listing semantic set types."
+      },
+      "ListedProject": {
+        "properties": {
+          "org_id": {
+            "type": "string",
+            "title": "Org Id",
+            "description": "\n    The unique identifier of the organization this project belongs to.\n\n    Returned exactly as stored by the system.\n    "
+          },
+          "project_id": {
+            "type": "string",
+            "title": "Project Id",
+            "description": "\n    The identifier of the project.\n\n    This value uniquely identifies the project within the organization.\n    "
+          },
+          "live": {
+            "type": "boolean",
+            "title": "Live",
+            "description": "\n    Whether the project's creation had completed when the project was listed.\n\n    A project that is not live is pending: `projects/get` returns 404 for it,\n    and `projects/delete` deletes it.\n    "
+          }
+        },
+        "type": "object",
+        "required": [
+          "org_id",
+          "project_id",
+          "live"
+        ],
+        "title": "ListedProject",
+        "description": "A project, as it was when it was listed."
       },
       "LongTermMemoryConfigEntry": {
         "properties": {
