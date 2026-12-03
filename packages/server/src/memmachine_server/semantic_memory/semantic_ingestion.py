@@ -81,8 +81,9 @@ class IngestionService:
         history_store: InstanceOf[EpisodeStorage]
         is_episode_live: Callable[[Episode], Awaitable[bool]] = Field(
             description=(
-                "Whether an episode still belongs to a live partition. An episode "
-                "it reports as not live is handled as a missing episode."
+                "Whether an episode is still live, rather than deleted while it "
+                "remains stored. An episode it reports as not live is handled as a "
+                "missing episode."
             ),
         )
         resource_retriever: ResourceRetrieverT
