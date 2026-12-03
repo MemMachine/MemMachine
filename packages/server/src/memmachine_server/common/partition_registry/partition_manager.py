@@ -115,6 +115,28 @@ class PartitionManager:
         async with self._tracker("resolve_partition"):
             return await self._partition_registry.resolve(partition_name)
 
+    async def resolve_partition_uuid(self, partition_uuid: UUID) -> Registration | None:
+        """
+        Resolve a partition UUID to the live partition with that UUID.
+
+        The UUID of a deleted partition resolves to None, even when a partition
+        has been registered under its name since.
+
+        Args:
+            partition_uuid (UUID): The partition's UUID.
+
+        Returns:
+            Registration | None:
+                The live partition's registration, or None when no partition
+                has the UUID.
+
+        Raises:
+            PartitionPendingError:
+                If the partition with the UUID is pending.
+        """
+        async with self._tracker("resolve_partition_uuid"):
+            return await self._partition_registry.resolve_uuid(partition_uuid)
+
     async def list_partitions(
         self,
         *,

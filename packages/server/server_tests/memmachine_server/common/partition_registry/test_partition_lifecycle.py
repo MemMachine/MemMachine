@@ -115,6 +115,21 @@ async def test_a_partition_is_created_in_the_store_while_pending_then_confirmed(
 
 
 @pytest.mark.asyncio
+async def test_resolve_partition_uuid_returns_the_live_partition_with_the_uuid(
+    registry, manager
+):
+    partition_uuid = await _created(manager, registry)
+
+    registration = await manager.resolve_partition_uuid(partition_uuid)
+
+    assert registration is not None
+    assert (registration.partition_name, registration.partition_uuid) == (
+        NAME,
+        partition_uuid,
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "partition_name",
     ["", "nul\x00", "x" * 256, "ü" * 128],
