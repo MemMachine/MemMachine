@@ -167,8 +167,8 @@ class SemanticService:
         Args:
             is_episode_live:
                 Whether an episode is still live, rather than deleted while
-                it remains stored. Ingestion handles an episode it reports as
-                not live as a missing episode.
+                it remains stored. Ingestion deletes the history of an episode
+                it reports as not live, and extracts no features from it.
         """
         logger.info("Starting semantic memory services")
 
