@@ -2,13 +2,10 @@ import logging
 import re
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from memmachine_server.common.configuration import Configuration
-from memmachine_server.common.configuration.retrieval_config import (
-    OptimizedCoqConf,
-    ProgressiveRetrievalConf,
-)
+from memmachine_server.common.configuration.retrieval_config import OptimizedCoqConf
 from memmachine_server.common.episode_store.episode_model import episodes_to_string
 from memmachine_server.common.language_model.language_model import LanguageModel
 from memmachine_server.common.metrics_factory import PrometheusMetricsFactory
@@ -38,6 +35,11 @@ from memmachine_server.retrieval_agent.common.agent_api import (
     QueryPolicy,
 )
 from memmachine_server.retrieval_agent.service_locator import create_retrieval_agent
+
+if TYPE_CHECKING:
+    from memmachine_server.common.configuration.retrieval_config import (
+        ProgressiveRetrievalConf,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -358,7 +360,7 @@ async def init_agent(
     multi_hop_decomposer: bool = False,
     multi_hop_sub_limit: int = 20,
     use_optimized_coq: bool = False,
-    progressive: ProgressiveRetrievalConf | None = None,
+    progressive: "ProgressiveRetrievalConf | None" = None,
 ) -> AgentToolBase:
     # Explicit baseline selection must remain usable with the same benchmark config.
     if agent_name == "ProgressiveQueryAgent" or (

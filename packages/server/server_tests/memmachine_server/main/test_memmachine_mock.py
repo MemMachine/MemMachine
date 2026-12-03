@@ -41,10 +41,6 @@ from memmachine_server.main.memmachine import MemMachine, MemoryType
 from memmachine_server.retrieval_agent.agents import ProgressiveQueryAgent
 from memmachine_server.retrieval_agent.common.agent_api import AgentToolBase
 from memmachine_server.semantic_memory.semantic_model import SemanticFeature
-from server_tests.memmachine_server.retrieval_agent.test_retrieval_agent import (
-    DummyLanguageModel,
-    DummyReranker,
-)
 
 
 class DummySessionData:
@@ -264,6 +260,11 @@ def test_with_default_retrieval_agent_llm_falls_back_to_stm_model(
 async def test_progressive_configuration_reaches_server_search(
     minimal_conf, patched_resource_manager, caplog
 ):
+    from server_tests.memmachine_server.retrieval_agent.test_retrieval_agent import (
+        DummyLanguageModel,
+        DummyReranker,
+    )
+
     minimal_conf.retrieval_agent = RetrievalAgentConf(
         llm_model="agent-model",
         reranker="agent-reranker",
