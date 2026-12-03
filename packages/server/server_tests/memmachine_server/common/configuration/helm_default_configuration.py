@@ -38,6 +38,9 @@ def helm_default_configuration(
         episode_store=EpisodeStoreConf(database="db_postgres"),
         episodic_memory=EpisodicMemoryConfPartial(long_term_memory=long_term_memory),
         semantic_memory=SemanticMemoryConf(
-            database="db_postgres", config_database="db_postgres"
+            llm_model="default_model",
+            embedding_model="default_embedder",
+            database="db_postgres",
+            config_database="db_postgres",
         ),
     )

@@ -240,13 +240,13 @@ jobs:
         shell: bash
         run: |
           set -eo pipefail
-          HEALTH_URL="http://127.0.0.1:8080/api/v2/health"
+          LIVE_URL="http://127.0.0.1:8080/api/v2/live"
           READY_URL="http://127.0.0.1:8080/api/v2/projects/list"
-          echo "Checking server liveness at $HEALTH_URL..."
+          echo "Checking server liveness at $LIVE_URL..."
 
           # Stage 1: Wait for process liveness (up to 300 seconds)
           count=0
-          until curl -sSf "$HEALTH_URL" > /dev/null || [ $count -eq 60 ]; do
+          until curl -sSf "$LIVE_URL" > /dev/null || [ $count -eq 60 ]; do
             echo "Waiting for memmachine-server process ($((count * 5))/300s)..."
             sleep 5
             count=$((count + 1))

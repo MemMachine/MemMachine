@@ -69,7 +69,7 @@ MemMachineClient(
 #### Methods
 
 - `memory(group_id, agent_id, user_id, session_id)` - Create a Memory instance
-- `health_check()` - Check server health
+- `health_check()` - Check that the server is ready to serve requests (`/api/v2/ready`)
 
 ### Memory
 

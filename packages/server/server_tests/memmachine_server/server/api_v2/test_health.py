@@ -34,8 +34,13 @@ def _empty_manager() -> DatabaseManager:
     return DatabaseManager(DatabasesConf())
 
 
-def _checker(manager: DatabaseManager, **kwargs: float) -> StoreHealthChecker:
-    """A checker for which every database the manager is configured with is in use."""
+def _checker(
+    manager: DatabaseManager,
+    *,
+    deadline_seconds: float = STORE_CHECK_DEADLINE_SECONDS,
+    reuse_seconds: float = STORE_CHECK_REUSE_SECONDS,
+) -> StoreHealthChecker:
+    """A checker for which every database the manager is configured with is required."""
     conf = manager.conf
     in_use = {
         *conf.relational_db_confs,
@@ -44,7 +49,13 @@ def _checker(manager: DatabaseManager, **kwargs: float) -> StoreHealthChecker:
         *conf.qdrant_confs,
         *conf.milvus_confs,
     }
-    return StoreHealthChecker(manager, referenced_database_ids=lambda: in_use, **kwargs)
+    return StoreHealthChecker(
+        manager,
+        required_database_ids=lambda: in_use,
+        optional_database_ids=frozenset,
+        deadline_seconds=deadline_seconds,
+        reuse_seconds=reuse_seconds,
+    )
 
 
 def _qdrant_client(get_collections: AsyncMock | None = None) -> AsyncMock:
@@ -135,15 +146,35 @@ async def test_every_store_that_answers_is_ok(tmp_path):
         await vector_engine.dispose()
 
     assert sorted(stores, key=lambda store: store.name) == [
-        StoreHealth(name="db_milvus", kind=StoreKind.MILVUS, status=StoreStatus.OK),
-        StoreHealth(name="db_nebula", kind=StoreKind.NEBULA, status=StoreStatus.OK),
-        StoreHealth(name="db_neo4j", kind=StoreKind.NEO4J, status=StoreStatus.OK),
-        StoreHealth(name="db_qdrant", kind=StoreKind.QDRANT, status=StoreStatus.OK),
-        StoreHealth(name="db_sql", kind=StoreKind.SQL, status=StoreStatus.OK),
+        StoreHealth(
+            name="db_milvus",
+            kind=StoreKind.MILVUS,
+            status=StoreStatus.OK,
+            required=False,
+        ),
+        StoreHealth(
+            name="db_nebula",
+            kind=StoreKind.NEBULA,
+            status=StoreStatus.OK,
+            required=False,
+        ),
+        StoreHealth(
+            name="db_neo4j", kind=StoreKind.NEO4J, status=StoreStatus.OK, required=False
+        ),
+        StoreHealth(
+            name="db_qdrant",
+            kind=StoreKind.QDRANT,
+            status=StoreStatus.OK,
+            required=False,
+        ),
+        StoreHealth(
+            name="db_sql", kind=StoreKind.SQL, status=StoreStatus.OK, required=False
+        ),
         StoreHealth(
             name="db_vector",
             kind=StoreKind.SQLITE_VECTOR_STORE,
             status=StoreStatus.OK,
+            required=False,
         ),
     ]
 
@@ -238,7 +269,12 @@ async def test_a_store_that_ignores_cancellation_still_times_out_by_the_deadline
         await asyncio.sleep(0.01)
 
     assert stores == [
-        StoreHealth(name="db_stuck", kind=StoreKind.QDRANT, status=StoreStatus.TIMEOUT)
+        StoreHealth(
+            name="db_stuck",
+            kind=StoreKind.QDRANT,
+            status=StoreStatus.TIMEOUT,
+            required=False,
+        )
     ]
     assert elapsed < 1
 
@@ -264,7 +300,14 @@ async def test_concurrent_callers_share_one_round():
     assert get_collections.await_count == 1
     assert all(
         result
-        == [StoreHealth(name="db_qdrant", kind=StoreKind.QDRANT, status=StoreStatus.OK)]
+        == [
+            StoreHealth(
+                name="db_qdrant",
+                kind=StoreKind.QDRANT,
+                status=StoreStatus.OK,
+                required=False,
+            )
+        ]
         for result in results
     )
 
@@ -308,7 +351,12 @@ async def test_a_cancelled_caller_does_not_cancel_the_shared_round():
     answer.set()
 
     assert await staying == [
-        StoreHealth(name="db_qdrant", kind=StoreKind.QDRANT, status=StoreStatus.OK)
+        StoreHealth(
+            name="db_qdrant",
+            kind=StoreKind.QDRANT,
+            status=StoreStatus.OK,
+            required=False,
+        )
     ]
     assert finished.is_set()
     assert leaving.cancelled()
@@ -328,7 +376,12 @@ async def test_kinds_without_clients_are_skipped():
     manager.milvus_clients = {"db_milvus": milvus_client}
 
     assert await _checker(manager).check() == [
-        StoreHealth(name="db_milvus", kind=StoreKind.MILVUS, status=StoreStatus.OK)
+        StoreHealth(
+            name="db_milvus",
+            kind=StoreKind.MILVUS,
+            status=StoreStatus.OK,
+            required=False,
+        )
     ]
 
 
@@ -370,7 +423,12 @@ async def test_a_configured_store_without_a_client_is_connected_by_the_check():
         served = await manager.async_get_qdrant_client("db_qdrant", validate=True)
 
     assert stores == [
-        StoreHealth(name="db_qdrant", kind=StoreKind.QDRANT, status=StoreStatus.OK)
+        StoreHealth(
+            name="db_qdrant",
+            kind=StoreKind.QDRANT,
+            status=StoreStatus.OK,
+            required=True,
+        )
     ]
     assert served is created
     assert manager.qdrant_clients["db_qdrant"] is created
@@ -391,7 +449,10 @@ async def test_a_configured_store_that_cannot_connect_is_unreachable_and_retried
     for stores in (first, second):
         assert stores == [
             StoreHealth(
-                name="db_qdrant", kind=StoreKind.QDRANT, status=StoreStatus.UNREACHABLE
+                name="db_qdrant",
+                kind=StoreKind.QDRANT,
+                status=StoreStatus.UNREACHABLE,
+                required=True,
             )
         ]
     assert client_cls.call_count == 2
@@ -409,7 +470,12 @@ async def test_a_configured_store_that_never_answers_times_out_and_frees_its_nam
             stores = await _checker(manager, deadline_seconds=0.05).check()
 
     assert stores == [
-        StoreHealth(name="db_qdrant", kind=StoreKind.QDRANT, status=StoreStatus.TIMEOUT)
+        StoreHealth(
+            name="db_qdrant",
+            kind=StoreKind.QDRANT,
+            status=StoreStatus.TIMEOUT,
+            required=True,
+        )
     ]
     # The client's own timeout ends the attempt, and the failed validation
     # closes the client it made.
@@ -532,7 +598,10 @@ async def test_a_configured_store_whose_client_library_is_missing_is_unreachable
 
     assert stores == [
         StoreHealth(
-            name="db_qdrant", kind=StoreKind.QDRANT, status=StoreStatus.UNREACHABLE
+            name="db_qdrant",
+            kind=StoreKind.QDRANT,
+            status=StoreStatus.UNREACHABLE,
+            required=True,
         )
     ]
 
@@ -654,7 +723,9 @@ async def test_an_attempt_that_fails_after_its_round_leaves_no_unretrieved_error
 @pytest.mark.asyncio
 async def test_a_listed_database_nothing_references_is_not_checked():
     manager = _manager_with_qdrant_configured()
-    checker = StoreHealthChecker(manager, referenced_database_ids=set)
+    checker = StoreHealthChecker(
+        manager, required_database_ids=frozenset, optional_database_ids=frozenset
+    )
 
     with patch("qdrant_client.AsyncQdrantClient") as client_cls:
         stores = await checker.check()
@@ -699,11 +770,11 @@ async def test_the_helm_default_checks_only_the_stores_its_backend_uses(
             qdrant_confs={"event_vector_store": QdrantConf(host="qdrant")},
         )
     )
+    configuration = helm_default_configuration(backend)
     checker = StoreHealthChecker(
         manager,
-        referenced_database_ids=helm_default_configuration(
-            backend
-        ).referenced_database_ids,
+        required_database_ids=configuration.required_database_ids,
+        optional_database_ids=configuration.optional_database_ids,
     )
     getters = {
         "async_get_sql_engine": AsyncMock(),
@@ -715,6 +786,9 @@ async def test_the_helm_default_checks_only_the_stores_its_backend_uses(
         stores = await checker.check()
 
     assert {(store.name, store.kind) for store in stores} == checked
+    # Every store the chart's default configuration names is one a default
+    # request reaches.
+    assert all(store.required for store in stores)
     getters[unchecked_getter].assert_not_called()
 
 
@@ -724,11 +798,16 @@ async def test_a_held_client_nothing_references_is_still_pinged():
     held = _qdrant_client()
     manager.qdrant_clients = {"db_chosen_at_run_time": held}
 
-    stores = await StoreHealthChecker(manager, referenced_database_ids=set).check()
+    stores = await StoreHealthChecker(
+        manager, required_database_ids=frozenset, optional_database_ids=frozenset
+    ).check()
 
     assert stores == [
         StoreHealth(
-            name="db_chosen_at_run_time", kind=StoreKind.QDRANT, status=StoreStatus.OK
+            name="db_chosen_at_run_time",
+            kind=StoreKind.QDRANT,
+            status=StoreStatus.OK,
+            required=False,
         )
     ]
     held.get_collections.assert_awaited_once()
@@ -787,7 +866,9 @@ async def test_a_held_sqlite_engine_with_a_configuration_entry_is_pinged(tmp_pat
         await engine.dispose()
 
     assert stores == [
-        StoreHealth(name="db_sqlite", kind=StoreKind.SQL, status=StoreStatus.OK)
+        StoreHealth(
+            name="db_sqlite", kind=StoreKind.SQL, status=StoreStatus.OK, required=True
+        )
     ]
 
 
@@ -806,7 +887,10 @@ async def test_a_referenced_database_that_is_not_configured_is_skipped_with_one_
     )
     checker = StoreHealthChecker(
         manager,
-        referenced_database_ids=lambda: {"db_missing", "db_sqlite_vectors"},
+        # A required id that names no configured database is warned of and
+        # not checked, as an optional one would be.
+        required_database_ids=lambda: {"db_missing"},
+        optional_database_ids=lambda: {"db_sqlite_vectors"},
         reuse_seconds=0,
     )
     getters = {
@@ -839,7 +923,155 @@ async def test_a_referenced_database_that_is_not_configured_is_skipped_with_one_
 
 
 def test_the_route_description_states_the_deadline_and_the_reuse_window():
-    description = " ".join(RouterDoc.HEALTH_CHECK.split())
+    description = " ".join(RouterDoc.READINESS_CHECK.split())
 
     assert f"within {STORE_CHECK_DEADLINE_SECONDS:g} seconds" in description
     assert f"reused for about {STORE_CHECK_REUSE_SECONDS:g} seconds" in description
+
+
+@pytest.mark.asyncio
+async def test_each_store_is_required_only_when_the_required_ids_name_it():
+    manager = DatabaseManager(
+        DatabasesConf(
+            qdrant_confs={
+                "db_required": QdrantConf(),
+                "db_optional": QdrantConf(),
+                "db_both": QdrantConf(),
+            }
+        )
+    )
+    manager.qdrant_clients = {
+        "db_required": _qdrant_client(),
+        "db_optional": _qdrant_client(),
+        "db_both": _qdrant_client(),
+        "db_unnamed": _qdrant_client(),
+    }
+    checker = StoreHealthChecker(
+        manager,
+        required_database_ids=lambda: {"db_required", "db_both"},
+        optional_database_ids=lambda: {"db_optional", "db_both"},
+    )
+
+    stores = await checker.check()
+
+    assert {store.name: store.required for store in stores} == {
+        "db_required": True,
+        "db_optional": False,
+        "db_both": True,
+        "db_unnamed": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_round_keeps_the_classification_it_read_when_it_started():
+    paused = _PausedQdrant()
+    manager = DatabaseManager(DatabasesConf(qdrant_confs={"db_qdrant": QdrantConf()}))
+    manager.qdrant_clients = {"db_qdrant": paused.client}
+    required = {"db_qdrant"}
+    checker = StoreHealthChecker(
+        manager,
+        required_database_ids=lambda: set(required),
+        optional_database_ids=lambda: {"db_qdrant"},
+        reuse_seconds=0,
+    )
+
+    in_flight = asyncio.create_task(checker.check())
+    await _until(lambda: paused.client.get_collections.await_count == 1)
+    # The configuration changes while the round waits on its check.
+    required.clear()
+    paused.release()
+    async with asyncio.timeout(_TEST_LIMIT_SECONDS):
+        stores = await in_flight
+    next_round = await checker.check()
+
+    assert [stores[0].required, next_round[0].required] == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_a_status_change_is_logged_with_whether_the_store_is_required(caplog):
+    manager = DatabaseManager(
+        DatabasesConf(
+            qdrant_confs={"db_required": QdrantConf(), "db_optional": QdrantConf()}
+        )
+    )
+    manager.qdrant_clients = {
+        "db_required": _qdrant_client(AsyncMock(side_effect=ConnectionError("down"))),
+        "db_optional": _qdrant_client(AsyncMock(side_effect=ConnectionError("down"))),
+    }
+    checker = StoreHealthChecker(
+        manager,
+        required_database_ids=lambda: {"db_required"},
+        optional_database_ids=lambda: {"db_optional"},
+    )
+
+    logger_name = "memmachine_server.server.api_v2.health"
+
+    with caplog.at_level(logging.WARNING, logger=logger_name):
+        await checker.check()
+
+    assert sorted(
+        record.getMessage() for record in caplog.records if record.name == logger_name
+    ) == [
+        "Optional store qdrant 'db_optional' is unreachable",
+        "Required store qdrant 'db_required' is unreachable",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_failing_store_that_turns_required_is_logged_as_a_change(caplog):
+    manager = DatabaseManager(DatabasesConf(qdrant_confs={"db_qdrant": QdrantConf()}))
+    manager.qdrant_clients = {
+        "db_qdrant": _qdrant_client(AsyncMock(side_effect=ConnectionError("down")))
+    }
+    required: set[str] = set()
+    checker = StoreHealthChecker(
+        manager,
+        required_database_ids=lambda: set(required),
+        optional_database_ids=lambda: {"db_qdrant"},
+        reuse_seconds=0,
+    )
+    logger_name = "memmachine_server.server.api_v2.health"
+
+    with caplog.at_level(logging.DEBUG, logger=logger_name):
+        await checker.check()
+        await checker.check()
+        required.add("db_qdrant")
+        await checker.check()
+
+    records = [record for record in caplog.records if record.name == logger_name]
+    assert [(record.levelno, record.getMessage()) for record in records] == [
+        (logging.WARNING, "Optional store qdrant 'db_qdrant' is unreachable"),
+        (logging.DEBUG, "Optional store qdrant 'db_qdrant' is unreachable"),
+        (logging.WARNING, "Required store qdrant 'db_qdrant' is unreachable"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_failing_store_that_returns_to_the_checks_is_logged_as_a_change(
+    caplog,
+):
+    manager = _empty_manager()
+    failing = _qdrant_client(AsyncMock(side_effect=ConnectionError("down")))
+    manager.qdrant_clients = {"db_qdrant": failing}
+    checker = StoreHealthChecker(
+        manager,
+        required_database_ids=frozenset,
+        optional_database_ids=frozenset,
+        reuse_seconds=0,
+    )
+    logger_name = "memmachine_server.server.api_v2.health"
+
+    with caplog.at_level(logging.DEBUG, logger=logger_name):
+        await checker.check()
+        # The client is dropped, so the next round checks nothing, then held
+        # again, still failing.
+        manager.qdrant_clients = {}
+        assert await checker.check() == []
+        manager.qdrant_clients = {"db_qdrant": failing}
+        await checker.check()
+
+    records = [record for record in caplog.records if record.name == logger_name]
+    assert [record.levelno for record in records] == [
+        logging.WARNING,
+        logging.WARNING,
+    ]

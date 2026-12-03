@@ -1,7 +1,7 @@
 """API v2 router for MemMachine project and memory management endpoints."""
 
 import logging
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Response
 from memmachine_common.api.doc import RouterDoc
@@ -1080,14 +1080,17 @@ async def metrics() -> Response:
 
 
 @router.get(
-    "/health",
-    description=RouterDoc.HEALTH_CHECK,
+    "/ready",
+    description=RouterDoc.READINESS_CHECK,
     tags=["System"],
     responses={
-        503: {"model": HealthResponse, "description": "A store did not answer"},
+        503: {
+            "model": HealthResponse,
+            "description": "A required store did not answer",
+        },
     },
 )
-async def health_check(
+async def readiness_check(
     response: Response,
     checker: Annotated[StoreHealthChecker, Depends(get_store_health_checker)],
 ) -> HealthResponse:
@@ -1095,14 +1098,20 @@ async def health_check(
     Report whether the stores in use answer, for readiness checks.
 
     A store is in use when the memory configuration names it or the server
-    holds a client for it.
+    holds a client for it. Only a failing required store answers 503.
     """
     stores = await checker.check()
-    healthy = all(store.status is StoreStatus.OK for store in stores)
-    if not healthy:
+    failing = [store for store in stores if store.status is not StoreStatus.OK]
+    status: Literal["healthy", "degraded", "unhealthy"]
+    if any(store.required for store in failing):
+        status = "unhealthy"
         response.status_code = 503
+    elif failing:
+        status = "degraded"
+    else:
+        status = "healthy"
     return HealthResponse(
-        status="healthy" if healthy else "unhealthy",
+        status=status,
         service="memmachine",
         version=get_version().server_version,
         stores=stores,

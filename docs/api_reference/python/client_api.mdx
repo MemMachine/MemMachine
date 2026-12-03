@@ -72,7 +72,7 @@ client.close()
 
 ### `health_check`
 
-A convenience method to verify connectivity to the server.
+A convenience method to check that the server is ready to serve requests. It requests `/api/v2/ready`.
 
 ```python
 status = client.health_check()
@@ -80,7 +80,7 @@ status = client.health_check()
 
 **Returns:**
 
-A dictionary containing `status`, `service`, `version`, and `stores`, the result of checking each database the memory configuration uses. Raises `requests.RequestException` when a database does not answer, because the server then answers 503.
+A dictionary containing `status`, `service`, `version`, and `stores`, the result of checking each database the memory configuration uses and whether it is required. A required database is one a default add or search on a new project reaches. Raises `requests.RequestException` when a required database does not answer, because the server then answers 503. When only an optional database fails, the server answers 200 and `status` is `degraded`.
 
 ------
 

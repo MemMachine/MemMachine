@@ -21,21 +21,30 @@ export interface ClientOptions {
 }
 
 /**
- * Represents the health status of the MemMachine server.
+ * Represents the readiness of the MemMachine server.
  *
- * @property status - Overall health status (e.g., 'healthy').
+ * The server answers 200 with status `healthy` when every checked database
+ * answered, 200 with `degraded` when only optional databases failed, and 503
+ * with `unhealthy` when a required one failed. Branch on the HTTP outcome;
+ * `stores` says which database failed.
+ *
+ * @property status - `healthy`, `degraded`, or `unhealthy`.
  * @property service - Service name or identifier.
  * @property version - Server version string.
- * @property memory_managers - Object indicating the status of profile and episodic memory managers.
- *   - profile_memory: Whether the profile memory manager is healthy.
- *   - episodic_memory: Whether the episodic memory manager is healthy.
+ * @property stores - The outcome of checking each database the server's memory configuration uses.
+ *   - name: The name the database is configured under.
+ *   - kind: The kind of database, such as `sql`, `neo4j`, or `qdrant`.
+ *   - status: `ok`, `unreachable`, or `timeout`.
+ *   - required: Whether a default add or search on a new project reaches it; only a required database that fails makes the server answer 503.
  */
 export interface HealthStatus {
   status: string
   service: string
   version: string
-  memory_managers: {
-    profile_memory: boolean
-    episodic_memory: boolean
-  }
+  stores: {
+    name: string
+    kind: string
+    status: string
+    required: boolean
+  }[]
 }

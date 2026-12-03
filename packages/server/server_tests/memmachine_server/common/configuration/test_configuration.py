@@ -3,6 +3,7 @@ import re
 import types
 import typing
 from pathlib import Path
+from typing import Any, Literal
 
 import pytest
 import yaml
@@ -555,15 +556,20 @@ def _event_memory_config_data(
     return data
 
 
+def _named_database_ids(configuration: Configuration) -> set[str]:
+    """Every database the configuration's memory sections name, required or optional."""
+    return configuration.required_database_ids() | configuration.optional_database_ids()
+
+
 def test_an_event_deployment_references_its_vector_store_and_no_graph_store():
-    assert helm_default_configuration("event").referenced_database_ids() == {
+    assert _named_database_ids(helm_default_configuration("event")) == {
         "db_postgres",
         "event_vector_store",
     }
 
 
 def test_a_declarative_deployment_references_its_graph_store_and_no_vector_store():
-    assert helm_default_configuration("declarative").referenced_database_ids() == {
+    assert _named_database_ids(helm_default_configuration("declarative")) == {
         "db_postgres",
         "db_neo4j",
     }
@@ -579,7 +585,7 @@ def test_disabled_semantic_memory_still_references_its_storage():
         ),
     )
 
-    assert configuration.referenced_database_ids() == {"db_semantic", "db_config"}
+    assert _named_database_ids(configuration) == {"db_semantic", "db_config"}
 
 
 def test_disabled_long_term_memory_still_references_its_stores():
@@ -599,7 +605,7 @@ def test_disabled_long_term_memory_still_references_its_stores():
         semantic_memory=SemanticMemoryConf(enabled=False),
     )
 
-    assert configuration.referenced_database_ids() == {
+    assert _named_database_ids(configuration) == {
         "db_vectors",
         "db_segments",
         "db_registry",
@@ -619,7 +625,7 @@ def test_vector_store_semantic_storage_references_its_feature_store_and_collecti
         ),
     )
 
-    assert configuration.referenced_database_ids() == {"db_features", "db_vectors"}
+    assert _named_database_ids(configuration) == {"db_features", "db_vectors"}
 
 
 # A string field whose description says it names a database, a store, or a
@@ -653,7 +659,7 @@ def _set_every_database_id(model: BaseModel, path: str, paths: set[str]) -> None
             paths.add(field_path)
 
 
-def test_every_database_id_field_of_the_configuration_is_referenced():
+def test_every_database_id_field_of_the_configuration_is_required_or_optional():
     configuration = Configuration.model_construct(
         session_manager=SessionManagerConf(),
         episode_store=EpisodeStoreConf(),
@@ -665,13 +671,22 @@ def test_every_database_id_field_of_the_configuration_is_referenced():
     )
     paths: set[str] = set()
     _set_every_database_id(configuration, "", paths)
+    long_term_memory = configuration.episodic_memory.long_term_memory
+    assert long_term_memory is not None
 
-    # Each semantic storage backend uses its own fields, so every backend is
-    # asked in turn.
-    referenced: set[str] = set()
+    # Each semantic storage backend uses its own fields, and the sets differ
+    # by long-term memory backend and by which sections are enabled, so every
+    # combination is asked in turn.
+    named: set[str] = set()
     for storage_backend in SemanticMemoryStorageBackend:
-        configuration.semantic_memory.storage_backend = storage_backend
-        referenced |= configuration.referenced_database_ids()
+        for backend in ("declarative", "event"):
+            for semantic_enabled in (True, False):
+                configuration.semantic_memory.storage_backend = storage_backend
+                configuration.semantic_memory.enabled = semantic_enabled
+                long_term_memory.backend = backend
+                required = configuration.required_database_ids()
+                optional = configuration.optional_database_ids()
+                named |= required | optional
 
     assert {
         "session_manager.database",
@@ -679,4 +694,158 @@ def test_every_database_id_field_of_the_configuration_is_referenced():
         "episodic_memory.long_term_memory.vector_store",
         "semantic_memory.config_database",
     } <= paths
-    assert paths - referenced == set()
+    assert paths - named == set()
+
+
+def _configuration(
+    *,
+    episodic_memory: EpisodicMemoryConfPartial | None = None,
+    semantic_memory: SemanticMemoryConf | None = None,
+) -> Configuration:
+    return Configuration.model_construct(
+        session_manager=SessionManagerConf(database="db_sessions"),
+        episode_store=EpisodeStoreConf(database="db_episodes"),
+        episodic_memory=episodic_memory or EpisodicMemoryConfPartial(),
+        semantic_memory=semantic_memory or SemanticMemoryConf(enabled=False),
+    )
+
+
+def _both_backends(
+    backend: Literal["declarative", "event"] | None,
+) -> LongTermMemoryConfPartial:
+    """A long-term memory section that names both backends' stores."""
+    return LongTermMemoryConfPartial(
+        backend=backend,
+        vector_graph_store="db_graph",
+        vector_store="db_vectors",
+        segment_store="db_segments",
+        partition_registry="db_registry",
+    )
+
+
+_EVENT_STORES = {"db_vectors", "db_segments", "db_registry"}
+
+
+def _enabled_semantic_memory(**storage: Any) -> SemanticMemoryConf:
+    return SemanticMemoryConf(
+        llm_model="model",
+        embedding_model="embedder",
+        config_database="db_semantic_config",
+        **storage,
+    )
+
+
+def test_the_helm_defaults_require_every_store_they_name():
+    for backend, backend_store in (
+        ("event", "event_vector_store"),
+        ("declarative", "db_neo4j"),
+    ):
+        configuration = helm_default_configuration(backend)
+        assert configuration.required_database_ids() == {"db_postgres", backend_store}
+        assert configuration.optional_database_ids() == set()
+
+
+@pytest.mark.parametrize(
+    ("backend", "required_stores", "optional_stores"),
+    [
+        ("event", _EVENT_STORES, {"db_graph"}),
+        ("declarative", {"db_graph"}, _EVENT_STORES),
+        # An unset backend is declarative, as a new project's merge resolves it.
+        (None, {"db_graph"}, _EVENT_STORES),
+    ],
+)
+def test_only_the_default_backends_stores_are_required(
+    backend, required_stores, optional_stores
+):
+    configuration = _configuration(
+        episodic_memory=EpisodicMemoryConfPartial(
+            long_term_memory=_both_backends(backend)
+        )
+    )
+
+    assert configuration.required_database_ids() == {
+        "db_sessions",
+        "db_episodes",
+        *required_stores,
+    }
+    assert configuration.optional_database_ids() == optional_stores
+
+
+@pytest.mark.parametrize(
+    ("enabled", "long_term_memory_enabled"),
+    [(False, None), (None, None), (True, False)],
+)
+def test_long_term_stores_are_optional_while_episodic_or_long_term_memory_is_off(
+    enabled, long_term_memory_enabled
+):
+    configuration = _configuration(
+        episodic_memory=EpisodicMemoryConfPartial(
+            enabled=enabled,
+            long_term_memory_enabled=long_term_memory_enabled,
+            long_term_memory=_both_backends("event"),
+        )
+    )
+
+    assert configuration.required_database_ids() == {"db_sessions", "db_episodes"}
+    assert configuration.optional_database_ids() == {"db_graph", *_EVENT_STORES}
+
+
+def test_unset_long_term_memory_enabled_counts_as_on():
+    configuration = _configuration(
+        episodic_memory=EpisodicMemoryConfPartial(
+            long_term_memory_enabled=None, long_term_memory=_both_backends("event")
+        )
+    )
+
+    assert configuration.required_database_ids() >= _EVENT_STORES
+
+
+@pytest.mark.parametrize(
+    ("storage", "storage_ids"),
+    [
+        ({"database": "db_semantic"}, {"db_semantic"}),
+        (
+            {
+                "storage_backend": SemanticMemoryStorageBackend.VECTOR_STORE,
+                "database": "db_unused",
+                "feature_store": "db_features",
+                "vector_collection": "db_collection",
+            },
+            {"db_features", "db_collection"},
+        ),
+    ],
+)
+def test_semantic_storage_is_required_only_while_semantic_memory_is_enabled(
+    storage, storage_ids
+):
+    semantic_memory = _enabled_semantic_memory(**storage)
+    assert semantic_memory.enabled
+    enabled = _configuration(semantic_memory=semantic_memory)
+
+    assert enabled.required_database_ids() == {
+        "db_sessions",
+        "db_episodes",
+        "db_semantic_config",
+        *storage_ids,
+    }
+    assert enabled.optional_database_ids() == set()
+
+    disabled = _configuration(
+        semantic_memory=_enabled_semantic_memory(**storage).model_copy(
+            update={"enabled": False}
+        )
+    )
+
+    assert disabled.required_database_ids() == {"db_sessions", "db_episodes"}
+    assert disabled.optional_database_ids() == {"db_semantic_config", *storage_ids}
+
+
+def test_an_id_shared_by_a_required_and_an_optional_store_is_in_both_sets():
+    configuration = _configuration(
+        semantic_memory=_enabled_semantic_memory(database="db_sessions").model_copy(
+            update={"enabled": False}
+        )
+    )
+
+    assert "db_sessions" in configuration.required_database_ids()
+    assert "db_sessions" in configuration.optional_database_ids()

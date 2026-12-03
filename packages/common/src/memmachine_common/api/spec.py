@@ -1731,13 +1731,20 @@ class StoreHealth(BaseModel):
             description=SpecDoc.STORE_STATUS,
         ),
     ]
+    required: Annotated[
+        bool,
+        Field(
+            ...,
+            description=SpecDoc.STORE_REQUIRED,
+        ),
+    ]
 
 
 class HealthResponse(BaseModel):
-    """Response model for the health check."""
+    """Response model for the readiness check."""
 
     status: Annotated[
-        Literal["healthy", "unhealthy"],
+        Literal["healthy", "degraded", "unhealthy"],
         Field(
             ...,
             description=SpecDoc.HEALTH_STATUS,

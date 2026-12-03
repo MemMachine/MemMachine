@@ -305,10 +305,13 @@ class SpecDoc:
     The name of the service, always `memmachine`."""
 
     HEALTH_STATUS = """
-    `healthy` when every checked store answered, `unhealthy` otherwise."""
+    `healthy` (200) when every checked store answered, `degraded` (200) when
+    only optional stores failed, and `unhealthy` (503) when a required store
+    failed. Branch on the HTTP status code; the entries in `stores` say which
+    store failed."""
 
     HEALTH_STORES = """
-    The outcome of checking each database the memory configuration uses and
+    The outcome of checking each database the memory configuration names and
     each store the server holds a connection to."""
 
     LIVENESS_STATUS = """
@@ -324,6 +327,11 @@ class SpecDoc:
     STORE_STATUS = """
     `ok` when the store answered, `unreachable` when connecting to it or
     checking it failed, and `timeout` when it did not answer in time."""
+
+    STORE_REQUIRED = """
+    Whether a default add or search, one that names no memory types, on a new
+    project reaches this store. Only a required store that fails turns the
+    answer to 503; an optional one is reported and the answer stays 200."""
 
     RESOURCE_NAME = """
     The unique name/identifier of the resource."""
@@ -830,7 +838,7 @@ class RouterDoc:
     METRICS_PROMETHEUS = """
     Expose Prometheus metrics."""
 
-    HEALTH_CHECK = """
+    READINESS_CHECK = """
     Check that the databases the memory configuration uses answer.
 
     The server checks each SQL database, Neo4j, NebulaGraph, Qdrant, and
@@ -844,10 +852,25 @@ class RouterDoc:
     because connecting creates its file. Embedders, language models, and
     rerankers are not checked.
 
-    Answers 200 with status `healthy` when every store answers, and 503 with
-    status `unhealthy` when any store fails its check or does not answer
-    within 5 seconds. Concurrent requests share one round of checks, and a
-    finished round's result is reused for about 2 seconds.
+    A store fails when its check fails or it does not answer within 5
+    seconds. Each store is required or optional. A required store is one a
+    default add or search, which names no memory types, on a new project
+    reaches: the session and episode store databases, the stores of the
+    deployment's long-term memory backend while episodic memory and
+    long-term memory are enabled, and semantic memory's storage and config
+    database while semantic memory is enabled. Every other checked store is
+    optional: the other backend's stores, the stores of a disabled section,
+    and a store the server holds a connection to that the configuration does
+    not name. Every replica shares these stores, so failing readiness on a
+    store only some requests use would refuse every request; such a store is
+    reported instead.
+
+    Answers 200 with status `healthy` when every store answers, 200 with
+    status `degraded` when only optional stores fail, and 503 with status
+    `unhealthy` when a required store fails. Branch on the status code; the
+    `stores` entries say which store failed and whether it is required.
+    Concurrent requests share one round of checks, and a finished round's
+    result is reused for about 2 seconds.
 
     Use this endpoint as a readiness check. For a liveness check, use
     `/api/v2/live`, which does not depend on the stores."""
@@ -857,7 +880,7 @@ class RouterDoc:
 
     Always answers 200 while the server runs, without checking any store, so
     a store outage does not make an orchestrator restart the server. Use
-    `/api/v2/health` to check the stores."""
+    `/api/v2/ready` to check the stores."""
 
     # --- Configuration API Router Docs ---
 

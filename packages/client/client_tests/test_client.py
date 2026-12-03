@@ -306,7 +306,7 @@ class TestMemMachineClient:
 
         assert result == {"status": "healthy"}
         mock_get.assert_called_once()
-        assert "/api/v2/health" in mock_get.call_args[0][0]
+        assert mock_get.call_args[0][0] == "http://localhost:8080/api/v2/ready"
 
     @patch("requests.Session.get")
     def test_health_check_failure(self, mock_get):

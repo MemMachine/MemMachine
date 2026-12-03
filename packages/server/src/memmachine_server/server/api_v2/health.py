@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 # of waiting for the client to give up.
 STORE_CHECK_DEADLINE_SECONDS = 5.0
 
-# The health endpoint is unauthenticated and may be polled often; reusing a
+# The readiness endpoint is unauthenticated and may be polled often; reusing a
 # finished round for this long keeps callers from multiplying pings onto a
 # store that may already be struggling.
 STORE_CHECK_REUSE_SECONDS = 2.0
@@ -40,6 +40,10 @@ class _Check(NamedTuple):
     # A connection attempt is left running at the deadline; a ping of a held
     # client is cancelled.
     connecting: bool
+    # Decided once when the round starts, so one round's flags all come from
+    # one reading of the configuration, even if it changes while the round
+    # waits on its checks.
+    required: bool
 
 
 async def _completion[ResultT](awaitable: Awaitable[ResultT]) -> None:
@@ -54,23 +58,29 @@ class StoreHealthChecker:
         self,
         database_manager: DatabaseManager,
         *,
-        referenced_database_ids: Callable[[], Collection[str]],
+        required_database_ids: Callable[[], Collection[str]],
+        optional_database_ids: Callable[[], Collection[str]],
         deadline_seconds: float = STORE_CHECK_DEADLINE_SECONDS,
         reuse_seconds: float = STORE_CHECK_REUSE_SECONDS,
     ) -> None:
         """
-        Check, each round, the databases `referenced_database_ids` returns and every held client.
+        Check, each round, the databases the two callables return and every held client.
 
-        `referenced_database_ids` is asked again each round, so a change of
+        A store `required_database_ids` names is required; every other
+        checked store is optional, including a held client neither names.
+        Both are asked again when each round starts, so a change of
         configuration applies to the next round.
         """
         self._database_manager = database_manager
-        self._referenced_database_ids = referenced_database_ids
+        self._required_database_ids = required_database_ids
+        self._optional_database_ids = optional_database_ids
         self._deadline_seconds = deadline_seconds
         self._reuse_seconds = reuse_seconds
         self._round: asyncio.Task[list[StoreHealth]] | None = None
         self._round_finished_at = 0.0
-        self._last_statuses: dict[tuple[StoreKind, str], StoreStatus] = {}
+        # The status each store checked in the last round settled with, and
+        # whether it was required then.
+        self._last_outcomes: dict[tuple[StoreKind, str], tuple[StoreStatus, bool]] = {}
         # The event loop holds only weak references to tasks, so a check that
         # is still finishing its cancellation after its round gave up on it
         # is held here until it ends.
@@ -92,6 +102,9 @@ class StoreHealthChecker:
         the server has no client for yet is connected through the database
         manager, which keeps a client that connects for the requests that
         follow. A database only listed in the configuration is not checked.
+        Each outcome says whether its store was required when its round
+        started: the configuration is read once per round, so one round's
+        flags never mix two readings of it.
 
         A connection attempt still running at the deadline is reported as
         timed out and left to finish; later rounds wait on that attempt
@@ -119,19 +132,34 @@ class StoreHealthChecker:
                 [check.task for check in checks], timeout=self._deadline_seconds
             )
         stores = [
-            StoreHealth(name=check.name, kind=check.kind, status=self._settle(check))
+            StoreHealth(
+                name=check.name,
+                kind=check.kind,
+                status=self._settle(check),
+                required=check.required,
+            )
             for check in checks
         ]
+        # A store this round did not check is forgotten, so one that returns
+        # still failing is logged as a change again.
+        checked = {(check.kind, check.name) for check in checks}
+        self._last_outcomes = {
+            key: outcome
+            for key, outcome in self._last_outcomes.items()
+            if key in checked
+        }
         self._round_finished_at = time.monotonic()
         return stores
 
     def _start_checks(self) -> list[_Check]:
         manager = self._database_manager
         conf = manager.conf
-        referenced = self._referenced_database_ids()
+        required = set(self._required_database_ids())
+        referenced = required | set(self._optional_database_ids())
         self._warn_of_unconfigured(referenced)
+        start = functools.partial(self._start_checks_of, required=required)
         return [
-            *self._start_checks_of(
+            *start(
                 StoreKind.SQL,
                 # Connecting to a SQLite database creates its file, so one is
                 # checked only once the server has opened it.
@@ -147,35 +175,35 @@ class StoreHealthChecker:
             # The SQLite databases behind SQLite vector stores are local files
             # a store creates on its first use, so they are checked only once
             # opened.
-            *self._start_checks_of(
+            *start(
                 StoreKind.SQLITE_VECTOR_STORE,
                 (),
                 manager.vector_store_sql_engines,
                 manager.ping_sql_engine,
                 None,
             ),
-            *self._start_checks_of(
+            *start(
                 StoreKind.NEO4J,
                 [name for name in conf.neo4j_confs if name in referenced],
                 manager.neo4j_drivers,
                 manager.ping_neo4j_driver,
                 lambda name: manager.async_get_neo4j_driver(name, validate=True),
             ),
-            *self._start_checks_of(
+            *start(
                 StoreKind.NEBULA,
                 [name for name in conf.nebula_graph_confs if name in referenced],
                 manager.nebula_clients,
                 manager.ping_nebula_client,
                 lambda name: manager.async_get_nebula_client(name, validate=True),
             ),
-            *self._start_checks_of(
+            *start(
                 StoreKind.QDRANT,
                 [name for name in conf.qdrant_confs if name in referenced],
                 manager.qdrant_clients,
                 manager.ping_qdrant_client,
                 lambda name: manager.async_get_qdrant_client(name, validate=True),
             ),
-            *self._start_checks_of(
+            *start(
                 StoreKind.MILVUS,
                 [name for name in conf.milvus_confs if name in referenced],
                 manager.milvus_clients,
@@ -200,8 +228,10 @@ class StoreHealthChecker:
             *conf.sqlite_vector_store_confs,
             *conf.sqlite_vec_vector_store_confs,
         }
-        # Such an id is not checked: answering 503 for it would take a server
-        # whose other memory types work out of service.
+        # Such an id is not checked and gets no entry in `stores`: with no
+        # settings there is nothing to connect to, so a check could only
+        # repeat on every round a configuration mistake this warning reports
+        # once. The requests that need it fail whether or not it is checked.
         for database_id in sorted(
             set(referenced) - configured - self._unconfigured_ids_warned
         ):
@@ -219,18 +249,26 @@ class StoreHealthChecker:
         held: Mapping[str, ClientT],
         ping: Callable[[ClientT], Awaitable[None]],
         connect: Callable[[str], Awaitable[ClientT]] | None,
+        *,
+        required: Collection[str],
     ) -> list[_Check]:
         """Start a check of each store of one kind, named in use or held."""
         checks: list[_Check] = []
         # A held client is checked whether or not the configuration names it:
         # something built it, so it is in use, as a store a project selected.
+        # One the required ids do not name is optional.
         for name in dict.fromkeys([*configured, *held]):
+            is_required = name in required
             if name in held:
                 task = asyncio.create_task(_completion(ping(held[name])))
-                checks.append(_Check(kind, name, task, connecting=False))
+                checks.append(
+                    _Check(kind, name, task, connecting=False, required=is_required)
+                )
             elif connect is not None:
                 task = self._connect_attempt(kind, name, connect)
-                checks.append(_Check(kind, name, task, connecting=True))
+                checks.append(
+                    _Check(kind, name, task, connecting=True, required=is_required)
+                )
         return checks
 
     def _connect_attempt[ClientT](
@@ -266,7 +304,7 @@ class StoreHealthChecker:
 
     def _settle(self, check: _Check) -> StoreStatus:
         """Turn a check's outcome into a status, logging changes of status."""
-        kind, name, task, connecting = check
+        kind, name, task, connecting, required = check
         error: BaseException | None = None
         if not task.done():
             if not connecting:
@@ -290,7 +328,7 @@ class StoreHealthChecker:
             status = StoreStatus.UNREACHABLE
         else:
             status = StoreStatus.OK
-        self._log_status(kind, name, status, error)
+        self._log_status(kind, name, status, error, required=required)
         return status
 
     def _forget_abandoned_check(self, task: asyncio.Task[None]) -> None:
@@ -306,20 +344,30 @@ class StoreHealthChecker:
         name: str,
         status: StoreStatus,
         error: BaseException | None,
+        *,
+        required: bool,
     ) -> None:
         # A failing store is checked on every round while the endpoint is
-        # polled, so only a change of status is logged above DEBUG.
-        previous = self._last_statuses.get((kind, name), StoreStatus.OK)
-        self._last_statuses[(kind, name)] = status
+        # polled, so only a change is logged above DEBUG: a change of status,
+        # or a failing store turning required or optional, which changes
+        # whether the endpoint answers 503.
+        key = (kind, name)
+        previous, was_required = self._last_outcomes.get(
+            key, (StoreStatus.OK, required)
+        )
+        self._last_outcomes[key] = (status, required)
+        role = "Required" if required else "Optional"
         if status is StoreStatus.OK:
             if previous is not StoreStatus.OK:
-                logger.info("Store %s '%s' answers again", kind.value, name)
+                logger.info("%s store %s '%s' answers again", role, kind.value, name)
             return
-        level = logging.DEBUG if status is previous else logging.WARNING
+        unchanged = status is previous and required == was_required
+        level = logging.DEBUG if unchanged else logging.WARNING
         if status is StoreStatus.TIMEOUT:
             logger.log(
                 level,
-                "Store %s '%s' did not answer within %s seconds",
+                "%s store %s '%s' did not answer within %s seconds",
+                role,
                 kind.value,
                 name,
                 self._deadline_seconds,
@@ -327,7 +375,8 @@ class StoreHealthChecker:
         else:
             logger.log(
                 level,
-                "Store %s '%s' is unreachable",
+                "%s store %s '%s' is unreachable",
+                role,
                 kind.value,
                 name,
                 exc_info=error,
@@ -344,9 +393,11 @@ async def get_store_health_checker(
     checker = getattr(request.app.state, "store_health_checker", None)
     if not isinstance(checker, StoreHealthChecker):
         resource_manager = memmachine.resource_manager
+        configuration = resource_manager.config
         checker = StoreHealthChecker(
             resource_manager.database_manager,
-            referenced_database_ids=resource_manager.config.referenced_database_ids,
+            required_database_ids=configuration.required_database_ids,
+            optional_database_ids=configuration.optional_database_ids,
         )
         request.app.state.store_health_checker = checker
     return checker

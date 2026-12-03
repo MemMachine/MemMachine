@@ -73,7 +73,7 @@ spec:
             failureThreshold: 3
           readinessProbe:
             httpGet:
-              path: /api/v2/health
+              path: /api/v2/ready
               port: 8080
             initialDelaySeconds: 60
             periodSeconds: 30

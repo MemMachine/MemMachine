@@ -130,14 +130,18 @@ export class MemMachineClient {
   }
 
   /**
-   * Checks the health status of the MemMachine server.
+   * Checks that the MemMachine server is ready to serve requests.
    *
-   * @returns A promise that resolves to the server status information.
-   * @throws {@link MemMachineAPIError} if the request fails.
+   * Requests `/ready` under the base URL, which checks the databases the
+   * server's memory configuration uses. It resolves while every required
+   * database answers, with status `degraded` when an optional one does not.
+   *
+   * @returns A promise that resolves to the server status and the outcome of checking each database.
+   * @throws {@link MemMachineAPIError} if the request fails, including when a required database does not answer and the server answers 503.
    */
   async healthCheck(): Promise<HealthStatus> {
     try {
-      const response = await this.client.get('/health')
+      const response = await this.client.get('/ready')
       return response.data
     } catch (error: unknown) {
       handleAPIError(error, 'Failed to check health status')
