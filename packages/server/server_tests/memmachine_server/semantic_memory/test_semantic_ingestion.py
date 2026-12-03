@@ -12,6 +12,7 @@ import pytest_asyncio
 
 from memmachine_server.common.data_types import ExternalServiceAPIError
 from memmachine_server.common.episode_store import (
+    Episode,
     EpisodeEntry,
     EpisodeStorage,
 )
@@ -38,6 +39,9 @@ from memmachine_server.semantic_memory.storage.storage_base import SemanticStora
 from server_tests.memmachine_server.semantic_memory.mock_semantic_memory_objects import (
     MockEmbedder,
     MockResourceRetriever,
+)
+from server_tests.memmachine_server.semantic_memory.semantic_test_utils import (
+    every_episode_is_live,
 )
 
 
@@ -113,6 +117,7 @@ async def ingestion_service(
     params = IngestionService.Params(
         semantic_storage=semantic_storage,
         history_store=episode_storage,
+        is_episode_live=every_episode_is_live,
         resource_retriever=resource_retriever.get_resources,
         consolidated_threshold=2,
     )
@@ -426,6 +431,7 @@ async def test_consolidation_skips_small_groups(
         IngestionService.Params(
             semantic_storage=semantic_storage,
             history_store=episode_storage,
+            is_episode_live=every_episode_is_live,
             resource_retriever=resource_retriever.get_resources,
             consolidated_threshold=3,
         )
@@ -472,6 +478,7 @@ async def test_consolidation_runs_when_threshold_met(
         IngestionService.Params(
             semantic_storage=semantic_storage,
             history_store=episode_storage,
+            is_episode_live=every_episode_is_live,
             resource_retriever=resource_retriever.get_resources,
             consolidated_threshold=3,
         )
@@ -698,6 +705,7 @@ async def test_process_single_set_deletes_invalid_episode_ids(
         IngestionService.Params(
             semantic_storage=semantic_storage,
             history_store=episode_storage,
+            is_episode_live=every_episode_is_live,
             resource_retriever=resource_retriever.get_resources,
             consolidated_threshold=2,
             debug_fail_loudly=False,
@@ -721,6 +729,69 @@ async def test_process_single_set_deletes_invalid_episode_ids(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("live", [True, False])
+async def test_ingestion_extracts_features_from_an_episode_only_while_it_is_live(
+    semantic_storage: SemanticStorage,
+    semantic_service: SemanticService,
+    episode_storage: EpisodeStorage,
+    resource_retriever: MockResourceRetriever,
+    monkeypatch,
+    live: bool,
+):
+    await semantic_service.stop()
+    episode_id = await add_history(episode_storage, content="hello")
+    await semantic_service.add_messages("user-777", [episode_id])
+    monkeypatch.setattr(
+        "memmachine_server.semantic_memory.semantic_ingestion.llm_feature_update",
+        AsyncMock(
+            return_value=[
+                SemanticCommand(
+                    command=SemanticCommandType.ADD,
+                    feature="greeting",
+                    tag="social",
+                    value="hello",
+                ),
+            ]
+        ),
+    )
+    checked: list[UUID] = []
+
+    async def is_episode_live(episode: Episode) -> bool:
+        checked.append(episode.uid)
+        return live
+
+    ingestion_service = IngestionService(
+        IngestionService.Params(
+            semantic_storage=semantic_storage,
+            history_store=episode_storage,
+            resource_retriever=resource_retriever.get_resources,
+            consolidated_threshold=2,
+            missing_episode_grace_period_sec=0,
+            is_episode_live=is_episode_live,
+        )
+    )
+
+    await ingestion_service._process_single_set("user-777")
+
+    assert checked == [episode_id]
+    features = await _collect(
+        semantic_storage.get_feature_set(
+            filter_expr=parse_filter("set_id IN ('user-777')")
+        )
+    )
+    assert [feature.value for feature in features] == (["hello"] if live else [])
+    # Ingested when live, and delisted when not.
+    assert (
+        await _collect(
+            semantic_storage.get_history_messages(
+                set_ids=["user-777"], is_ingested=False
+            )
+        )
+        == []
+    )
+
+
+@pytest.mark.asyncio
 async def test_process_single_set_raises_in_debug_mode_for_invalid_ids(
     semantic_storage: SemanticStorage,
     semantic_service: SemanticService,
@@ -739,6 +810,7 @@ async def test_process_single_set_raises_in_debug_mode_for_invalid_ids(
         IngestionService.Params(
             semantic_storage=semantic_storage,
             history_store=episode_storage,
+            is_episode_live=every_episode_is_live,
             resource_retriever=resource_retriever.get_resources,
             consolidated_threshold=2,
             debug_fail_loudly=True,
@@ -762,6 +834,7 @@ async def test_debug_mode_defers_transient_missing_episode(
         IngestionService.Params(
             semantic_storage=semantic_storage,
             history_store=episode_storage,
+            is_episode_live=every_episode_is_live,
             resource_retriever=resource_retriever.get_resources,
             debug_fail_loudly=True,
         )
@@ -790,6 +863,7 @@ async def test_missing_episode_grace_uses_history_registration_time(
         IngestionService.Params(
             semantic_storage=semantic_storage,
             history_store=episode_storage,
+            is_episode_live=every_episode_is_live,
             resource_retriever=resource_retriever.get_resources,
         )
     )
@@ -824,6 +898,7 @@ async def test_missing_episode_grace_uses_storage_clock(
         IngestionService.Params(
             semantic_storage=semantic_storage,
             history_store=episode_storage,
+            is_episode_live=every_episode_is_live,
             resource_retriever=resource_retriever.get_resources,
         )
     )
@@ -867,6 +942,7 @@ async def test_process_single_set_limits_features_sent_to_llm(
         IngestionService.Params(
             semantic_storage=semantic_storage,
             history_store=episode_storage,
+            is_episode_live=every_episode_is_live,
             resource_retriever=resource_retriever.get_resources,
             consolidated_threshold=100,
             debug_fail_loudly=False,
@@ -1195,6 +1271,7 @@ async def test_user_tags_preserved_after_ingestion_and_consolidation(
         IngestionService.Params(
             semantic_storage=semantic_storage,
             history_store=episode_storage,
+            is_episode_live=every_episode_is_live,
             resource_retriever=resource_retriever.get_resources,
             consolidated_threshold=2,
         )
@@ -1478,6 +1555,7 @@ async def test_consolidation_exhausted_exceptions_respects_debug_fail_loudly(
         IngestionService.Params(
             semantic_storage=semantic_storage,
             history_store=episode_storage,
+            is_episode_live=every_episode_is_live,
             resource_retriever=resource_retriever.get_resources,
             consolidated_threshold=2,
             debug_fail_loudly=True,
@@ -1524,6 +1602,7 @@ async def test_deduplicate_features_context_length_does_not_raise_in_debug_mode(
         IngestionService.Params(
             semantic_storage=semantic_storage,
             history_store=episode_storage,
+            is_episode_live=every_episode_is_live,
             resource_retriever=resource_retriever.get_resources,
             consolidated_threshold=2,
             debug_fail_loudly=True,

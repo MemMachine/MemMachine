@@ -3,7 +3,7 @@
 import asyncio
 import itertools
 import logging
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from itertools import chain
 from uuid import UUID
 
@@ -79,6 +79,12 @@ class IngestionService:
 
         semantic_storage: InstanceOf[SemanticStorage]
         history_store: InstanceOf[EpisodeStorage]
+        is_episode_live: Callable[[Episode], Awaitable[bool]] = Field(
+            description=(
+                "Whether an episode still belongs to a live partition. An episode "
+                "it reports as not live is handled as a missing episode."
+            ),
+        )
         resource_retriever: ResourceRetrieverT
         consolidated_threshold: int = 20
         debug_fail_loudly: bool = False
@@ -97,6 +103,7 @@ class IngestionService:
         """Initialize the ingestion service with storage backends and helpers."""
         self._semantic_storage = params.semantic_storage
         self._history_store = params.history_store
+        self._is_episode_live = params.is_episode_live
         self._resource_retriever = params.resource_retriever
         self._consolidation_threshold = params.consolidated_threshold
         self._debug_fail_loudly = params.debug_fail_loudly
@@ -149,8 +156,7 @@ class IngestionService:
 
         async with asyncio.TaskGroup() as tg:
             tasks = {
-                h_id: tg.create_task(self._history_store.get_episode(h_id))
-                for h_id in history_ids
+                h_id: tg.create_task(self._live_episode(h_id)) for h_id in history_ids
             }
 
         raw_messages = [
@@ -295,6 +301,13 @@ class IngestionService:
             set_id=set_id,
             resources=resources,
         )
+
+    async def _live_episode(self, history_id: UUID) -> Episode | None:
+        """Return a history message's episode, or None if the episode is missing or not live."""
+        episode = await self._history_store.get_episode(history_id)
+        if episode is None or not await self._is_episode_live(episode):
+            return None
+        return episode
 
     async def _apply_commands(
         self,

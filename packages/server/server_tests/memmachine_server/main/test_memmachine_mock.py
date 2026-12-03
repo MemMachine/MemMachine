@@ -1560,6 +1560,47 @@ def no_retry_delay(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_start_gives_semantic_ingestion_the_episode_liveness_check(
+    minimal_conf, patched_resource_manager
+):
+    minimal_conf.semantic_memory.enabled = True
+    semantic_service = AsyncMock()
+    patched_resource_manager.get_semantic_service = AsyncMock(
+        return_value=semantic_service
+    )
+    machine = MemMachine(minimal_conf, patched_resource_manager)
+
+    await machine.start()
+
+    semantic_service.start.assert_awaited_once_with(
+        is_episode_live=machine._is_episode_live
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_episode_is_live_until_its_session_is_deleted(
+    minimal_conf, patched_resource_manager, partition_registry
+):
+    machine, _ = _session_machine(minimal_conf, patched_resource_manager)
+    partition_key = await _create_partition(partition_registry, "alpha")
+    episode = _make_episode("e1", partition_key)
+
+    assert await machine._is_episode_live(episode)
+    await partition_registry.unregister("alpha")
+    assert not await machine._is_episode_live(episode)
+
+
+@pytest.mark.asyncio
+async def test_an_episode_whose_key_is_not_a_partition_key_is_not_live(
+    minimal_conf, patched_resource_manager, partition_registry
+):
+    machine, _ = _session_machine(minimal_conf, patched_resource_manager)
+    await _create_partition(partition_registry, "alpha")
+
+    assert not await machine._is_episode_live(_make_episode("e1", "alpha"))
+
+
+@pytest.mark.asyncio
 async def test_start_starts_the_registry_of_memmachines_partition_namespace(
     minimal_conf, patched_resource_manager, partitioned_store
 ):
