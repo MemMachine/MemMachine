@@ -399,9 +399,10 @@ class PartitionRegistry(ABC):
         """
         Build the registration of a live partition.
 
-        The name and the UUID are those of a partition that one read of the
-        registry found live. Reads and writes nothing, so the registration's
-        `require_current` reports a partition deleted since.
+        Called by `resolve` and `resolve_uuid` with the name and the UUID of
+        a partition that one read of the registry found live. Reads and
+        writes nothing, so the registration's `require_current` reports a
+        partition deleted since.
 
         Args:
             partition_name (str): The name the partition is registered under.
