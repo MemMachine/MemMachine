@@ -210,9 +210,9 @@ class PartitionManager:
         Run one purge round on the claimable tombstone that came due first.
 
         The round claims the tombstone, purges the deleted partition from every
-        store and, once every store's purge returns False, drops it from every
-        store, then records on the claim whether the purge made progress or is
-        complete. A round that raises fails the claim and raises. An end of a
+        store and, once its purge is finished in every store, drops it from
+        every store, then records on the claim whether the purge is finished or
+        needs another round. A round that raises fails the claim and raises. An end of a
         claim that has gone stale is logged, since a later claim decides the
         tombstone. A canceled round leaves its claim open: its tombstone is
         claimable again once the claim's lease, and then the backoff, have
@@ -235,7 +235,7 @@ class PartitionManager:
             return True
 
     async def _purge_partition(self, partition_uuid: UUID) -> bool:
-        """Purge a deleted partition from every store and, once every store's purge returns False, drop it from every store; return whether any store's purge returned True."""
+        """Purge a deleted partition from every store and, once its purge is finished in every store, drop it from every store; return whether the purge needs another round."""
         found = await _on_every_store(
             "purge",
             partition_uuid,

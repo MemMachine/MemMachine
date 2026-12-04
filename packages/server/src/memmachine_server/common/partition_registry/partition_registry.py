@@ -161,8 +161,8 @@ class TombstoneClaim(ABC):
 
     The tombstone is due: the retention has passed since the partition's
     deletion. Its holder ends it with `complete` when the partition's purge is
-    complete, `progress` when the round purged records, or `fail` with a
-    raised round's error. An end takes effect only while the claim is the
+    finished in every store, `progress` when it is not yet finished, or `fail`
+    with a raised round's error. An end takes effect only while the claim is the
     latest on its tombstone and has not ended; any other end changes nothing.
     Each claim counts an attempt without progress on the tombstone. A claim
     never ended keeps its attempt, and its tombstone is claimable again once
@@ -175,7 +175,7 @@ class TombstoneClaim(ABC):
     @abstractmethod
     async def complete(self) -> None:
         """
-        Record that the partition's purge is complete.
+        Record that the partition's purge is finished in every store.
 
         The registry deletes the tombstone, freeing the partition's UUID.
 
@@ -188,7 +188,7 @@ class TombstoneClaim(ABC):
     @abstractmethod
     async def progress(self) -> None:
         """
-        Record that the round purged some of the partition's records.
+        Record that the round ended without error and the partition's purge is not yet finished in every store.
 
         The tombstone stays due and is claimable at once, with its attempts
         without progress reset.
@@ -226,7 +226,7 @@ class PartitionRegistry(ABC):
     A deleted partition's UUID waits on a queue as a tombstone, which comes
     due once the registry's retention has passed since the deletion. The
     registry deletes the tombstone, freeing its UUID, once a purge round
-    finds none of the partition's records left.
+    finishes the partition's purge in every store.
     """
 
     @abstractmethod

@@ -16,7 +16,7 @@ class PartitionedStore(ABC):
     fails the partition's creation, and purging reclaims whatever the call
     created. Once the partition is deleted, or its creation abandoned, and no
     write to it can be in flight, `purge_partition` is called repeatedly, and
-    `drop_partition` after a `purge_partition` call that returned False.
+    `drop_partition` once a `purge_partition` call reports the purge finished.
     Purges and drops may repeat in any order, and a purge or drop that raises
     is retried later. Each method is safe to repeat and to run on several
     processes at once. A store that keeps a partition's records only in the
@@ -50,8 +50,10 @@ class PartitionedStore(ABC):
 
         Returns:
             bool:
-                False when the call searched all the shared storage for the
-                partition's records and found none; True otherwise.
+                Whether the partition's purge in this store may be
+                unfinished. A call that searched all the shared storage and
+                found none of the partition's records finishes the purge and
+                returns False.
         """
         raise NotImplementedError
 

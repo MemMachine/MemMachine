@@ -75,9 +75,11 @@ starts empty in every store.
 - A claim holds its tombstone for a *lease*. A *backoff*, which grows with
   each attempt without progress, delays the tombstone's next claim after a
   failed round or after a lease.
-- A round makes *progress* when some store's purge returns True: the store
-  did not find its shared storage empty of the partition's records, and may
-  still hold some.
+- A store's purge of a partition is *finished* once a purge call has
+  searched all the storage the partition shares with other partitions and
+  found none of its records. A round records *progress* when it ends without
+  error and the purge is not yet finished in every store, so another round
+  follows.
 - A *fence* is an owner's check that its partition is still registered
   (`require_current`), made before or after an operation.
 - A *handle* is an object bound to one partition. The registry returns three
@@ -241,20 +243,19 @@ class PartitionManager:
 ```
 
 A store's side of the lifecycle is addressed by a partition's UUID.
-`create_partition` creates the storage a partition keeps for itself, raising
-on failure, and is safe to repeat. `purge_partition` deletes some or all of
-a deleted partition's records from storage the partition shares with other
-partitions, is safe to repeat and to run on two processes at once, and
-returns False when it searched all that storage and found none of the
-partition's records, True otherwise. `drop_partition` removes the storage
-the partition keeps for itself, with any records still in it, and is
-idempotent. A store that keeps a partition's records in storage of the
-partition's own finds nothing to purge and removes them when it drops the
-partition. Each store also returns its own handle on a partition's UUID,
-typed for the store, which reads and writes that partition's records and
-checks nothing about whether the partition is live: the segment store
-returns `None` when it has no such partition, and the vector stores return a
-handle without checking.
+`create_partition` creates the storage a partition keeps for itself, raising on
+failure, and is safe to repeat. `purge_partition` deletes some or all of a
+deleted partition's records from storage the partition shares with other
+partitions, is safe to repeat and to run on two processes at once, and reports
+whether the purge is finished in that store (see [Terms](#terms)).
+`drop_partition` removes the storage the partition keeps for itself, with any
+records still in it, and is idempotent. A store that keeps a partition's records
+in storage of the partition's own finds nothing to purge and removes them when
+it drops the partition. Each store also returns its own handle on a partition's
+UUID, typed for the store, which reads and writes that partition's records and
+checks nothing about whether the partition is live: the segment store returns
+`None` when it has no such partition, and the vector stores return a handle
+without checking.
 
 A store deletes a partition's records and storage when a purge round calls
 it, after the retention, so a write still in flight at the deletion lands
@@ -662,19 +663,19 @@ The retention is a parameter of the namespace's registry, measured on the
 database clock from the tombstone's `enqueued_at`. The manager's
 `run_purge_round()` claims the claimable tombstone that came due first
 (`claim_tombstone`) and works through its stores in two steps. It runs every
-store's `purge_partition`; when any returns True, it records the claim's
-`progress`, and the tombstone stays due and is claimable at once. Once every
-store returns False, it runs every store's `drop_partition` and records the
-claim `complete`, and the registry deletes the tombstone, freeing the UUID. When
-a store raises, the round records the claim's `fail`, so the registry's backoff
-applies, and raises the store's error. The SQL registry retries a tombstone
-whose rounds keep failing without end, at most the longest backoff after each
-failure, and `reserve` rejects the tombstone's UUID until a round completes it.
-A round whose task is canceled, or whose process dies, ends no claim: its
-attempt counts, and the tombstone is claimable again once the lease and then the
-backoff have passed. A store keeps whatever progress its purge needs between
-calls in storage that its drop removes, such as the segment store's cursor in
-the partition's row of `segment_store_pt`.
+store's `purge_partition`. While the purge is not finished in every store, it
+records the claim's `progress`, and the tombstone stays due and is claimable at
+once. Once the purge is finished in every store, it runs every store's
+`drop_partition` and records the claim `complete`, and the registry deletes the
+tombstone, freeing the UUID. When a store raises, the round records the claim's
+`fail`, so the registry's backoff applies, and raises the store's error. The SQL
+registry retries a tombstone whose rounds keep failing without end, at most the
+longest backoff after each failure, and `reserve` rejects the tombstone's UUID
+until a round completes it. A round whose task is canceled, or whose process
+dies, ends no claim: its attempt counts, and the tombstone is claimable again
+once the lease and then the backoff have passed. A store keeps whatever progress
+its purge needs between calls in storage that its drop removes, such as the
+segment store's cursor in the partition's row of `segment_store_pt`.
 
 A tombstone's lease and backoff are stored as one `claimable_at`, the
 earliest time a claim may take it again: a claim sets it to the claim's
@@ -799,8 +800,8 @@ differs where a store is remote:
   reorder a step. The registry holds names,
   UUIDs, and tombstones and calls no owner code, so it serves any owner
   whose resources are partitioned by UUID, stores or not. A round in which
-  every store's purge returns False proves the partition's records gone from
-  shared storage, so the registry tracks no per-store progress.
+  the purge is finished in every store proves the partition's records gone
+  from shared storage, so the registry tracks no per-store progress.
 - **The manager takes the owner's stores as one iterable.** Each step runs
   on every store in it, so an owner cannot leave a store out of one step,
   and the rule for running a step on several stores is written once. The
@@ -818,9 +819,9 @@ differs where a store is remote:
   several owners side by side.
 - **Purge and drop are separate steps.** A purge deletes records from
   storage the partition shares with other partitions, over one call or many,
-  until a call finds none; a drop removes the storage the partition keeps
-  for itself. A purge round drops once every store's purge returns False, so
-  the drop removes the last of the partition from every store.
+  until the purge is finished; a drop removes the storage the partition keeps
+  for itself. A purge round drops once the purge is finished in every store,
+  so the drop removes the last of the partition from every store.
 - **The owner fences each operation by its registration.** One liveness and
   late-write mechanism serves every store, the registry can live in a
   database apart from the stores', and an operation pays one check before
@@ -990,12 +991,12 @@ differs where a store is remote:
   manager runs every step on every store it was given.
 - **Stores register handlers that the registry tracks per store.** The
   registry would record each store's progress for each partition. A round in
-  which every store's purge returns False already ends the partition, so
+  which the purge is finished in every store already ends the partition, so
   per-store progress adds state nothing reads.
 - **One purge step that also removes the partition's own storage.** Each
   store's purge would delete its records and then, once none remain, its
   own storage. One call then does two kinds of work, and one store's own
-  storage is removed while another store's purge may still find records.
+  storage is removed while another store's purge is not yet finished.
 - **A release for the claim of a round whose task is canceled**, taking its
   attempt back and leaving the tombstone claimable at once, on the same
   columns. Without it, such a round counts its attempt and delays its

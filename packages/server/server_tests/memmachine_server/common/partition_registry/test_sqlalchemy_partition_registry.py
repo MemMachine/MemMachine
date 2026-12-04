@@ -830,7 +830,7 @@ async def test_due_tombstones_are_claimed_oldest_deletion_first_until_a_round_fi
     await _age_deletion(registry, second, extra=timedelta(minutes=1))
 
     assert await _round(registry, any_records_found=True) == second
-    # Found records: still due, and still the oldest deletion.
+    # The purge needs another round: still due, and still the oldest deletion.
     assert await _round(registry, any_records_found=False) == second
     assert await _queued(registry) == [first]
     assert await _round(registry, any_records_found=False) == first

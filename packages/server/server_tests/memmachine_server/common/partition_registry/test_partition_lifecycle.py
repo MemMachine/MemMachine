@@ -428,14 +428,14 @@ async def test_a_purge_round_purges_the_store_and_drops_once_it_finds_no_records
     await manager.delete_partition(NAME)
     store.purge_partition.side_effect = [True, False]
 
-    # The store finds records: the tombstone stays due, and nothing is
-    # dropped.
+    # The store's purge is not finished: the tombstone stays due, and nothing
+    # is dropped.
     assert await manager.run_purge_round() is True
     store.purge_partition.assert_awaited_once_with(partition_uuid)
     store.drop_partition.assert_not_awaited()
 
-    # The store finds none: the round drops the partition and then deletes
-    # the tombstone.
+    # The store's purge is finished: the round drops the partition and then
+    # deletes the tombstone.
     assert await manager.run_purge_round() is True
     assert store.purge_partition.await_count == 2
     store.drop_partition.assert_awaited_once_with(partition_uuid)
