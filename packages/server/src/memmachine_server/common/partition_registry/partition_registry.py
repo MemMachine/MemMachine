@@ -145,7 +145,7 @@ class Registration(ABC):
     @abstractmethod
     async def require_current(self) -> None:
         """
-        Raise unless this partition is still the one registered under its name.
+        Raise if this partition was deleted.
 
         It raises for a deletion committed before the call. A deletion
         committed during or after the call may go unreported until a later
