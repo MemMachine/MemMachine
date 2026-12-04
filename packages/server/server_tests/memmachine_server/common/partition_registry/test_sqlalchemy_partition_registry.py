@@ -1593,6 +1593,36 @@ async def test_racing_deletions_of_a_partition_queue_one_tombstone(
 
 
 @pytest.mark.asyncio
+async def test_racing_deletions_by_name_by_uuid_and_a_cancel_queue_one_tombstone(
+    sqlalchemy_engine, partition_namespace
+):
+    """Deletions by name and by UUID and the reservation's cancel race over one
+    pending partition: one of them deletes it, the cancels that lose raise
+    PartitionDeletedError, and one tombstone is queued."""
+    registries = [
+        await _registry(sqlalchemy_engine, partition_namespace) for _ in range(4)
+    ]
+    for cycle in range(10):
+        reservation = await registries[0]._reserve("c")
+        outcomes = await asyncio.wait_for(
+            asyncio.gather(
+                registries[1].unregister("c"),
+                registries[2].unregister_uuid(reservation.partition_uuid),
+                registries[3].unregister_uuid(reservation.partition_uuid),
+                reservation.cancel(),
+                return_exceptions=True,
+            ),
+            30,
+        )
+        assert all(
+            outcome is None or isinstance(outcome, PartitionDeletedError)
+            for outcome in outcomes
+        )
+        assert await registries[0].resolve("c") is None
+        assert len(await _queued(registries[0])) == cycle + 1
+
+
+@pytest.mark.asyncio
 async def test_a_deletion_racing_another_waits_and_queues_nothing_more(
     sqlalchemy_engine, partition_namespace
 ):
@@ -1939,18 +1969,23 @@ async def _churn(
 ) -> None:
     """A seeded run of creations, cancellations, deletions, reads, and purge rounds over a few names."""
     rng = random.Random(seed)
+    reserved: list[UUID] = []
     for _ in range(40):
         name = rng.choice(["a", "b", "c"])
         choice = rng.random()
         try:
             if choice < 0.35:
                 reservation = await registry._reserve(name)
+                reserved.append(reservation.partition_uuid)
                 if rng.random() < 0.8:
                     await reservation.confirm()
                 else:
                     await reservation.cancel()
-            elif choice < 0.6:
+            elif choice < 0.5:
                 await registry.unregister(name)
+            elif choice < 0.6:
+                if reserved:
+                    await registry.unregister_uuid(rng.choice(reserved))
             elif choice < 0.8:
                 registration = await registry.resolve(name)
                 if registration is not None:
