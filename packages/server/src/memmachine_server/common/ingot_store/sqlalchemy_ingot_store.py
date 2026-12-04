@@ -40,6 +40,7 @@ from sqlalchemy import (
     and_,
     case,
     delete,
+    false,
     func,
     insert,
     literal,
@@ -469,7 +470,7 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
                         # returned rows in the request's order makes
                         # SQLAlchemy insert one row per statement on SQLite.
                         insert(IngotRow).returning(
-                            IngotRow.ingot_uuid, IngotRow.added_at
+                            IngotRow.seq, IngotRow.ingot_uuid, IngotRow.added_at
                         ),
                         [
                             {
@@ -486,20 +487,26 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
                         ],
                     )
                 ).all()
-                consumer_names = await _consumer_names(connection)
-                if consumer_names:
-                    await connection.execute(
-                        insert(AddJobRow).values(claimable_at=func.now()),
+                # One add job for each inserted ingot and registered
+                # consumer, built by the database.
+                await connection.execute(
+                    insert(AddJobRow).from_select(
                         [
-                            {
-                                "partition_uuid": self._partition_uuid,
-                                "incarnation_uuid": incarnation_uuid,
-                                "consumer_name": consumer_name,
-                            }
-                            for incarnation_uuid in incarnation_uuids.values()
-                            for consumer_name in consumer_names
+                            AddJobRow.partition_uuid,
+                            AddJobRow.incarnation_uuid,
+                            AddJobRow.consumer_name,
+                            AddJobRow.claimable_at,
                         ],
+                        select(
+                            IngotRow.partition_uuid,
+                            IngotRow.incarnation_uuid,
+                            ConsumerRow.consumer_name,
+                            func.now(),
+                        )
+                        .join_from(IngotRow, ConsumerRow, true())
+                        .where(IngotRow.seq.in_([row.seq for row in inserted])),
                     )
+                )
         except IntegrityError as err:
             existing = await self._live_ingot_uuids(
                 ingot.ingot_uuid for ingot in ingots
@@ -594,7 +601,7 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
             # chooses its plan for one key at a time. The delete then waits
             # on no other transaction. The cascade deletes each ingot's add
             # jobs.
-            deleted = (
+            locked = (
                 await connection.execute(
                     _restrict_to_keys(
                         select(
@@ -610,29 +617,34 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
                     )
                 )
             ).all()
-            if not deleted:
+            if not locked:
                 return
+            seqs = [row.seq for row in locked]
+            # One delete job for each locked ingot and registered consumer,
+            # built by the database from the rows before they are deleted.
             await connection.execute(
-                delete(IngotRow).where(IngotRow.seq.in_([row.seq for row in deleted]))
-            )
-
-            consumer_names = await _consumer_names(connection)
-            if consumer_names:
-                await connection.execute(
-                    insert(DeleteJobRow).values(
-                        second_pass=False, claimable_at=func.now()
-                    ),
+                insert(DeleteJobRow).from_select(
                     [
-                        {
-                            "partition_uuid": self._partition_uuid,
-                            "incarnation_uuid": incarnation_uuid,
-                            "consumer_name": consumer_name,
-                            "ingot_uuid": ingot_uuid,
-                        }
-                        for _, ingot_uuid, incarnation_uuid in deleted
-                        for consumer_name in consumer_names
+                        DeleteJobRow.partition_uuid,
+                        DeleteJobRow.incarnation_uuid,
+                        DeleteJobRow.consumer_name,
+                        DeleteJobRow.ingot_uuid,
+                        DeleteJobRow.second_pass,
+                        DeleteJobRow.claimable_at,
                     ],
+                    select(
+                        IngotRow.partition_uuid,
+                        IngotRow.incarnation_uuid,
+                        ConsumerRow.consumer_name,
+                        IngotRow.ingot_uuid,
+                        false(),
+                        func.now(),
+                    )
+                    .join_from(IngotRow, ConsumerRow, true())
+                    .where(IngotRow.seq.in_(seqs)),
                 )
+            )
+            await connection.execute(delete(IngotRow).where(IngotRow.seq.in_(seqs)))
 
     @override
     async def get_by_incarnation(
@@ -1316,11 +1328,6 @@ def _report_last_attempt(
         attempts.key,
         attempts.class_.__tablename__,
     )
-
-
-async def _consumer_names(connection: AsyncConnection) -> list[str]:
-    """The registered consumers' names, read in the connection's transaction."""
-    return list((await connection.execute(select(ConsumerRow.consumer_name))).scalars())
 
 
 async def _lock_partition_rows(
