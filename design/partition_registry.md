@@ -98,9 +98,9 @@ starts empty in every store.
   calls no owner code, and holds none of the owner's resources, so an owner
   may partition stores or any other resource by its partitions' UUIDs.
   `PartitionRegistry` (`common/partition_registry/`) is the ABC: its methods
-  that take a name or a listing's arguments validate them, and every public
-  method other than `prepare`, `startup`, and `claim_tombstone`, which an
-  implementation supplies itself, calls a step an implementation supplies.
+  that take a name or a listing's arguments validate them. `prepare`,
+  `startup`, and `claim_tombstone` are an implementation's own, and every
+  other public method calls a step an implementation supplies.
   `SQLAlchemyPartitionRegistry` is its one implementation. It supports
   PostgreSQL and SQLite 3.35 or newer (for `RETURNING`), and its params
   refuse any other dialect or an older SQLite.
@@ -501,14 +501,15 @@ namespace's queue.
 - **Why handles.** Each later step needs what its earlier call produced:
   `confirm` and `cancel` need the minted UUID, `require_current` needs the name
   and the UUID the lookup found, and ending a claim needs the claim's
-  generation. As registry methods, each would take that value as an argument,
-  and every caller would carry what one call returned into later calls, where
-  any value fits: another partition's, a deleted partition's, or another
-  registry's. On a handle, the value is bound once, when the registry returns
-  the handle, and no call takes it again. A standalone operation is correct for
-  whichever partition its argument identifies, so it takes the name, the UUID,
-  or the prefix directly; a UUID selects at most one partition of the registry's
-  namespace (see [Names and UUIDs](#names-and-uuids)).
+  generation. As registry methods, each would take what its earlier call
+  produced as arguments, and every caller would carry what one call returned
+  into later calls, where any value fits: another partition's, a deleted
+  partition's, or another registry's. On a handle, what the earlier call
+  produced is bound once, when the registry returns the handle, and no call
+  takes it again. A standalone operation is correct for whichever partition its
+  argument identifies, so it takes the name, the UUID, or the prefix directly; a
+  UUID selects at most one partition of the registry's namespace (see [Names and
+  UUIDs](#names-and-uuids)).
 - **Why one type per holder.** What may be done with a partition depends on
   which call its holder made. The creation, holding the reservation,
   confirms or cancels it; a purge round, holding the claim, ends the claim;
@@ -555,18 +556,16 @@ every store, and confirms the reservation, which makes the partition live.
 When a store or the confirmation raises, or the creating task is canceled,
 the manager cancels the reservation and raises the creation's own error; it
 suppresses any error of the cancel, and the cancel's task logs an unexpected
-one. A lookup
-of the partition before the confirmation raises `PartitionPendingError`; the
-owner gets the partition by name afterward.
+one. A lookup of the partition before the confirmation raises
+`PartitionPendingError`; the owner gets the partition by name afterward.
 
 - The registry's primary key is the one arbiter: a racing creator on any
   process loses at the reservation, with `PartitionAlreadyExistsError`,
   before any store is called.
-- A pending partition holds its name: `resolve` raises
-  `PartitionPendingError`, which carries the partition's UUID and when it
-  was reserved, and a creation under the name raises
-  `PartitionAlreadyExistsError`. `None` from `resolve` means that no
-  partition holds the name.
+- A pending partition holds its name: `resolve` raises `PartitionPendingError`,
+  which carries the partition's UUID and when it was reserved, and a creation
+  under the name raises `PartitionAlreadyExistsError`. `None` from `resolve`
+  means that no partition holds the name.
 - A confirmation that committed before its failure was observed stands: the
   cancel raises `PartitionAlreadyConfirmedError` on a live partition and
   leaves it registered. The cancel runs in a shielded task, so task
