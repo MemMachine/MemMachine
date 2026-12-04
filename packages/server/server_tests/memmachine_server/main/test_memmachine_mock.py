@@ -1877,6 +1877,71 @@ async def test_a_session_created_again_while_a_delete_runs_stays_registered(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("semantic_storage_configured", [True, False])
+async def test_a_session_created_again_after_a_delete_resolved_it_stays_registered(
+    minimal_conf,
+    patched_resource_manager,
+    partition_registry,
+    monkeypatch,
+    semantic_storage_configured,
+):
+    """Another request deletes the session and creates it again right after
+    the delete request resolved the session key; the delete request leaves
+    the session created again."""
+    minimal_conf.semantic_memory.storage_configured.return_value = (
+        semantic_storage_configured
+    )
+    patched_resource_manager.get_semantic_storage = AsyncMock(return_value=AsyncMock())
+    machine, _ = _session_machine(minimal_conf, patched_resource_manager)
+    await _create_partition(partition_registry, "alpha")
+    resolve = partition_registry._resolve
+    created_again: list[str] = []
+
+    async def resolved_then_deleted_and_created_again(partition_name: str):
+        partition_uuid = await resolve(partition_name)
+        monkeypatch.setattr(partition_registry, "_resolve", resolve)
+        await partition_registry.unregister("alpha")
+        created_again.append(await _create_partition(partition_registry, "alpha"))
+        return partition_uuid
+
+    monkeypatch.setattr(
+        partition_registry, "_resolve", resolved_then_deleted_and_created_again
+    )
+
+    await machine.delete_session(DummySessionData("alpha"))
+
+    assert await _partition_key(partition_registry, "alpha") == created_again[0]
+
+
+@pytest.mark.asyncio
+async def test_a_pending_session_created_again_after_a_delete_resolved_it_stays_registered(
+    minimal_conf, patched_resource_manager, partition_registry, monkeypatch
+):
+    """The delete request finds the session pending; another request deletes
+    it and creates it again before the delete request unregisters it."""
+    machine, _ = _session_machine(minimal_conf, patched_resource_manager)
+    await partition_registry.reserve("alpha")
+    resolve = partition_registry._resolve
+    created_again: list[str] = []
+
+    async def pending_then_deleted_and_created_again(partition_name: str):
+        monkeypatch.setattr(partition_registry, "_resolve", resolve)
+        try:
+            return await resolve(partition_name)
+        finally:
+            await partition_registry.unregister("alpha")
+            created_again.append(await _create_partition(partition_registry, "alpha"))
+
+    monkeypatch.setattr(
+        partition_registry, "_resolve", pending_then_deleted_and_created_again
+    )
+
+    await machine.delete_session(DummySessionData("alpha"))
+
+    assert await _partition_key(partition_registry, "alpha") == created_again[0]
+
+
+@pytest.mark.asyncio
 async def test_an_unreachable_semantic_store_leaves_the_session_live(
     minimal_conf, patched_resource_manager, partition_registry
 ):

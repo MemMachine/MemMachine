@@ -129,7 +129,7 @@ def test_create_project(client, mock_memmachine):
 
 def test_create_project_under_a_pending_project_returns_409(client, mock_memmachine):
     mock_memmachine.create_session.side_effect = PartitionPendingError(
-        "memmachine", "test_org/test_proj", datetime(2026, 1, 2, tzinfo=UTC)
+        "memmachine", "test_org/test_proj", uuid4(), datetime(2026, 1, 2, tzinfo=UTC)
     )
 
     response = client.post(
@@ -175,7 +175,10 @@ def test_create_project_that_conflicts_with_a_concurrent_request_returns_409(
     [
         (
             PartitionPendingError(
-                "memmachine", "test_org/test_proj", datetime(2026, 1, 2, tzinfo=UTC)
+                "memmachine",
+                "test_org/test_proj",
+                uuid4(),
+                datetime(2026, 1, 2, tzinfo=UTC),
             ),
             "Project creation has not completed",
         ),
