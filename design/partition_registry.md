@@ -937,19 +937,32 @@ differs where a store is remote:
   a state field would carry information only if the reservation and the
   registration both became records. The lookup's outcome, a registration or
   `PartitionPendingError`, is a snapshot just as a field would be.
-- **Resuming a stopped creation from another process.** A creation whose
-  process stopped leaves its partition pending, and only its reservation,
-  held by the stopped process, can confirm it. Any caller can instead delete
-  the pending partition, by name or by the UUID `PartitionPendingError`
-  reports, and create it again, which keeps the store contract that
-  `create_partition` runs once per partition. Resuming would hand the
-  reservation to another caller and run every store's `create_partition`
-  again on the same UUID, possibly beside the stopped creation, and would keep
-  nothing a retry loses, since a pending partition holds no records. S3
-  recovers stopped multipart uploads the same way: a client with permission
+- **A lookup that answers a pending partition's reservation**, so that another
+  process can finish or cancel a creation whose process stopped. Deleting the
+  pending partition, by name or by the UUID `PartitionPendingError` reports,
+  and creating it again does the same: nothing gets a partition before it is
+  confirmed, so a pending partition holds no records, and the retry loses
+  only the UUID, which nothing depends on. Answering the reservation would
+  also need guarantees the registry does not give:
+  - The registry cannot tell a creation that is running from one that
+    stopped, so a second holder of the reservation would act beside a
+    creation that may still be running. A creation's own `confirm` could then
+    find its partition already confirmed by the other holder, an outcome no
+    creation meets while the reservation has one holder.
+  - Confirming is correct only after every store created the partition, so
+    the reservation could be answered only inside the partition manager, by
+    an operation that runs every store's `create_partition` again before
+    confirming. Stores already accept a repeated `create_partition` on
+    several processes at once; the manager would no longer call it once per
+    partition.
+  - A lookup would answer a reservation or a registration, or a separate
+    method would answer the reservation alone, for a capability that
+    deletion and creation already give.
+
+  S3 handles stopped multipart uploads the same way: a client with permission
   lists incomplete uploads and aborts them by upload id, and a lifecycle rule
   aborts those not completed within a number of days. PostgreSQL lets any
-  session commit a prepared transaction because the prepared transaction
+  session commit a prepared transaction, because the prepared transaction
   holds all of its work durably; a pending partition holds no such record of
   its stores' creations.
 - **One handle type for every state**, answered by the reservation and the
