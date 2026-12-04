@@ -313,8 +313,8 @@ class MemMachineFastMCP(FastMCP):
         super().__init__(*args, **kwargs)
 
     def get_app(self, path: str | None = None) -> ParamsContextMiddleware:
-        """Override to add authentication middleware."""
-        http_app = super().http_app(path=path)
+        """Build a stateless HTTP app with identity headers read on each request."""
+        http_app = super().http_app(path=path, stateless_http=True)
         return ParamsContextMiddleware(http_app)
 
 

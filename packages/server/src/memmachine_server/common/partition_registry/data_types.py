@@ -4,6 +4,7 @@ Data types for partition registries.
 Imports nothing from this package.
 """
 
+from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
@@ -38,6 +39,27 @@ def validate_partition_name(partition_name: str) -> None:
             f"Partition name {partition_name!r} must be non-empty, at most "
             f"{_PARTITION_NAME_MAX_BYTES} bytes, and free of NUL characters"
         )
+
+
+@dataclass(frozen=True)
+class ListedPartition:
+    """
+    A registered partition, as it was when it was listed.
+
+    Attributes:
+        partition_name (str):
+            The name the partition is registered under.
+        partition_uuid (UUID):
+            The partition's UUID.
+        live (bool):
+            Whether the partition's reservation had been confirmed when the
+            partition was listed. A partition whose reservation is not
+            confirmed is pending.
+    """
+
+    partition_name: str
+    partition_uuid: UUID
+    live: bool
 
 
 class PartitionAlreadyExistsError(Exception):

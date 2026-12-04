@@ -8,7 +8,7 @@ from uuid import UUID
 
 from memmachine_server.common.metrics_factory import OperationTracker
 
-from .data_types import TombstoneClaimStaleError
+from .data_types import ListedPartition, TombstoneClaimStaleError
 from .partition_registry import PartitionRegistry, Registration
 from .partitioned_store import PartitionedStore
 
@@ -95,9 +95,6 @@ class PartitionManager:
         """
         Resolve a partition name to the live partition registered under it.
 
-        One read of the registry decides the outcome. The partition's records
-        are under the registration's UUID in every store.
-
         Args:
             partition_name (str): The name of the partition.
 
@@ -114,6 +111,67 @@ class PartitionManager:
         """
         async with self._tracker("resolve_partition"):
             return await self._partition_registry.resolve(partition_name)
+
+    async def resolve_partition_uuid(self, partition_uuid: UUID) -> Registration | None:
+        """
+        Resolve a partition UUID to the live partition with that UUID.
+
+        Args:
+            partition_uuid (UUID): The partition's UUID.
+
+        Returns:
+            Registration | None:
+                The live partition's registration, or None when no partition
+                of the namespace has the UUID.
+
+        Raises:
+            PartitionPendingError:
+                If the partition with the UUID is pending.
+        """
+        async with self._tracker("resolve_partition_uuid"):
+            return await self._partition_registry.resolve_uuid(partition_uuid)
+
+    async def list_partitions(
+        self,
+        *,
+        limit: int,
+        prefix: str = "",
+        after: str | None = None,
+    ) -> list[ListedPartition]:
+        """
+        List the namespace's partitions, pending and live, whose names start with a prefix.
+
+        The partitions returned are those registered at a single point in
+        time during the call, each with its `live` as of that time.
+
+        Args:
+            limit (int):
+                Maximum number of partitions to return.
+            prefix (str):
+                Only partitions whose names start with this string are
+                returned (default: "").
+            after (str | None):
+                Only partitions whose names sort after this name are
+                returned. Any valid partition name is accepted, registered
+                or not. If None, the result begins with the first partition
+                that has the prefix (default: None).
+
+        Returns:
+            list[ListedPartition]:
+                The matching partitions, in ascending order of their names'
+                UTF-8 bytes. If more than `limit` match, the first `limit`
+                in that order are returned.
+
+        Raises:
+            ValueError:
+                If `prefix` is not empty and is not a valid partition name,
+                if `after` is not a valid partition name, or if `limit` is
+                negative.
+        """
+        async with self._tracker("list_partitions"):
+            return await self._partition_registry.list_partitions(
+                prefix=prefix, after=after, limit=limit
+            )
 
     async def delete_partition(self, partition_name: str) -> None:
         """
