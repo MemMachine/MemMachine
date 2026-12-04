@@ -163,12 +163,12 @@ session sits idle in a transaction, holding back vacuum or meeting
 ### Failed rounds: backoff
 
 Each claim counts an attempt, `attempts_without_progress + 1`. A claim that
-records progress resets the count to 0. So every round that does not finish uses
-an attempt, whether it raised or its purger died, as job queues count attempts
-when work is taken. A round that raises ends its claim, while the claim is the
-latest, and sets `claimable_at` to when the backoff will have passed, on the
-database clock; its error carries a note naming the partition and the attempt. A
-round that never ended writes nothing.
+records progress resets the count to 0. So every round that raises, or whose
+purger dies, uses an attempt, as job queues count attempts when work is taken. A
+round that raises ends its claim, while the claim is the latest, and sets
+`claimable_at` to when the backoff will have passed, on the database clock; its
+error carries a note naming the partition and the attempt. A round that never
+ended writes nothing.
 
 - **Backoff.** After its a-th attempt fails, a tombstone is claimed again once
   `min(base_purge_retry_backoff_seconds * 2^(a-1),
