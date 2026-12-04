@@ -123,8 +123,8 @@ class PurgeQueueRow(BasePartitionRegistry):
     enqueued_at: MappedColumn[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
-    # Claims taken since a round that held the latest claim found records of
-    # the partition, the open claim included.
+    # Claims taken since a round that held the latest claim made progress,
+    # some store's purge returning True, the open claim included.
     attempts_without_progress: MappedColumn[int] = mapped_column(
         Integer, nullable=False, default=0
     )
