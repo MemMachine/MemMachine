@@ -21,21 +21,19 @@ WORKDIR /app
 # Copy dependency files
 COPY pyproject.toml uv.lock ./
 
-# Determine whether to include GPU dependencies
+# Install every extra except sqlite-vec and hnswlib, vector search for the
+# SQLite vector stores of single-user setups. The gpu extra is installed only
+# when GPU is true.
 ARG GPU="false"
 ARG SCM_VERSION="0.0.0"
 ENV SETUPTOOLS_SCM_PRETEND_VERSION=${SCM_VERSION}
 
-# Extras: the image is a shared server, so it installs the database and model
-# providers a deployment commonly uses: postgres, qdrant, milvus, bedrock and
-# cohere, plus gpu when GPU=true. Other extras are left out, such as sqlite-vec
-# and hnswlib, in-process stores suited only to single-user setups.
 # Install dependencies into a virtual environment, but NOT the project itself
 RUN --mount=type=cache,target=/root/.cache/uv \
     if [ "$GPU" = "true" ]; then \
-        uv sync --frozen --package memmachine-server --no-install-workspace --no-editable --no-dev --extra qdrant --extra milvus --extra postgres --extra bedrock --extra cohere --extra gpu; \
+        uv sync --frozen --package memmachine-server --no-install-workspace --no-editable --no-dev --all-extras --no-extra sqlite-vec --no-extra hnswlib; \
     else \
-        uv sync --frozen --package memmachine-server --no-install-workspace --no-editable --no-dev --extra qdrant --extra milvus --extra postgres --extra bedrock --extra cohere; \
+        uv sync --frozen --package memmachine-server --no-install-workspace --no-editable --no-dev --all-extras --no-extra gpu --no-extra sqlite-vec --no-extra hnswlib; \
     fi
 
 # Copy the application source code
@@ -44,9 +42,9 @@ COPY . /app
 # Install the project itself from the local source
 RUN --mount=type=cache,target=/root/.cache/uv \
     if [ "$GPU" = "true" ]; then \
-        uv sync --frozen --package memmachine-server --no-editable --no-dev --extra qdrant --extra milvus --extra postgres --extra bedrock --extra cohere --extra gpu; \
+        uv sync --frozen --package memmachine-server --no-editable --no-dev --all-extras --no-extra sqlite-vec --no-extra hnswlib; \
     else \
-        uv sync --frozen --package memmachine-server --no-editable --no-dev --extra qdrant --extra milvus --extra postgres --extra bedrock --extra cohere; \
+        uv sync --frozen --package memmachine-server --no-editable --no-dev --all-extras --no-extra gpu --no-extra sqlite-vec --no-extra hnswlib; \
     fi
 
 #
