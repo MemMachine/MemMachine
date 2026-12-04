@@ -147,10 +147,6 @@ class Registration(ABC):
         """
         Raise if this partition was deleted.
 
-        It raises for a deletion committed before the call. A deletion
-        committed during or after the call may go unreported until a later
-        call.
-
         Raises:
             PartitionDeletedError:
                 If the partition was deleted, whether or not another was
