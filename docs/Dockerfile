@@ -1,6 +1,6 @@
 # ---- builder ----
 FROM node:20-alpine3.19 AS builder
-RUN npm install -g mint && npm cache clean --force
+RUN npm install -g mint@4.3.134 && npm cache clean --force
 
 # ---- runtime ----
 FROM node:20-alpine3.19
