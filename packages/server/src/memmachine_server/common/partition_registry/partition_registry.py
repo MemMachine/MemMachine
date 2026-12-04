@@ -80,8 +80,8 @@ class Reservation(ABC):
 
         Raises:
             PartitionAlreadyConfirmedError:
-                If the reservation was confirmed, since only `unregister` or
-                `unregister_uuid` ends a live partition.
+                If the reservation was confirmed. The live partition stays
+                registered.
             PartitionDeletedError:
                 If the partition was canceled already or deleted.
             Exception:
@@ -205,8 +205,7 @@ class TombstoneClaim(ABC):
         Record that the round raised.
 
         The tombstone is claimable again after a backoff that grows with each
-        attempt without progress. A round that raised on the registry's last
-        attempt is reported, since claims skip its tombstone from then on. An
+        attempt without progress, up to the registry's maximum backoff. An
         implementation may note the round's attempt on the error.
 
         Args:
@@ -551,10 +550,11 @@ class PartitionRegistry(ABC):
         Claim the claimable tombstone that came due first.
 
         A tombstone is due once the retention has passed since its partition's
-        deletion. A due tombstone is claimable unless it has had the
-        registry's maximum of attempts without progress, or it waits out its
-        latest claim's lease and then the backoff, or the backoff after its
-        latest round raised. Safe to call from several processes at once.
+        deletion. A due tombstone is claimable when it has never been claimed,
+        once its latest claim's lease and then the backoff have passed, once
+        the backoff after a round that raised has passed, or at once after a
+        round that made progress. Safe to call from several processes at
+        once.
 
         Returns:
             TombstoneClaim | None:
