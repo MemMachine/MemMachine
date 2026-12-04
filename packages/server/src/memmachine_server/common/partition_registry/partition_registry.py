@@ -517,11 +517,12 @@ class PartitionRegistry(ABC):
 
     async def unregister_uuid(self, partition_uuid: UUID) -> None:
         """
-        Delete the partition with a UUID, pending or live, and queue its UUID for purge.
+        Delete the partition of the namespace with a UUID, pending or live, and queue its UUID for purge.
 
         The partition is unreachable when this returns: confirming its
         reservation and calling its registrations' `require_current` raise
-        PartitionDeletedError. Idempotent.
+        PartitionDeletedError. A UUID that no partition of the namespace has
+        deletes nothing. Idempotent.
 
         Args:
             partition_uuid (UUID): The partition's UUID.
@@ -553,8 +554,7 @@ class PartitionRegistry(ABC):
         deletion. A due tombstone is claimable when it has never been claimed,
         once its latest claim's lease and then the backoff have passed, once
         the backoff after a round that raised has passed, or at once after a
-        round that made progress. Safe to call from several processes at
-        once.
+        claim records progress. Safe to call from several processes at once.
 
         Returns:
             TombstoneClaim | None:

@@ -123,15 +123,15 @@ class PurgeQueueRow(BasePartitionRegistry):
     enqueued_at: MappedColumn[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
-    # Claims taken since the latest claim ended in progress, the open claim
+    # Claims taken since a claim last recorded progress, the open claim
     # included.
     attempts_without_progress: MappedColumn[int] = mapped_column(
         Integer, nullable=False, default=0
     )
     # When a claim may next take the tombstone: after the open claim's lease
     # and then the backoff, or after the backoff from a failed round. None
-    # before the first claim and after the latest claim's round found
-    # records, so a claim may take the tombstone at once.
+    # before the first claim and after a claim records progress, so a claim
+    # may take the tombstone at once.
     claimable_at: MappedColumn[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

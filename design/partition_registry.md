@@ -98,8 +98,9 @@ starts empty in every store.
   calls no owner code, and holds none of the owner's resources, so an owner
   may partition stores or any other resource by its partitions' UUIDs.
   `PartitionRegistry` (`common/partition_registry/`) is the ABC: its methods
-  that take a name or a listing's arguments validate them, and its public
-  methods call the steps an implementation supplies.
+  that take a name or a listing's arguments validate them, and every public
+  method other than `prepare`, `startup`, and `claim_tombstone`, which an
+  implementation supplies itself, calls a step an implementation supplies.
   `SQLAlchemyPartitionRegistry` is its one implementation. It supports
   PostgreSQL and SQLite 3.35 or newer (for `RETURNING`), and its params
   refuse any other dialect or an older SQLite.
@@ -112,7 +113,7 @@ starts empty in every store.
   error is raised, so the stores that succeed keep their progress while
   another is down. The owner's manager creates, resolves, and deletes the
   owner's partitions; the namespace's purge rounds run on another manager
-  over the same stores, which the registry's builder runs.
+  over the same stores, run by the registry's builder.
 - **The owner** is the memory system. It holds its stores and the
   namespace's registry, builds its partition manager over them, creates,
   gets, and deletes partitions through the manager, builds its handle on a
@@ -331,8 +332,8 @@ tombstone; see [purge](vector_store_purge.md)):
 | `partition_uuid` | UUID, primary key | The deleted partition whose records remain. |
 | `partition_namespace` | string | The namespace whose purge rounds claim the tombstone. |
 | `enqueued_at` | timestamp | The database's `now()` in the deleting transaction (on PostgreSQL, the time the transaction started). The retention is measured from it. |
-| `attempts_without_progress` | integer | Claims taken after the last round that made progress, the open claim included. |
-| `claimable_at` | timestamp, nullable | When a claim may next take the tombstone, on the database clock: the open claim's lease end plus the backoff, or the end of the backoff after a failed round. Null before the first claim and after a round that made progress. |
+| `attempts_without_progress` | integer | Claims taken since a claim last recorded progress, the open claim included. |
+| `claimable_at` | timestamp, nullable | When a claim may next take the tombstone, on the database clock: the open claim's lease end plus the backoff, or the end of the backoff after a failed round. Null before the first claim and after a claim records progress. |
 | `claim_generation` | integer | Advanced by each claim and by each end of a claim that keeps the tombstone (`progress`, `fail`); each end of a claim is conditioned on it. |
 
 Index `partition_registry_gc__ns_ea` on (`partition_namespace`,
@@ -396,8 +397,8 @@ and returns by the row's state: a `Registration` for a live partition, and
 live partition's UUID once, when the handle is built, and the owner then
 gets its stores' handles on the UUID. The stores create a partition before
 it is confirmed, so a store finds nothing under a UUID that `resolve`
-returned if the partition was deleted after the read and dropped from that
-store. The owner then returns `None`, since no partition held the name once
+returned only if the partition was deleted after the read and dropped from
+that store. The owner then returns `None`, since no partition held the name once
 the deletion committed.
 
 **`resolve_uuid(partition_uuid)`** reads the row that carries the UUID in
@@ -494,20 +495,20 @@ namespace's queue.
 |---|---|---|---|
 | `PartitionRegistry` | `reserve`, `resolve`, `resolve_uuid`, `list_partitions`, `unregister`, `unregister_uuid`, `claim_tombstone` | | |
 | `Reservation` | `confirm`, `cancel` | `reserve` | the minted UUID |
-| `Registration` | `require_current` | `resolve`, `resolve_uuid` | the UUID found under the name |
+| `Registration` | `require_current` | `resolve`, `resolve_uuid` | the name and the UUID the lookup found |
 | `TombstoneClaim` | `complete`, `progress`, `fail` | `claim_tombstone` | the claim's generation |
 
 - **Why handles.** Each later step needs what its earlier call produced:
-  `confirm` and `cancel` need the minted UUID, `require_current` needs the UUID
-  found under the name, and ending a claim needs the claim's generation. As
-  registry methods, each would take that value as an argument, and every caller
-  would carry what one call returned into later calls, where any value fits:
-  another partition's, a deleted partition's, or another registry's. On a
-  handle, the value is bound once, when the registry returns the handle, and no
-  call takes it again. A standalone operation is correct for whichever partition
-  its argument identifies, so it takes the name, the UUID, or the prefix
-  directly; a UUID selects at most one partition of the registry's namespace
-  (see [Names and UUIDs](#names-and-uuids)).
+  `confirm` and `cancel` need the minted UUID, `require_current` needs the name
+  and the UUID the lookup found, and ending a claim needs the claim's
+  generation. As registry methods, each would take that value as an argument,
+  and every caller would carry what one call returned into later calls, where
+  any value fits: another partition's, a deleted partition's, or another
+  registry's. On a handle, the value is bound once, when the registry returns
+  the handle, and no call takes it again. A standalone operation is correct for
+  whichever partition its argument identifies, so it takes the name, the UUID,
+  or the prefix directly; a UUID selects at most one partition of the registry's
+  namespace (see [Names and UUIDs](#names-and-uuids)).
 - **Why one type per holder.** What may be done with a partition depends on
   which call its holder made. The creation, holding the reservation,
   confirms or cancels it; a purge round, holding the claim, ends the claim;
@@ -553,7 +554,8 @@ mints the UUID and leaves the partition pending, creates the partition in
 every store, and confirms the reservation, which makes the partition live.
 When a store or the confirmation raises, or the creating task is canceled,
 the manager cancels the reservation and raises the creation's own error; it
-suppresses any error of the cancel, which the cancel's task logs. A lookup
+suppresses any error of the cancel, and the cancel's task logs an unexpected
+one. A lookup
 of the partition before the confirmation raises `PartitionPendingError`; the
 owner gets the partition by name afterward.
 
@@ -795,13 +797,13 @@ differs where a store is remote:
   or predate another's, and no order between stores matters.
 - **The partition manager runs the lifecycle; the registry is the catalog.**
   Creation and the purge round are written once, in the manager, for every
-  owner, so owners do not repeat them or their task-cancellation handling,
-  and an owner that creates and purges through its manager cannot miss or
-  reorder a step. The registry holds names,
-  UUIDs, and tombstones and calls no owner code, so it serves any owner
-  whose resources are partitioned by UUID, stores or not. A round in which
-  the purge is finished in every store proves the partition's records gone
-  from shared storage, so the registry tracks no per-store progress.
+  owner, so owners do not repeat them or their task-cancellation handling, and
+  an owner that creates and purges through its manager cannot miss or reorder a
+  step. The registry holds names, UUIDs, and tombstones and calls no owner code,
+  so it serves any owner whose resources are partitioned by UUID, stores or not.
+  A round in which the purge is finished in every store proves the partition's
+  records gone from shared storage, so the registry tracks no per-store
+  progress.
 - **The manager takes the owner's stores as one iterable.** Each step runs
   on every store in it, so an owner cannot leave a store out of one step,
   and the rule for running a step on several stores is written once. The
@@ -1090,12 +1092,12 @@ differs where a store is remote:
     method would return the reservation alone, for a capability that
     deletion and creation already give.
 
-  S3 handles stopped multipart uploads the same way: a client with
-  permission lists incomplete uploads and aborts them by upload id, and a
-  lifecycle rule aborts those not completed within a number of days.
-  PostgreSQL lets any session commit a prepared transaction, because the
-  prepared transaction holds all of its work durably; a pending partition
-  holds no such record of its stores' creations.
+  S3 handles stopped multipart uploads the same way: a client with permission
+  lists incomplete uploads and aborts them by upload id, and a lifecycle rule
+  aborts those not completed within a number of days. PostgreSQL lets a session
+  other than the one that prepared a transaction commit it, because the prepared
+  transaction holds all of its work durably; a pending partition holds no such
+  record of its stores' creations.
 
 ### Listing
 
@@ -1194,11 +1196,6 @@ differs where a store is remote:
   pending duration computed in the call's read, from the database's clock
   alone, would avoid that; `list_partitions` returns neither, and an
   operator reads `registered_at` from the table.
-- **A state with several values in place of the boolean**, as a string in a
-  `ListedPartition` or a column in the table. A single state would hold both
-  whether a partition is live and how available a live partition is. A live
-  partition would then have one of several values, and every reader of the
-  state would have to know which values mean live.
 
 ## Consequences
 

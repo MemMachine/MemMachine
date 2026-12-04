@@ -193,10 +193,11 @@ class PartitionManager:
 
     async def delete_partition_uuid(self, partition_uuid: UUID) -> None:
         """
-        Delete the partition with a UUID, pending or live.
+        Delete the partition of the namespace with a UUID, pending or live.
 
         The partition is unreachable when this returns, and purge rounds
         reclaim its records from every store once the retention has passed.
+        A UUID that no partition of the namespace has deletes nothing.
         Idempotent.
 
         Args:
