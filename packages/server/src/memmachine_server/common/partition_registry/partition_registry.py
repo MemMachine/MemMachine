@@ -11,10 +11,10 @@ unreachable when it returns, and a tombstone claim holds a deleted
 partition's tombstone under a lease.
 
 A reservation holds a new partition's name until the reservation is
-confirmed or canceled. Resolving a name answers a `Registration`, whose
-`require_current` checks that the partition is still registered. A tombstone
-claim holds a deleted partition's tombstone until its holder ends it with
-`complete`, `progress`, or `fail`. Each acts on one partition alone.
+confirmed or canceled. Resolving a name or a UUID returns a `Registration`,
+whose `require_current` checks that the partition is still registered. A
+tombstone claim holds a deleted partition's tombstone until its holder ends it
+with `complete`, `progress`, or `fail`. Each acts on one partition alone.
 """
 
 import asyncio
@@ -147,9 +147,9 @@ class Registration(ABC):
         """
         Raise unless this partition is still the one registered under its name.
 
-        One read of the registry decides the outcome, so the call raises for a
-        deletion committed before the read and returns despite a deletion
-        committed after it.
+        It raises for a deletion committed before the call. A deletion
+        committed during or after the call may go unreported until a later
+        call.
 
         Raises:
             PartitionDeletedError:
@@ -303,8 +303,6 @@ class PartitionRegistry(ABC):
         """
         Resolve a partition name to the live partition registered under it.
 
-        One read of the registry decides the outcome.
-
         Args:
             partition_name (str): The name of the partition.
 
@@ -331,9 +329,10 @@ class PartitionRegistry(ABC):
         Resolve a partition name to the UUID of the live partition registered under it, or None when no partition holds the name.
 
         Called by `resolve` with a valid name, concurrently with any other
-        call on any process. One read of the registry decides the outcome,
-        reflecting every reservation, confirmation, and deletion committed
-        before the read. It only reads, so a call that raises changes nothing.
+        call on any process. The result reflects the registry at a single
+        point in time, including every reservation, confirmation, and deletion
+        committed before the call. It only reads, so a call that raises
+        changes nothing.
 
         Args:
             partition_name (str): The name of the partition.
@@ -376,9 +375,9 @@ class PartitionRegistry(ABC):
         Resolve a partition UUID to the name of the live partition with that UUID, or None when no partition of the namespace has it.
 
         Called by `resolve_uuid`, concurrently with any other call on any
-        process. It reads the registry once, and its result reflects every
-        reservation, confirmation, and deletion committed before that read.
-        It only reads, so a call that raises changes nothing.
+        process. The result reflects the registry at a single point in time,
+        including every reservation, confirmation, and deletion committed
+        before the call. It only reads, so a call that raises changes nothing.
 
         Args:
             partition_uuid (UUID): The partition's UUID.
@@ -399,8 +398,8 @@ class PartitionRegistry(ABC):
         """
         Build the registration of a live partition.
 
-        The name and the UUID are those of a partition that one read of the
-        registry found live. Reads and writes nothing, so the registration's
+        The name and the UUID are those of a partition that was live when the
+        registry was read. Reads and writes nothing, so the registration's
         `require_current` reports a partition deleted since.
 
         Args:

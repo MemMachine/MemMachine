@@ -95,9 +95,6 @@ class PartitionManager:
         """
         Resolve a partition name to the live partition registered under it.
 
-        One read of the registry decides the outcome. The partition's records
-        are under the registration's UUID in every store.
-
         Args:
             partition_name (str): The name of the partition.
 
