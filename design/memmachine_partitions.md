@@ -303,6 +303,18 @@ from a deleted partition:
   partition, writes into a default set after the delete request deleted that
   set's features.
 
+A delete request's semantic step can also delete a later partition's features.
+The request resolves the name, then deletes the two default sets' features by
+the organization's and the project's names. When another request deletes the
+resolved partition and a create request registers the name again between the
+lookup and the end of that step, the step deletes features that the later
+partition already has in the project's default set, and features that other
+projects wrote into the organization's default set since the other request's
+own semantic step. The later partition stays registered, with its episodes and
+long-term memory. Nothing of the deleted partition remains or becomes readable
+this way; the later partition has fewer features than it would otherwise, and no
+request reports it.
+
 ### Retention
 
 The registry's tables are in the database that the `session_manager`
@@ -403,6 +415,27 @@ That data is therefore deleted after the two retentions, one after the other.
   change every time a partition is created again under the same name. A purge
   round could not find a partition's sets even then, because semantic memory has
   no operation that returns the sets of a project.
+- **Keeping the name held through a delete request's semantic step**, so that no
+  later partition exists while the step deletes features by name. Each way of
+  holding it was weighed against the loss it prevents, which needs concurrent
+  deletes of one partition and a creation inside one request's semantic step,
+  and costs only features of the later partition:
+  - A deleting state in the registry, which holds the name until the request
+    unregisters the partition. Semantic memory is the one component addressed by
+    name, so the state would serve it alone.
+  - A lease lock on the name, held by the delete request through its semantic
+    step and taken by every creation before its reservation. A holder stalled
+    past its lease would let a creation through, so the lock's correctness would
+    rest on a clock.
+  - Keeping the partition's record marked as deleting until every component's
+    data is deleted. A name would then stay taken until its data was purged, so
+    a project could not be created again under it in the meantime.
+- **A semantic step addressed by the partition**, which deletes the features
+  that cite the deleted partition's episodes instead of the two default sets'
+  features. It cannot reach a later partition's features, but it changes what a
+  deletion removes: a feature added through the API cites no episode, and a
+  feature in the organization's default set can cite several projects' episodes.
+  Semantic storage has no operation for it.
 
 ## What this design leaves open
 
