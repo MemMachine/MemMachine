@@ -3,15 +3,19 @@
 import asyncio
 import math
 import sqlite3
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta, timezone
+from itertools import batched
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+import aiosqlite
 import pytest
 import pytest_asyncio
 from pydantic import ValidationError
 from sqlalchemy import func, inspect, select, update
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
 from memmachine_server.common.data_types import PropertyType, SimilarityMetric
 from memmachine_server.common.filter.filter_parser import (
@@ -22,6 +26,7 @@ from memmachine_server.common.filter.filter_parser import (
     Or,
 )
 from memmachine_server.common.sql import (
+    SQLITE_IDS_PER_STATEMENT,
     enable_sqlite_explicit_begin,
     enable_sqlite_foreign_keys,
 )
@@ -1780,6 +1785,157 @@ class TestPartitionResources:
 
         await store.shutdown()
         await engine.dispose()
+
+
+# ── More records than one statement can bind ──
+
+_VARIABLE_LIMIT = SQLITE_IDS_PER_STATEMENT + 100
+"""The variable limit of `_engine_with_variable_limit`'s connections: a batch of ids, with room for a statement's other parameters."""
+
+
+def _engine_with_variable_limit(db_path: Path) -> AsyncEngine:
+    """
+    An engine whose connections refuse a statement that binds more than `_VARIABLE_LIMIT` variables.
+
+    SQLite's default limit is 32,766; lowering it lets a test cross it with
+    about a thousand records.
+    """
+
+    def connect() -> sqlite3.Connection:
+        connection = sqlite3.connect(db_path)
+        connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, _VARIABLE_LIMIT)
+        return connection
+
+    async def create_connection() -> aiosqlite.Connection:
+        return await aiosqlite.Connection(connect, iter_chunk_size=64)
+
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{db_path}",
+        async_creator=create_connection,
+        # A many-row INSERT binds every column of a page of rows in one
+        # statement; a page this size stays under the limit.
+        insertmanyvalues_page_size=100,
+    )
+    enable_sqlite_explicit_begin(engine)
+    enable_sqlite_foreign_keys(engine)
+    return engine
+
+
+@pytest_asyncio.fixture
+async def limited_engine(tmp_path):
+    engine = _engine_with_variable_limit(tmp_path / "test.db")
+    yield engine
+    await engine.dispose()
+
+
+async def _started_store(engine: AsyncEngine, **overrides) -> SQLiteVectorStore:
+    store = SQLiteVectorStore(_params(engine, **overrides))
+    await store.prepare()
+    await store.startup()
+    return store
+
+
+def _distinct_records(count: int) -> list[Record]:
+    """Records whose vectors all point in different directions."""
+    return [
+        _make_record(vector=_normalize([math.cos(index), math.sin(index), 1.0]))
+        for index in range(count)
+    ]
+
+
+async def _upsert_a_batch_at_a_time(
+    partition: SQLiteVectorStorePartition, records: Iterable[Record]
+) -> None:
+    """Upsert records in calls that each fit one statement."""
+    for batch in batched(records, SQLITE_IDS_PER_STATEMENT):
+        await partition.upsert(records=batch)
+
+
+class TestMoreRecordsThanOneStatementCanBind:
+    """A call over more records than one statement can bind runs as several statements."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "index_directory_name",
+        [None, "indexes"],
+        ids=["without_index_directory", "with_index_directory"],
+    )
+    async def test_an_upsert_applies_every_record(
+        self, limited_engine, tmp_path, index_directory_name
+    ):
+        index_directory = (
+            str(tmp_path / index_directory_name) if index_directory_name else None
+        )
+        store = await _started_store(limited_engine, index_directory=index_directory)
+        partition = await _created(store)
+        records = _distinct_records(_VARIABLE_LIMIT + 1)
+
+        await partition.upsert(records=records)
+
+        assert set(await _stored(partition)) == {record.uuid for record in records}
+        assert await _unapplied_operation_counts(limited_engine) == {}
+
+        await store.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_a_restart_replays_every_pending_operation(self, limited_engine):
+        """Upserts that each fit one statement add up to more pending operations than one can bind."""
+        store = await _started_store(limited_engine)
+        partition = await _created(store)
+        await _upsert_a_batch_at_a_time(
+            partition, _distinct_records(_VARIABLE_LIMIT + 1)
+        )
+        await store.shutdown()
+        # As after a crash before the search engine applied any of them.
+        await _set_all_pending_operations_unapplied(limited_engine)
+
+        restarted = await _started_store(limited_engine)
+
+        assert await _unapplied_operation_counts(limited_engine) == {}
+
+        await restarted.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_a_query_returns_more_matches_than_one_statement_can_bind(
+        self, limited_engine
+    ):
+        store = await _started_store(limited_engine)
+        partition = await _created(store)
+        records = _distinct_records(2 * _VARIABLE_LIMIT)
+        await _upsert_a_batch_at_a_time(partition, records)
+
+        [result] = await partition.query(
+            query_vectors=[records[0].vector], limit=len(records)
+        )
+
+        # The search engine is approximate, so it may miss a few records,
+        # but not half of them.
+        matched_uuids = [match.record_uuid for match in result.matches]
+        assert len(matched_uuids) > _VARIABLE_LIMIT
+        assert len(set(matched_uuids)) == len(matched_uuids)
+        assert set(matched_uuids) <= {record.uuid for record in records}
+
+        await store.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_a_delete_removes_every_record(self, limited_engine):
+        store = await _started_store(limited_engine)
+        partition = await _created(store)
+        records = _distinct_records(_VARIABLE_LIMIT + 1)
+        await _upsert_a_batch_at_a_time(partition, records)
+        record_uuids = [record.uuid for record in records]
+
+        # Every UUID twice, its copies a whole list apart.
+        await partition.delete(record_uuids=record_uuids + record_uuids)
+
+        assert await _stored(partition) == {}
+        assert await _unapplied_operation_counts(limited_engine) == {}
+        [result] = await partition.query(
+            query_vectors=[records[0].vector], limit=len(records)
+        )
+        assert result.matches == []
+
+        await store.shutdown()
 
 
 @pytest.mark.asyncio

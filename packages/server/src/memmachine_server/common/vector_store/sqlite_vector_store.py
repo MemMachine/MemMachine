@@ -10,6 +10,7 @@ replayed.
 import asyncio
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from itertools import batched
 from pathlib import Path
 from typing import override
 from uuid import UUID
@@ -23,6 +24,7 @@ from sqlalchemy import (
     Integer,
     LargeBinary,
     MetaData,
+    Row,
     String,
     Table,
     Uuid,
@@ -45,7 +47,11 @@ from memmachine_server.common.data_types import (
     SimilarityMetric,
 )
 from memmachine_server.common.filter.filter_parser import FilterExpr
-from memmachine_server.common.sql import validate_engine_connections, write_session
+from memmachine_server.common.sql import (
+    SQLITE_IDS_PER_STATEMENT,
+    validate_engine_connections,
+    write_session,
+)
 
 from .data_types import (
     _IDENTIFIER_MAX_BYTES,
@@ -381,19 +387,20 @@ class SQLiteVectorStorePartition(VectorStorePartition):
             await self._search_engine.add(engine_vectors)
 
             async with write_session(self._create_session) as session:
-                await session.execute(
-                    update(_PendingOperationRow)
-                    .where(
-                        _PendingOperationRow.vector_store_name
-                        == self._vector_store_name,
-                        _PendingOperationRow.partition_uuid == self._partition_uuid,
-                        _PendingOperationRow.record_row_id.in_(
-                            list(engine_vectors.keys())
-                        ),
-                        _PendingOperationRow.applied.is_(False),
+                for row_id_batch in batched(
+                    engine_vectors.keys(), SQLITE_IDS_PER_STATEMENT
+                ):
+                    await session.execute(
+                        update(_PendingOperationRow)
+                        .where(
+                            _PendingOperationRow.vector_store_name
+                            == self._vector_store_name,
+                            _PendingOperationRow.partition_uuid == self._partition_uuid,
+                            _PendingOperationRow.record_row_id.in_(row_id_batch),
+                            _PendingOperationRow.applied.is_(False),
+                        )
+                        .values(applied=True)
                     )
-                    .values(applied=True)
-                )
 
             await self._maybe_save_index()
 
@@ -460,14 +467,16 @@ class SQLiteVectorStorePartition(VectorStorePartition):
         row_id_to_score: Mapping[int, float],
         score_threshold: float | None,
     ) -> list[QueryMatch]:
-        fetch_records = select(
-            self._records_table.c.uuid, self._records_table.c.row_id
-        ).where(
-            self._records_table.c.row_id.in_(list(row_id_to_score)),
-        )
-
+        matched_rows: list[Row[tuple[UUID, int]]] = []
         async with self._create_session() as session:
-            matched_rows = (await session.execute(fetch_records)).all()
+            for row_id_batch in batched(row_id_to_score, SQLITE_IDS_PER_STATEMENT):
+                matched_rows.extend(
+                    await session.execute(
+                        select(
+                            self._records_table.c.uuid, self._records_table.c.row_id
+                        ).where(self._records_table.c.row_id.in_(row_id_batch))
+                    )
+                )
 
         higher_is_better = self._store_schema.similarity_metric.higher_is_better
         matches: list[QueryMatch] = []
@@ -491,22 +500,25 @@ class SQLiteVectorStorePartition(VectorStorePartition):
 
     @override
     async def delete(self, *, record_uuids: Iterable[UUID]) -> None:
-        record_uuids = list(record_uuids)
+        # Each UUID once, so no two batches find the same row.
+        record_uuids = set(record_uuids)
         if not record_uuids:
             return
 
         async with write_session(self._create_session) as session:
-            rows = (
-                await session.execute(
-                    select(self._records_table.c.row_id).where(
-                        self._records_table.c.uuid.in_(record_uuids),
-                    )
+            record_row_ids: list[int] = []
+            for uuid_batch in batched(record_uuids, SQLITE_IDS_PER_STATEMENT):
+                record_row_ids.extend(
+                    (
+                        await session.execute(
+                            select(self._records_table.c.row_id).where(
+                                self._records_table.c.uuid.in_(uuid_batch),
+                            )
+                        )
+                    ).scalars()
                 )
-            ).all()
-            if not rows:
+            if not record_row_ids:
                 return
-
-            record_row_ids = [row.row_id for row in rows]
 
             upsert_pending_operation = sqlite_insert(_PendingOperationRow)
             await session.execute(
@@ -533,24 +545,27 @@ class SQLiteVectorStorePartition(VectorStorePartition):
                 ],
             )
 
-            await session.execute(
-                delete(self._records_table).where(
-                    self._records_table.c.uuid.in_(record_uuids),
+            for uuid_batch in batched(record_uuids, SQLITE_IDS_PER_STATEMENT):
+                await session.execute(
+                    delete(self._records_table).where(
+                        self._records_table.c.uuid.in_(uuid_batch),
+                    )
                 )
-            )
 
         await self._search_engine.remove(record_row_ids)
         async with write_session(self._create_session) as session:
-            await session.execute(
-                update(_PendingOperationRow)
-                .where(
-                    _PendingOperationRow.vector_store_name == self._vector_store_name,
-                    _PendingOperationRow.partition_uuid == self._partition_uuid,
-                    _PendingOperationRow.record_row_id.in_(record_row_ids),
-                    _PendingOperationRow.applied.is_(False),
+            for row_id_batch in batched(record_row_ids, SQLITE_IDS_PER_STATEMENT):
+                await session.execute(
+                    update(_PendingOperationRow)
+                    .where(
+                        _PendingOperationRow.vector_store_name
+                        == self._vector_store_name,
+                        _PendingOperationRow.partition_uuid == self._partition_uuid,
+                        _PendingOperationRow.record_row_id.in_(row_id_batch),
+                        _PendingOperationRow.applied.is_(False),
+                    )
+                    .values(applied=True)
                 )
-                .values(applied=True)
-            )
         await self._maybe_save_index()
 
 
@@ -745,15 +760,17 @@ class SQLiteVectorStore(VectorStore):
             await search_engine.add(upserted_vectors)
 
         async with write_session(self._create_session) as session:
-            await session.execute(
-                update(_PendingOperationRow)
-                .where(
-                    _PendingOperationRow.vector_store_name == self._vector_store_name,
-                    _PendingOperationRow.partition_uuid == partition_uuid,
-                    _PendingOperationRow.record_row_id.in_(all_row_ids),
+            for row_id_batch in batched(all_row_ids, SQLITE_IDS_PER_STATEMENT):
+                await session.execute(
+                    update(_PendingOperationRow)
+                    .where(
+                        _PendingOperationRow.vector_store_name
+                        == self._vector_store_name,
+                        _PendingOperationRow.partition_uuid == partition_uuid,
+                        _PendingOperationRow.record_row_id.in_(row_id_batch),
+                    )
+                    .values(applied=True)
                 )
-                .values(applied=True)
-            )
 
     @override
     async def shutdown(self) -> None:
