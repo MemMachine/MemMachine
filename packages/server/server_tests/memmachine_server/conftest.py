@@ -287,6 +287,8 @@ def real_llm_model(request):
 def pg_container():
     if not is_docker_available():
         pytest.skip("Docker is not available")
+    pytest.importorskip("asyncpg", reason="needs the postgres extra")
+    pytest.importorskip("pgvector", reason="needs the postgres extra")
     with PostgresContainer("pgvector/pgvector:pg18") as container:
         yield container
 
@@ -310,7 +312,6 @@ async def pg_server(pg_container):
 
 @pytest_asyncio.fixture
 async def sqlalchemy_pg_engine(pg_server):
-    pytest.importorskip("asyncpg", reason="needs the postgres extra")
     admin_url = URL.create(
         "postgresql+asyncpg",
         username=pg_server["user"],

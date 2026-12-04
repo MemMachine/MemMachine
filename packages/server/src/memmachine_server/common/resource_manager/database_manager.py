@@ -935,8 +935,6 @@ class DatabaseManager:
             enable_sqlite_explicit_begin(engine)
             enable_sqlite_foreign_keys(engine)
             if isinstance(conf, SQLiteVecVectorStoreConf):
-                # Already imported by _build_sqlite_vec_vector_store, which
-                # names the sqlite-vec extra if it is missing.
                 from memmachine_server.common.vector_store.sqlite_vec_vector_store import (
                     load_sqlite_vec_extension,
                 )

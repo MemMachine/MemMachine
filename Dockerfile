@@ -26,10 +26,10 @@ ARG GPU="false"
 ARG SCM_VERSION="0.0.0"
 ENV SETUPTOOLS_SCM_PRETEND_VERSION=${SCM_VERSION}
 
-# Extras: the image installs postgres, bedrock and cohere, which the server
-# used to require, alongside qdrant and milvus, and gpu only when GPU=true.
-# It leaves out sqlite-vec and hnswlib: they are in-process stores suited only
-# to single-user setups.
+# Extras: the image is a shared server, so it installs the database and model
+# providers a deployment commonly uses: postgres, qdrant, milvus, bedrock and
+# cohere, plus gpu when GPU=true. Other extras are left out, such as sqlite-vec
+# and hnswlib, in-process stores suited only to single-user setups.
 # Install dependencies into a virtual environment, but NOT the project itself
 RUN --mount=type=cache,target=/root/.cache/uv \
     if [ "$GPU" = "true" ]; then \

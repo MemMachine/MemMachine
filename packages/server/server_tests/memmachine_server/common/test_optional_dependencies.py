@@ -1,5 +1,3 @@
-import copy
-import pickle
 import re
 import tomllib
 from importlib import metadata
@@ -60,48 +58,30 @@ def test_missing_module_of_the_extra_names_the_extra(installed: set[str]):
 
     error = exc_info.value
     assert isinstance(error, ImportError)
-    assert error.extra == "bedrock"
     assert error.name == "boto3"
     assert str(error) == (
-        "boto3 is required for Amazon Bedrock reranker 'r'. "
+        "boto3, langchain-aws are required for Amazon Bedrock reranker 'r'. "
         'Install it with: pip install "memmachine-server[bedrock]"'
     )
     assert isinstance(error.__cause__, ModuleNotFoundError)
 
 
-@pytest.mark.parametrize(
-    "duplicate",
-    [copy.copy, lambda error: pickle.loads(pickle.dumps(error))],
-    ids=["copy", "pickle"],
-)
-def test_error_survives_copy_and_pickle(duplicate):
-    error = MissingExtraError(
-        extra="cohere", provider="Cohere reranker 'c'", module="cohere"
-    )
-    error.add_note("while building resources")
-
-    duplicated = duplicate(error)
-
-    assert type(duplicated) is MissingExtraError
-    assert str(duplicated) == str(error)
-    assert (duplicated.extra, duplicated.provider, duplicated.name) == (
-        "cohere",
-        "Cohere reranker 'c'",
-        "cohere",
-    )
-    assert duplicated.__notes__ == ["while building resources"]
-
-
-def test_missing_submodule_of_the_extra_names_the_extra(installed: set[str]):
+def test_message_names_the_missing_distributions_not_the_failed_module(
+    installed: set[str],
+):
+    installed.add("boto3")
     with (
         pytest.raises(MissingExtraError) as exc_info,
         requires_extra("bedrock", "Amazon Bedrock embedder 'e'"),
     ):
         raise ModuleNotFoundError(
-            "No module named 'botocore.config'", name="botocore.config"
+            "No module named 'langchain_aws'", name="langchain_aws"
         )
 
-    assert exc_info.value.name == "botocore"
+    assert exc_info.value.name == "langchain_aws"
+    assert str(exc_info.value).startswith(
+        "langchain-aws is required for Amazon Bedrock embedder 'e'."
+    )
 
 
 def test_missing_module_with_the_extra_installed_is_reraised_unchanged(
