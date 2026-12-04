@@ -36,8 +36,8 @@ class SessionDataPartitionedStore(PartitionedStore):
     The session data manager as a partitioned store.
 
     Creating a partition writes the partition's record. Purging deletes
-    nothing and returns False. Dropping deletes the record, and the
-    short-term memory summary stored beside it.
+    nothing, so the purge is finished at once. Dropping deletes the record,
+    and the short-term memory summary stored beside it.
     """
 
     def __init__(
@@ -83,9 +83,9 @@ class EpisodePartitionedStore(PartitionedStore):
     The episode store as a partitioned store.
 
     Purging deletes one batch of the episodes stored under the partition's
-    key, and returns whether it found any. When the deployment configures
-    semantic storage, it first deletes the history and citations that
-    semantic memory has for those episodes.
+    key, and the purge is finished once none remain. When the deployment
+    configures semantic storage, it first deletes the history and citations
+    that semantic memory has for those episodes.
     """
 
     def __init__(self, resource_manager: ResourceManagerImpl) -> None:
@@ -127,9 +127,9 @@ class LongTermMemoryPartitionedStore(PartitionedStore):
     Creating a partition creates its event memory partition, when the
     deployment configures event memory. Purging deletes that event memory
     partition by name and, when the partition's record selects declarative
-    memory, the partition's episodes in declarative memory. It returns
-    False. Event memory's own registry and purge rounds delete the event
-    memory partition's data afterward.
+    memory, the partition's episodes in declarative memory. The purge is
+    finished after that one call. Event memory's own registry and purge
+    rounds delete the event memory partition's data afterward.
     """
 
     def __init__(self, resource_manager: ResourceManagerImpl) -> None:
