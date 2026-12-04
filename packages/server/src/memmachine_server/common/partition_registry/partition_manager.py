@@ -191,6 +191,20 @@ class PartitionManager:
         async with self._tracker("delete_partition"):
             await self._partition_registry.unregister(partition_name)
 
+    async def delete_partition_uuid(self, partition_uuid: UUID) -> None:
+        """
+        Delete the partition with a UUID, pending or live.
+
+        The partition is unreachable when this returns, and purge rounds
+        reclaim its records from every store once the retention has passed.
+        Idempotent.
+
+        Args:
+            partition_uuid (UUID): The partition's UUID.
+        """
+        async with self._tracker("delete_partition_uuid"):
+            await self._partition_registry.unregister_uuid(partition_uuid)
+
     async def run_purge_round(self) -> bool:
         """
         Run one purge round on the claimable tombstone that came due first.

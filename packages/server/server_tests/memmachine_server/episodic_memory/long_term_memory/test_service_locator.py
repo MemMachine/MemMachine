@@ -331,7 +331,7 @@ def _event_memory() -> NonCallableMagicMock:
 
 
 def _pending() -> PartitionPendingError:
-    return PartitionPendingError("event_memory", "p", datetime.now(UTC))
+    return PartitionPendingError("event_memory", "p", uuid4(), datetime.now(UTC))
 
 
 @pytest.mark.asyncio

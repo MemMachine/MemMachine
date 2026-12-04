@@ -44,8 +44,7 @@ class Reservation(ABC):
 
     The partition is pending until the reservation is confirmed. `confirm`
     and `cancel` act only on a pending partition. A cancel may follow a
-    confirmation that raised after it committed, and may race a deletion by
-    name.
+    confirmation that raised after it committed, and may race a deletion.
     """
 
     partition_name: str
@@ -81,13 +80,13 @@ class Reservation(ABC):
 
         Raises:
             PartitionAlreadyConfirmedError:
-                If the reservation was confirmed, since only a deletion by
-                name ends a live partition.
+                If the reservation was confirmed, since only `unregister` or
+                `unregister_uuid` ends a live partition.
             PartitionDeletedError:
-                If the partition was canceled already or deleted by name.
+                If the partition was canceled already or deleted.
             Exception:
                 Whatever else `_cancel` raised. A partition whose cancellation
-                committed nothing stays pending until it is deleted by name.
+                committed nothing stays pending until it is deleted.
         """
         cancellation = asyncio.create_task(self._cancel())
         _reservation_cancellations.add(cancellation)
@@ -514,6 +513,35 @@ class PartitionRegistry(ABC):
 
         Args:
             partition_name (str): The name of the partition.
+        """
+        raise NotImplementedError
+
+    async def unregister_uuid(self, partition_uuid: UUID) -> None:
+        """
+        Delete the partition with a UUID, pending or live, and queue its UUID for purge.
+
+        The partition is unreachable when this returns: confirming its
+        reservation and calling its registrations' `require_current` raise
+        PartitionDeletedError. Idempotent.
+
+        Args:
+            partition_uuid (UUID): The partition's UUID.
+        """
+        await self._unregister_uuid(partition_uuid)
+
+    @abstractmethod
+    async def _unregister_uuid(self, partition_uuid: UUID) -> None:
+        """
+        Unregister the partition of the namespace with a UUID, pending or live, and queue its UUID for purge, atomically.
+
+        Called by `unregister_uuid`, concurrently with any other call on any
+        process. The tombstone comes due once the retention has passed since
+        the deletion. Idempotent: racing deletions of one partition queue one
+        tombstone, and a UUID no partition of the namespace has is left as it
+        is. A call that raises either committed both writes or neither.
+
+        Args:
+            partition_uuid (UUID): The partition's UUID.
         """
         raise NotImplementedError
 

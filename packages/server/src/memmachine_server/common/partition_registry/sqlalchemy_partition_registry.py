@@ -381,6 +381,7 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
             raise PartitionPendingError(
                 self._partition_namespace,
                 partition_name,
+                row.partition_uuid,
                 ensure_tz_aware(row.registered_at),
             )
         return row.partition_uuid
@@ -406,6 +407,7 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
             raise PartitionPendingError(
                 self._partition_namespace,
                 row.partition_name,
+                partition_uuid,
                 ensure_tz_aware(row.registered_at),
             )
         return row.partition_name
@@ -465,6 +467,15 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
                 connection,
                 self._partition_namespace,
                 PartitionRow.partition_name == partition_name,
+            )
+
+    @override
+    async def _unregister_uuid(self, partition_uuid: UUID) -> None:
+        async with write_connection(self._engine) as connection:
+            await _unregister_where(
+                connection,
+                self._partition_namespace,
+                PartitionRow.partition_uuid == partition_uuid,
             )
 
     @override
