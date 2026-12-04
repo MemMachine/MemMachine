@@ -862,14 +862,13 @@ class MemMachine:
 
         For a live session, when semantic storage is configured, the
         features of the project's default semantic set and of the
-        organization's default semantic set are deleted first. The session's
-        partition is then unregistered, in one transaction: once this
-        returns, a request that resolves the session key finds no session,
-        and the session key is free. If another request deletes the session
-        while its semantic features are deleted, this returns without
-        unregistering a partition registered under the session key since.
-        The data stored under the partition key is deleted afterward, by the
-        namespace's purge rounds.
+        organization's default semantic set are deleted first. The partition
+        the session key resolved to, pending or live, is then unregistered
+        by its UUID, in one transaction: once this returns, that partition is
+        unreachable. A partition registered under the session key after
+        another request deleted the resolved one is a different session's
+        and stays. The data stored under the partition key is deleted
+        afterward, by the namespace's purge rounds.
 
         Args:
             session_data: Session context providing the session key.
@@ -891,27 +890,20 @@ class MemMachine:
             )
         except ValueError as err:
             raise SessionNotFoundError(session_data.session_key) from err
-        except PartitionPendingError:
-            # The partition is pending. No episode was added to it, so
-            # semantic memory extracted no features from it, and it is
-            # unregistered below.
-            pass
+        except PartitionPendingError as err:
+            # No episode was added to a pending partition, so semantic memory
+            # extracted no features from it.
+            partition_uuid = err.partition_uuid
         else:
             if registration is None:
                 raise SessionNotFoundError(session_data.session_key)
+            partition_uuid = registration.partition_uuid
             semantic_storage = await self._semantic_deletion_storage()
             if semantic_storage is not None:
                 await self._delete_session_semantic_memory(
                     session_data, semantic_storage
                 )
-                try:
-                    await registration.require_current()
-                except PartitionDeletedError:
-                    # Another request deleted the session while its semantic
-                    # features were deleted. A partition registered under the
-                    # session key since is a different session's.
-                    return
-        await partition_manager.delete_partition(session_data.session_key)
+        await partition_manager.delete_partition_uuid(partition_uuid)
 
     async def search_sessions(self, prefix: str = "") -> list[ListedPartition]:
         """

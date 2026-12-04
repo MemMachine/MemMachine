@@ -216,15 +216,17 @@ commits returns what it would have returned just before.
 A delete request first resolves the name, and raises `SessionNotFoundError` when
 no partition has it. For a live partition, when the deployment configures
 semantic storage, the request then deletes the features of two semantic sets
-(see [Semantic memory](#semantic-memory)), and checks that the name still has
-the partition it resolved. When another request deleted that partition
-meanwhile, the request returns without unregistering, because a partition
-registered under the name since is a different one. For a pending partition, the
-request skips the semantic step and the check. Last, the request unregisters the
-name. Unregistering is one transaction in the registry: when it commits,
-resolving the name finds no partition, the name is free, and the registry holds
-a tombstone for the partition's UUID, a record that the data under that UUID's
-key is to be purged.
+(see [Semantic memory](#semantic-memory)). For a pending partition, the request
+skips the semantic step. Last, the request unregisters the partition it
+resolved, by the UUID that the registration carries or that
+`PartitionPendingError` reports, with the partition manager's
+`delete_partition_uuid` (see [Operations](partition_registry.md#operations)).
+Unregistering is one transaction in the registry: when it commits, the
+partition is unreachable, and the registry holds a tombstone for the
+partition's UUID, a record that the data under that UUID's key is to be purged.
+When another request deleted the resolved partition meanwhile and the name was
+registered again, the newer partition carries another UUID and stays
+registered.
 
 When the semantic step raises, the request raises before it unregisters the
 name, and the partition stays registered, with some or all of the two sets'
@@ -344,6 +346,17 @@ That data is therefore deleted after the two retentions, one after the other.
   event memory, MemMachine creates one event memory partition for each
   MemMachine partition and deletes it by name. Event memory's own registry and
   purge rounds then delete that partition's data.
+- **A delete request unregisters the partition it resolved, by its UUID.** The
+  request resolves the name first, to answer `SessionNotFoundError` and to run
+  the semantic step for a live partition. Unregistering by name afterward would
+  unregister whichever partition holds the name by then: when another request
+  deleted the resolved partition and a create request registered the name
+  again in between, that is the newer project, and with semantic storage
+  configured, the request would have deleted the older project's semantic
+  features and the newer project's partition. A project's name comes from its
+  caller and is reused, so the delete request cannot rely on fresh names. The
+  registry's design records why deletion by UUID sits on the registry and the
+  manager beside deletion by name.
 - **A create request and a list report a pending partition as pending, and the
   server sets no time limit on a creation.** A create request under a pending
   partition's name raises `PartitionPendingError`, and the list marks the
