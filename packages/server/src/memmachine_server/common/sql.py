@@ -1,4 +1,4 @@
-"""SQL engine setup and write transactions."""
+"""SQL engine setup, write transactions, and the size of SQLite statements over lists of ids."""
 
 import contextlib
 from collections.abc import AsyncGenerator
@@ -13,6 +13,16 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
 )
 from sqlalchemy.pool import ConnectionPoolEntry, StaticPool
+
+SQLITE_IDS_PER_STATEMENT = 1000
+"""
+The most ids that one statement over a list of ids binds on SQLite.
+
+SQLite refuses a statement that binds more variables than its limit, 32,766
+by default, so a longer list runs as one statement per batch of at most
+this many ids, every batch in the same transaction. A batch this size
+leaves the statement room for its other parameters.
+"""
 
 _BEGIN_IMMEDIATE_OPTION = "memmachine_sqlite_begin_immediate"
 """Execution option asking the begin hook for `BEGIN IMMEDIATE`."""

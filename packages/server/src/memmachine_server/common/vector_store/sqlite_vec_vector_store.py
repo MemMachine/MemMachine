@@ -12,6 +12,7 @@ admits fewer.
 """
 
 from collections.abc import Iterable, Mapping, Sequence
+from itertools import batched
 from typing import ClassVar, override
 from uuid import UUID
 
@@ -22,6 +23,7 @@ from sqlalchemy import (
     Column,
     Integer,
     MetaData,
+    Row,
     Select,
     Table,
     Uuid,
@@ -42,7 +44,11 @@ from memmachine_server.common.data_types import (
     SimilarityMetric,
 )
 from memmachine_server.common.filter.filter_parser import FilterExpr
-from memmachine_server.common.sql import validate_engine_connections, write_session
+from memmachine_server.common.sql import (
+    SQLITE_IDS_PER_STATEMENT,
+    validate_engine_connections,
+    write_session,
+)
 
 from .data_types import (
     QueryMatch,
@@ -267,15 +273,15 @@ class SQLiteVecVectorStorePartition(VectorStorePartition):
         rowid_to_distance: Mapping[int, float],
         score_threshold: float | None,
     ) -> list[QueryMatch]:
-        matched_rowids = list(rowid_to_distance.keys())
-
-        matched_rows = (
-            await session.execute(
-                select(self._records_table.c.uuid, self._records_table.c.rowid).where(
-                    self._records_table.c.rowid.in_(matched_rowids),
+        matched_rows: list[Row[tuple[UUID, int]]] = []
+        for rowid_batch in batched(rowid_to_distance, SQLITE_IDS_PER_STATEMENT):
+            matched_rows.extend(
+                await session.execute(
+                    select(
+                        self._records_table.c.uuid, self._records_table.c.rowid
+                    ).where(self._records_table.c.rowid.in_(rowid_batch))
                 )
             )
-        ).all()
 
         matches: list[QueryMatch] = []
         for row in matched_rows:
@@ -299,38 +305,40 @@ class SQLiteVecVectorStorePartition(VectorStorePartition):
 
     @override
     async def delete(self, *, record_uuids: Iterable[UUID]) -> None:
-        record_uuids = list(record_uuids)
+        # Each UUID once, so no two batches find the same row.
+        record_uuids = set(record_uuids)
         if not record_uuids:
             return
 
         async with write_session(self._create_session) as session:
-            rows = (
-                await session.execute(
-                    select(self._records_table.c.rowid).where(
-                        self._records_table.c.uuid.in_(record_uuids),
-                    )
+            record_rowids: list[int] = []
+            for uuid_batch in batched(record_uuids, SQLITE_IDS_PER_STATEMENT):
+                record_rowids.extend(
+                    (
+                        await session.execute(
+                            select(self._records_table.c.rowid).where(
+                                self._records_table.c.uuid.in_(uuid_batch),
+                            )
+                        )
+                    ).scalars()
                 )
-            ).all()
-            if not rows:
+            if not record_rowids:
                 return
 
-            record_rowids = [row.rowid for row in rows]
-
-            placeholders = ", ".join(
-                f":r{index}" for index in range(len(record_rowids))
-            )
+            # One statement per row, in rowid order: vec0 looks a row up by
+            # `rowid = ?` but scans the whole table for `rowid IN (...)`, and
+            # deletes rows faster in rowid order.
             await session.execute(
-                text(
-                    f"DELETE FROM [{self._vector_table_name}] WHERE rowid IN ({placeholders})"
-                ),
-                {f"r{index}": row_id for index, row_id in enumerate(record_rowids)},
+                text(f"DELETE FROM [{self._vector_table_name}] WHERE rowid = :rowid"),
+                [{"rowid": rowid} for rowid in sorted(record_rowids)],
             )
 
-            await session.execute(
-                delete(self._records_table).where(
-                    self._records_table.c.uuid.in_(record_uuids),
+            for uuid_batch in batched(record_uuids, SQLITE_IDS_PER_STATEMENT):
+                await session.execute(
+                    delete(self._records_table).where(
+                        self._records_table.c.uuid.in_(uuid_batch),
+                    )
                 )
-            )
 
 
 def load_sqlite_vec_extension(engine: AsyncEngine) -> None:

@@ -4,14 +4,17 @@ import asyncio
 import math
 import sqlite3
 from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+import aiosqlite
 import pytest
 import pytest_asyncio
 from pydantic import ValidationError
-from sqlalchemy import inspect, select
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy import func, inspect, select
+from sqlalchemy import table as sql_table
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from memmachine_server.common.data_types import PropertyType, SimilarityMetric
 from memmachine_server.common.filter.filter_parser import (
@@ -21,7 +24,10 @@ from memmachine_server.common.filter.filter_parser import (
     Not,
     Or,
 )
-from memmachine_server.common.sql import enable_sqlite_explicit_begin
+from memmachine_server.common.sql import (
+    SQLITE_IDS_PER_STATEMENT,
+    enable_sqlite_explicit_begin,
+)
 from memmachine_server.common.vector_store.data_types import (
     Record,
     VectorStoreSchema,
@@ -1164,6 +1170,106 @@ class TestPartitionResources:
         await partition.upsert(records=[record])
 
         assert set(await _stored(partition)) == {record.uuid}
+
+
+# ── More records than one statement can bind ──
+
+_VARIABLE_LIMIT = SQLITE_IDS_PER_STATEMENT + 100
+"""The variable limit of `_engine_with_variable_limit`'s connections: a batch of ids, with room for a statement's other parameters."""
+
+
+def _engine_with_variable_limit(db_path: Path) -> AsyncEngine:
+    """
+    An engine whose connections refuse a statement that binds more than `_VARIABLE_LIMIT` variables.
+
+    SQLite's default limit is 32,766; lowering it lets a test cross it with
+    about a thousand records.
+    """
+
+    def connect() -> sqlite3.Connection:
+        connection = sqlite3.connect(db_path)
+        connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, _VARIABLE_LIMIT)
+        return connection
+
+    async def create_connection() -> aiosqlite.Connection:
+        return await aiosqlite.Connection(connect, iter_chunk_size=64)
+
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{db_path}",
+        async_creator=create_connection,
+        # A many-row INSERT binds every column of a page of rows in one
+        # statement; a page this size stays under the limit.
+        insertmanyvalues_page_size=100,
+    )
+    enable_sqlite_explicit_begin(engine)
+    load_sqlite_vec_extension(engine)
+    return engine
+
+
+@pytest_asyncio.fixture
+async def limited_partition(tmp_path):
+    engine = _engine_with_variable_limit(tmp_path / "test.db")
+    vector_store = SQLiteVecVectorStore(_params(engine))
+    await vector_store.prepare()
+    await vector_store.startup()
+    yield await _created(vector_store)
+    await vector_store.shutdown()
+    await engine.dispose()
+
+
+def _distinct_records(count: int) -> list[Record]:
+    """Records whose vectors all point in different directions."""
+    return [
+        _make_record(vector=_normalize([math.cos(index), math.sin(index), 1.0]))
+        for index in range(count)
+    ]
+
+
+async def _vector_count(partition: SQLiteVecVectorStorePartition) -> int:
+    """The number of vectors the partition's vec0 table holds."""
+    async with partition._create_session() as session:
+        return (
+            await session.execute(
+                select(func.count()).select_from(
+                    sql_table(partition._vector_table_name)
+                )
+            )
+        ).scalar_one()
+
+
+class TestMoreRecordsThanOneStatementCanBind:
+    """A call over more records than one statement can bind runs as several statements."""
+
+    @pytest.mark.asyncio
+    async def test_a_query_returns_more_matches_than_one_statement_can_bind(
+        self, limited_partition
+    ):
+        records = _distinct_records(_VARIABLE_LIMIT + 1)
+        await limited_partition.upsert(records=records)
+
+        [result] = await limited_partition.query(
+            query_vectors=[records[0].vector], limit=len(records)
+        )
+
+        assert sorted(match.record_uuid for match in result.matches) == sorted(
+            record.uuid for record in records
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_delete_removes_every_record(self, limited_partition):
+        records = _distinct_records(_VARIABLE_LIMIT + 1)
+        await limited_partition.upsert(records=records)
+        record_uuids = [record.uuid for record in records]
+
+        # Every UUID twice, its copies a whole list apart.
+        await limited_partition.delete(record_uuids=record_uuids + record_uuids)
+
+        assert await _stored(limited_partition) == {}
+        assert await _vector_count(limited_partition) == 0
+        [result] = await limited_partition.query(
+            query_vectors=[records[0].vector], limit=len(records)
+        )
+        assert result.matches == []
 
 
 @pytest.mark.asyncio
