@@ -72,9 +72,10 @@ from .utils import (
 from .vector_search_engine import VectorSearchEngine
 from .vector_store import VectorStore, VectorStoreParams, VectorStorePartition
 
-# Leave room for partition identifiers and UPDATE values below SQLite's
-# historical 999-variable limit.
-_SQL_ID_BATCH_SIZE = 900
+# Maximum number of values bound in a single `IN (...)` clause, leaving room
+# for the statement's other parameters below SQLite's historical 999-variable
+# limit.
+_MAX_IN_LIST_SIZE = 900
 
 
 class IndexLoadError(RuntimeError):
@@ -386,7 +387,7 @@ class SQLiteVectorStorePartition(VectorStorePartition):
             await self._search_engine.add(engine_vectors)
 
             async with write_session(self._create_session) as session:
-                for batch in batched(engine_vectors, _SQL_ID_BATCH_SIZE):
+                for batch in batched(engine_vectors, _MAX_IN_LIST_SIZE):
                     await session.execute(
                         update(_PendingOperationRow)
                         .where(
@@ -466,7 +467,7 @@ class SQLiteVectorStorePartition(VectorStorePartition):
     ) -> list[QueryMatch]:
         async with self._create_session() as session:
             matched_rows = []
-            for batch in batched(row_id_to_score, _SQL_ID_BATCH_SIZE):
+            for batch in batched(row_id_to_score, _MAX_IN_LIST_SIZE):
                 fetch_records = select(
                     self._records_table.c.uuid, self._records_table.c.row_id
                 ).where(
@@ -502,7 +503,7 @@ class SQLiteVectorStorePartition(VectorStorePartition):
 
         async with write_session(self._create_session) as session:
             rows = []
-            for batch in batched(record_uuids, _SQL_ID_BATCH_SIZE):
+            for batch in batched(record_uuids, _MAX_IN_LIST_SIZE):
                 rows.extend(
                     (
                         await session.execute(
@@ -542,7 +543,7 @@ class SQLiteVectorStorePartition(VectorStorePartition):
                 ],
             )
 
-            for batch in batched(record_uuids, _SQL_ID_BATCH_SIZE):
+            for batch in batched(record_uuids, _MAX_IN_LIST_SIZE):
                 await session.execute(
                     delete(self._records_table).where(
                         self._records_table.c.uuid.in_(batch),
@@ -551,7 +552,7 @@ class SQLiteVectorStorePartition(VectorStorePartition):
 
         await self._search_engine.remove(record_row_ids)
         async with write_session(self._create_session) as session:
-            for batch in batched(record_row_ids, _SQL_ID_BATCH_SIZE):
+            for batch in batched(record_row_ids, _MAX_IN_LIST_SIZE):
                 await session.execute(
                     update(_PendingOperationRow)
                     .where(
@@ -757,7 +758,7 @@ class SQLiteVectorStore(VectorStore):
             await search_engine.add(upserted_vectors)
 
         async with write_session(self._create_session) as session:
-            for batch in batched(all_row_ids, _SQL_ID_BATCH_SIZE):
+            for batch in batched(all_row_ids, _MAX_IN_LIST_SIZE):
                 await session.execute(
                     update(_PendingOperationRow)
                     .where(
