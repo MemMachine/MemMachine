@@ -350,9 +350,11 @@ async def test_an_add_job_claim_holds_its_lease(sqlalchemy_engine):
     assert not await first.renew(lease_seconds=LEASE_SECONDS)
     assert await second.renew(lease_seconds=LEASE_SECONDS)
 
-    # Completing the abandoned claim deletes the job: its record is processed.
+    # The abandoned claim's completion changes nothing; the latest claim's
+    # deletes the job.
     await first.complete()
-    assert not await second.renew(lease_seconds=LEASE_SECONDS)
+    assert await second.renew(lease_seconds=LEASE_SECONDS)
+    await second.complete()
     assert await _count(store, AddJobRow) == 0
 
 

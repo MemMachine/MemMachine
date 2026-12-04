@@ -29,10 +29,11 @@ class AddJobClaim(ABC):
 
     The consumer processes the ingot's record, renewing the claim right
     before each of its writes, and the claim's holder then ends it with
-    `complete`, or with `fail` and what the processing raised. Each claim
-    counts an attempt on the job. A claim never ended keeps its attempt, and
-    its job is claimable again once the claim's lease, and then the backoff,
-    have passed.
+    `complete`, or with `fail` and what the processing raised. A renewal or
+    an end takes effect only while the claim is the latest on its job; any
+    other changes nothing. Each claim counts an attempt on the job. A claim
+    never ended keeps its attempt, and its job is claimable again once the
+    claim's lease, and then the backoff, have passed.
 
     Attributes:
         partition_uuid (UUID):
@@ -71,10 +72,10 @@ class AddJobClaim(ABC):
     @abstractmethod
     async def complete(self) -> None:
         """
-        Delete the job, once the consumer has processed the record.
+        Delete the job, once the consumer has processed the record, if the claim is the latest on its job.
 
-        A claim that outlasted its lease deletes the job too: the record is
-        processed, whichever claim processed it.
+        A claim that outlasted its lease and was taken over deletes nothing,
+        and the claim that took over processes the record again.
         """
         raise NotImplementedError
 

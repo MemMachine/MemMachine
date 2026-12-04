@@ -1130,7 +1130,7 @@ class _SQLAlchemyAddJobClaim(AddJobClaim):
             self.settings.tracker("complete_add_job_claim"),
             write_connection(self.settings.engine) as connection,
         ):
-            await connection.execute(delete(AddJobRow).where(self._job()))
+            await connection.execute(delete(AddJobRow).where(self._latest_claim()))
 
     @override
     async def fail(self, error: Exception) -> None:
@@ -1173,17 +1173,14 @@ class _SQLAlchemyAddJobClaim(AddJobClaim):
                 AddJobRow.__tablename__,
             )
 
-    def _job(self) -> ColumnElement[bool]:
-        """The claim's job."""
+    def _latest_claim(self) -> ColumnElement[bool]:
+        """The claim's job, while the claim is the latest on it."""
         return and_(
             AddJobRow.partition_uuid == self.partition_uuid,
             AddJobRow.incarnation_uuid == self.record.incarnation_uuid,
             AddJobRow.consumer_name == self.consumer_name,
+            AddJobRow.claim_generation == self.claim_generation,
         )
-
-    def _latest_claim(self) -> ColumnElement[bool]:
-        """The claim's job, while the claim is the latest on it."""
-        return and_(self._job(), AddJobRow.claim_generation == self.claim_generation)
 
 
 @dataclass(frozen=True)

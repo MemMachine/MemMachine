@@ -215,8 +215,10 @@ before each write to its own stores and writes nothing more once a renewal
 returns False. A renewal holds while the claim is the latest on its job and
 the job exists; a deletion of the ingot deletes the job, so the deletion
 either takes effect after a renewal that returned True, or makes the
-renewal return False. A completion deletes the job whichever claim did the
-work, so a claim that outlasted its lease and finished still counts.
+renewal return False. A renewal, completion, or failure takes effect only
+while its claim is the latest on the job: a claim that outlasted its lease
+and was taken over changes nothing, and the claim that took over processes
+the record again.
 
 A claim that fails backs off, doubling from a base up to a maximum. A claim
 never ended keeps its attempt, and its job is claimable again once the lease
@@ -393,11 +395,10 @@ are all the store's.
 - **The claim protocol lives in the runner.** Every consumer gets the same
   claim, renewal, completion, and failure handling, and implements only
   `add` and `delete`.
-- **Completing an add job is unfenced; a delete job's ends are fenced.** A
-  completed add means the record is processed, whichever claim processed it;
-  redoing it would repeat the consumer's processing. A delete
-  job's first-pass record moves its schedule, so only the latest claim may
-  write it.
+- **Every renewal and end of a claim acts only under the latest claim.** One
+  rule covers both kinds of job. Its cost is repeated processing when a
+  claim outlasts its lease, which a lease longer than the processing keeps
+  rare.
 - **Properties beside opaque content.** They are typed values kept in the
   clear, so a filter can read them without decoding the content, and the
   content can change its model without changing them.
