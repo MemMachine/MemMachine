@@ -115,6 +115,21 @@ async def test_a_partition_is_created_in_the_store_while_pending_then_confirmed(
 
 
 @pytest.mark.asyncio
+async def test_resolve_partition_uuid_returns_the_live_partition_with_the_uuid(
+    registry, manager
+):
+    partition_uuid = await _created(manager, registry)
+
+    registration = await manager.resolve_partition_uuid(partition_uuid)
+
+    assert registration is not None
+    assert (registration.partition_name, registration.partition_uuid) == (
+        NAME,
+        partition_uuid,
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "partition_name",
     ["", "nul\x00", "x" * 256, "ü" * 128],
@@ -816,3 +831,20 @@ async def test_racing_creations_and_deletions_leave_each_created_partition_live_
     dropped = {call.args[0] for call in store.drop_partition.await_args_list}
     assert dropped == queued
     assert await _queued(registry) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_partition_is_listed_from_its_creation_to_its_deletion(manager):
+    await manager.create_partition(NAME)
+    await manager.create_partition("q")
+
+    listed = await manager.list_partitions(limit=100)
+    assert [(partition.partition_name, partition.live) for partition in listed] == [
+        (NAME, True),
+        ("q", True),
+    ]
+
+    await manager.delete_partition(NAME)
+
+    listed = await manager.list_partitions(limit=100)
+    assert [partition.partition_name for partition in listed] == ["q"]

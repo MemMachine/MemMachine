@@ -62,31 +62,32 @@ reserving its name and confirming it, and purges a deleted partition from
 every store under a claim on its tombstone. The registry is the catalog
 alone: it holds names, UUIDs, and tombstones, calls no other code, and holds
 none of the owner's resources, so an owner may partition stores or any other
-resource by its UUIDs. The registry addresses partitions by name, and the
-stores address them by UUID.
+resource by its UUIDs. The registry addresses partitions by name, except
+`resolve_uuid`, which looks a live partition up by its UUID, and the stores
+address them by UUID.
 
 ### Roles
 
 - **The registry** belongs to one *partition namespace*: a scope of partition
   names, chosen by whoever builds the namespace's owner and shared by every
   process serving it. It arbitrates creation, answers a live partition's
-  registration, makes deletion one transaction, queues each deleted partition
-  as a tombstone, and hands out claims on due tombstones under leases, with
-  backoff. It knows partition names, UUIDs, and
-  tombstones, and nothing of the stores. `PartitionRegistry`
-  (`common/partition_registry/`) is the ABC; its by-name methods check the
-  name and run the catalog steps an implementation supplies, and
-  `SQLAlchemyPartitionRegistry` is its one implementation. It supports
+  registration by its name or its UUID, lists the namespace's partitions by name
+  prefix, makes deletion one transaction, queues each deleted partition as a
+  tombstone, and hands out claims on due tombstones under leases, with backoff.
+  It knows partition names, UUIDs, and tombstones, and nothing of the stores.
+  `PartitionRegistry` (`common/partition_registry/`) is the ABC; its by-name
+  methods check the name and run the catalog steps an implementation supplies,
+  and `SQLAlchemyPartitionRegistry` is its one implementation. It supports
   PostgreSQL and SQLite 3.35 or newer (for `RETURNING`), and its params refuse
   any other dialect or an older SQLite.
-- **The partition manager** (`PartitionManager`) is a namespace's partitions
-  in every store that holds them. It creates a partition (reserve, create in
-  every store, confirm or cancel), resolves and deletes partitions by name,
-  and runs purge rounds (claim a tombstone, purge from every store, drop once
-  no store finds records, and end the claim). Each step runs on every store
-  at once: every store finishes, each error is logged, and the first is
-  raised, so the stores that answer keep their progress while another is
-  down.
+- **The partition manager** (`PartitionManager`) is a namespace's partitions in
+  every store that holds them. It creates a partition (reserve, create in every
+  store, confirm or cancel), resolves partitions by name or by UUID, deletes
+  them by name, lists them by name prefix, and runs purge rounds (claim a
+  tombstone, purge from every store, drop once no store finds records, and end
+  the claim). Each step runs on every store at once: every store finishes, each
+  error is logged, and the first is raised, so the stores that answer keep their
+  progress while another is down.
 - **The owner** is the memory system. It holds its stores and the
   namespace's registry, builds its partition manager over them, creates,
   gets, and deletes partitions by name through the manager, builds its handle
@@ -147,6 +148,11 @@ class PartitionRegistry(ABC):
     async def startup(self) -> None: ...
     async def reserve(self, partition_name: str) -> Reservation: ...
     async def resolve(self, partition_name: str) -> Registration | None: ...
+    async def resolve_uuid(self, partition_uuid: UUID) -> Registration | None: ...
+
+    async def list_partitions(
+        self, *, limit: int, prefix: str = "", after: str | None = None
+    ) -> list[ListedPartition]: ...
     async def unregister(self, partition_name: str) -> None: ...
     async def claim_tombstone(self) -> TombstoneClaim | None: ...
 
@@ -154,9 +160,13 @@ class PartitionRegistry(ABC):
     # claim_tombstone.
     async def _reserve(self, partition_name: str) -> Reservation: ...
     async def _resolve(self, partition_name: str) -> UUID | None: ...
+    async def _resolve_uuid(self, partition_uuid: UUID) -> str | None: ...
     def _registration(
         self, partition_name: str, partition_uuid: UUID
     ) -> Registration: ...
+    async def _list_partitions(
+        self, prefix: str, after: str | None, limit: int
+    ) -> list[ListedPartition]: ...
     async def _unregister(self, partition_name: str) -> None: ...
 
 
@@ -167,6 +177,10 @@ class Reservation:  # partition_name, partition_uuid
 
 class Registration:  # partition_name, partition_uuid
     async def require_current(self) -> None: ...
+
+
+class ListedPartition:  # partition_name, partition_uuid, live
+    ...
 
 
 class TombstoneClaim:  # partition_uuid
@@ -189,6 +203,13 @@ class PartitionManager:
     ) -> None: ...
     async def create_partition(self, partition_name: str) -> None: ...
     async def resolve_partition(self, partition_name: str) -> Registration | None: ...
+    async def resolve_partition_uuid(
+        self, partition_uuid: UUID
+    ) -> Registration | None: ...
+
+    async def list_partitions(
+        self, *, limit: int, prefix: str = "", after: str | None = None
+    ) -> list[ListedPartition]: ...
     async def delete_partition(self, partition_name: str) -> None: ...
     async def run_purge_round(self) -> bool: ...
 ```
@@ -215,15 +236,16 @@ first write.
 
 ### Handles
 
-The registry is addressed by partition name. What acts on one partition is a
-handle bound to its UUID: the reservation a creation holds, a registration,
-or the claim a purge round holds.
+The registry is addressed by partition name, except `resolve_uuid`, which looks
+a live partition up by its UUID. What acts on one partition is a handle bound to
+its UUID: the reservation a creation holds, a registration, or the claim a purge
+round holds.
 
 | Object | Operations | Answered by |
 |---|---|---|
-| `PartitionRegistry` | `reserve`, `resolve`, `unregister` (by name), `claim_tombstone` | |
+| `PartitionRegistry` | `reserve`, `resolve`, `unregister` (by name), `resolve_uuid` (by UUID), `list_partitions` (by name prefix), `claim_tombstone` | |
 | `Reservation` | `confirm`, `cancel` | `reserve` |
-| `Registration` | `require_current` | `resolve` |
+| `Registration` | `require_current` | `resolve`, `resolve_uuid` |
 | `TombstoneClaim` | `complete`, `progress`, `fail` | `claim_tombstone` |
 
 - **Why handles.** Every operation on one partition needs its UUID:
@@ -263,19 +285,19 @@ or the claim a purge round holds.
   cancel), the stale handle for everyone else (`require_current`,
   `PartitionDeletedError`), and a leased work queue for a purge round (claim,
   then complete, progress, or fail).
-- **Why no state fields.** A handle's fields (partition name and UUID) belong
-  to its partition and never change. Whether the partition is pending, live,
-  or deleted changes under every holder: a `live` field would be a snapshot,
-  made stale by the creation's own `confirm`. The state is conveyed instead
-  by the outcome of each call. `resolve` answers a registration or `None`, or
-  raises when the partition is pending, and `require_current` raises once it
-  is deleted. `resolve` and `require_current` each read the registry once, so
-  getting a partition takes one round trip to the registry, and each fence
-  check takes another.
-- **What each part gains.** The registry's public operations on a partition
-  are all addressed by name. An owner's handle on a tenant is built from one
-  registration and its stores' handles on the registration's UUID, and its
-  fence is one call.
+- **Why no state fields.** A handle's fields (partition name and UUID) belong to
+  its partition and never change. Whether the partition is pending, live, or
+  deleted changes under every holder: a `live` field would be a snapshot, made
+  stale by the creation's own `confirm`. The state is conveyed instead by the
+  outcome of each call. `resolve` and `resolve_uuid` answer a registration or
+  `None`, or raise when the partition is pending, and `require_current` raises
+  once it is deleted. `resolve`, `resolve_uuid`, and `require_current` each read
+  the registry once, so getting a partition takes one round trip to the
+  registry, and each fence check takes another.
+- **What each part gains.** The registry's public operations on a partition are
+  addressed by name, except the lookup `resolve_uuid`. An owner's handle on a
+  tenant is built from one registration and its stores' handles on the
+  registration's UUID, and its fence is one call.
 
 ### Names and UUIDs
 
@@ -284,13 +306,23 @@ store addresses its partitions by UUID. The registry's by-name operations
 refuse an invalid name with `ValueError` before reading or writing anything,
 so no backend sees one. A caller's identifier, such as a session id, can be
 the partition name as it is; the server hashes a session id that is not a
-valid name.
+valid name. Work that holds a partition's UUID and no name, such as work over
+records a store keeps under the UUID, checks that the partition is live with
+`resolve_uuid`.
 
 Deletion is by name: `unregister` removes whichever partition holds the name
 when it runs. A memory system's lifecycle is its own, tied to no caller's
 lifecycle, so a caller that must delete one particular partition names each
 of its partitions with an id it mints, such as a server's session id, and
 never reuses a name.
+
+Names are compared and sorted by their UTF-8 bytes, so the names that start with
+the same string are adjacent in that order. An owner can therefore group its
+partitions by giving every partition of a group a name that starts with the
+group's prefix: a string that the names of no other group start with. One way to
+build such prefixes is a group key followed by a delimiter, a character that no
+group key contains. The owner lists a group's partitions by the group's prefix
+(see [`list_partitions`](#operations)).
 
 A setting that belongs to one partition is kept by the store that reads it,
 and the registry stores none: the segment store records its payload codec
@@ -307,9 +339,9 @@ namespace, keeps the schema static.
 
 | Column | Type | Role |
 |---|---|---|
-| `partition_namespace`, `partition_name` | string, primary key | The name's place. The primary key arbitrates creation. |
-| `partition_uuid` | UUID, unique | The partition registered under the name. Its records carry it. |
-| `live` | boolean | Whether the partition's reservation is confirmed. A pending partition holds its name; only a live one is answered. |
+| `partition_namespace`, `partition_name` | string, primary key | The name's place. The primary key arbitrates creation, and `list_partitions` reads a contiguous run of it. `partition_name` is sorted by its UTF-8 bytes: PostgreSQL needs the `C` collation on the column for that, and SQLite's default collation already compares bytes. |
+| `partition_uuid` | UUID, unique | The partition registered under the name. Its records carry it, and `resolve_uuid` finds the partition by it. |
+| `live` | boolean | Whether the partition's reservation is confirmed. A pending partition holds its name; `resolve` and `resolve_uuid` answer only a live one, and `list_partitions` returns both. |
 | `registered_at` | timestamp | When the partition was registered, on the database clock. An operator finds a partition stuck pending by it, and getting a pending partition reports it. |
 
 `partition_registry_gc`, the purge queue, one row per deleted partition (its
@@ -362,6 +394,15 @@ the UUID only when the partition was deleted after the read and dropped from
 that store; the owner then answers `None`, since no partition held the name
 once the deletion committed.
 
+**`resolve_uuid(partition_uuid)`** reads the row that carries the UUID in the
+registry's namespace once (`_resolve_uuid`) and answers as `resolve` does: a
+`Registration` for a live partition, `None` when no row of the namespace carries
+the UUID, and `PartitionPendingError` for a pending partition. A UUID is carried
+by one partition from its reservation to its deletion, so the UUID of a deleted
+partition resolves to `None` even when a partition has been registered under its
+name since. It is how work that holds a partition's UUID and no name checks that
+the partition is live and gets a handle on it.
+
 **`Registration.require_current()`** reads the row under the registration's
 name and raises `PartitionDeletedError` unless it carries the registration's
 UUID. It is how a handle is fenced (see [Fencing](#fencing)).
@@ -390,6 +431,49 @@ the first:
 
 When the conditional write matches nothing, a read in the same transaction
 tells a live partition from a gone one.
+
+**`list_partitions(*, limit, prefix, after) -> list[ListedPartition]`**
+(`_list_partitions`). Returns the namespace's registered partitions, pending and
+live, whose names start with `prefix`, sorted by their names' UTF-8 bytes. When
+`after` is given, only partitions whose names sort after it are returned. When
+more than `limit` partitions qualify, the first `limit` in that order are
+returned. Each `ListedPartition` holds a partition's name, its UUID, and whether
+the partition was live at the moment of the call's query.
+
+A call runs one query. Sorted by their bytes, the names that start with a prefix
+are one contiguous range of the primary key, which this document calls the
+prefix's range. The range begins at the prefix. It stops before the prefix's
+range end: the first string that sorts after every string starting with the
+prefix. A prefix that is empty, or that consists only of the highest code point,
+has no range end, and its range runs to the namespace's last name. The query
+selects the names of the range, or only those that sort after `after`, in order,
+and stops at `limit` of them.
+
+`prefix` is the empty string or a string that is valid as a partition name.
+Every name starts with the empty string, so the empty prefix selects every
+partition. Every non-empty string that a partition name starts with is itself
+valid as a partition name, so the registry validates a non-empty prefix as a
+partition name. A name has a maximum length, which a group's prefix and the rest
+of the name share, and the owner decides how long its prefixes are.
+
+`limit` has no default. A call raises `ValueError`, before it runs its query,
+when `limit` is negative, when `prefix` is neither empty nor valid as a
+partition name, or when `after` is not valid as a partition name.
+
+A caller that wants more partitions than its limit makes a listing: a sequence
+of calls with the same prefix and a positive limit, in which each call passes
+the last name the previous call returned as `after`. That name is the listing's
+cursor. The registry keeps nothing between calls, so a cursor has no expiry, and
+it works after the partition it names is deleted. A caller can begin a listing
+with any valid name as `after`. A listing has ended once a call returns fewer
+partitions than its limit.
+
+Each call returns the registry as it was at one moment, and two calls of a
+listing can see different moments. Take a partition whose name has the prefix
+and sorts after the first call's `after`. If it stays registered from the
+listing's first call to its last call, exactly one of the calls returns it. If
+it is registered or deleted between two of the listing's calls, the listing may
+or may not return it.
 
 **`claim_tombstone()`** and the claim's `complete`, `progress`, and `fail` are
 described in [Deletion and purge](#deletion-and-purge) and
@@ -642,10 +726,85 @@ differs where a store is remote:
   creation taking back its own. A memory system's lifecycle is tied to no
   caller's lifecycle, which keeps it composable; a caller that needs to
   delete one particular partition mints a fresh name for each.
+- **One lookup is addressed by UUID.** Work that holds a partition's UUID and no
+  name, such as work over records a store keeps under the UUID, needs to know
+  whether that partition is live. `resolve_uuid` answers the same handle
+  `resolve` answers, so the UUID is bound once there too, and it only reads, so
+  it gives no caller a way to write by UUID.
 - **Only creation creates.** Getting a pending partition does no work on it: a
   caller that gets or creates waits for it. A creation that stopped part way
   stays pending until its caller deletes the name: the registry offers the
   deletion and holds no policy on when to give up.
+- **`list_partitions` selects partitions by name prefix, and by nothing else.**
+  The registry is the one place that records every registered partition. The
+  transaction that reserves a name writes the partition's row, and the
+  transaction that unregisters the name deletes the row. `list_partitions` reads
+  those rows, so it can return every registered partition, pending or live. An
+  index of the partitions that is kept anywhere else is written in a transaction
+  of its own, so it can differ from the registry.
+  [Alternatives considered](#alternatives-considered) describes two such
+  indexes: one that a store of the namespace keeps, and one that each owner
+  keeps on top of the registry. A prefix is a string the owner chooses, so the
+  registry needs no knowledge of what a name means, and `list_partitions` works
+  for any owner's way of grouping. Selecting by something other than the name,
+  such as an attribute that an owner keeps for each partition, needs data the
+  registry does not hold. An owner with that need would keep a table of that
+  data and call `resolve` with each name it finds there.
+- **`list_partitions` returns pending partitions as well as live ones.** A
+  pending partition keeps its name reserved until it is deleted. The caller that
+  started the creation, or an operator, decides whether the creation was
+  abandoned, and then deletes the partition. Deleting it takes its name, and
+  `list_partitions` is where they find the name.
+- **A hierarchy of partitions would need only `list_partitions` from the
+  registry.** Suppose an owner wants groups of partitions that it deletes as a
+  unit. It can register each group as a partition in one namespace, and register
+  the group's members in a second namespace, under names that start with the
+  text of the group partition's UUID. Every UUID's text has the same length, so
+  that text is the group's prefix as it is. A request would reach a member by
+  resolving the group's name to the group's UUID and building the member's name
+  from it. Unregistering the group's name is one transaction. After it,
+  resolving the group's name finds no partition, so no request can build a
+  member's name, and every member is unreachable at once. The members would then
+  be deleted by a store of the groups' namespace. When a purge round purges a
+  group's UUID from that store, the store would call `list_partitions` on the
+  members' namespace with the UUID's text as the prefix, delete each member
+  returned, and repeat until a call returns no members. Every call would start
+  at the prefix, so the store would also find a member whose creation was
+  running when the group was deleted. A group created again under the same name
+  gets a different UUID, so the store's calls for the old UUID would return none
+  of the new group's members. A deeper hierarchy repeats the same arrangement,
+  and the registry stores nothing about it.
+- **A call's result is bounded by its limit.** Every call passes a limit and
+  returns at most that many partitions. The query asks only for names inside the
+  prefix's range, in the order of the primary key, so the database can answer it
+  from the primary key without reading the rest of the namespace. The database's
+  planner chooses how to run the query. Measured on PostgreSQL 18 with 600,000
+  to 800,000 partitions, it read the first `limit` rows of the range in order,
+  or, when it expected the range to hold few rows, the whole range, which it
+  then sorted. A call returns fewer partitions than its limit only when no
+  partitions remain in its range after the ones it returned.
+- **The order of names is declared on the name column.** `list_partitions`
+  computes a prefix's range in the order of the names' UTF-8 bytes and reads
+  that range from the primary key, so the primary key has to be in that order.
+  On PostgreSQL the column is declared with the `C` collation, and the primary
+  key's index and every comparison of names use it. On a name column that has
+  another collation, the names with a prefix are not one range of the primary
+  key, and `list_partitions` returns wrong results. Measured on PostgreSQL 18
+  with the column in the database's collation, `en_US.utf8`, one call returned
+  none of the names with its prefix, and another returned a name without its
+  prefix. `prepare` leaves a table that exists as it is.
+- **A `ListedPartition` is data, not a handle.** It reports whether the
+  partition was live at the moment of the query that read it, and it has no
+  operations. A caller that acts on a listed partition passes the partition's
+  name to the registry's other operations.
+- **Whether a partition is live is a boolean**, in the table and in a
+  `ListedPartition`. It records one fact: whether the partition's reservation
+  has been confirmed. A registered partition is pending before the confirmation
+  and live after it. Unregistering a partition is one transaction, so no query
+  sees a partition part way through its deletion, and no third value is needed
+  for one. How available a live partition is, for example suspended or moved to
+  colder storage, would be a different fact with a column and a field of its
+  own.
 - **`prepare` creates the registry's tables when missing**, as every store's
   `prepare` creates its own durable resources idempotently; `startup`
   creates nothing.
@@ -743,19 +902,123 @@ differs where a store is remote:
   name does not.
 - **Getting by a lookup and a separate liveness read.** Getting would take
   two reads of the registry instead of one.
+- **Keeping a partition's name beside its UUID in each store's records**, as a
+  Kubernetes owner reference keeps an owner's name and UID, and the garbage
+  collector reads the owner by name and compares UIDs. Every store would then
+  hold names, which stores otherwise never do, and would keep them only for this
+  check.
 - **The UUID as the only identifier**, with names resolved elsewhere. Callers
   address partitions by name, so the name lookup has to be arbitrated
   somewhere; the primary key on `(partition_namespace, partition_name)` is that
   place.
+- **Returning the whole namespace, with no prefix, cursor, or limit.** Every
+  call would read every name of the namespace, even when its caller wants a few
+  of them, and the caller could not bound the size of the result.
+- **An index that a store of the namespace keeps.** The store would write a
+  partition's entry in its create step and delete the entry in its drop, so the
+  index would be created and deleted by the same steps as the rest of the
+  partition's data. A store's create step runs after the registry has reserved
+  the partition's name. The entry cannot be written earlier: the registry mints
+  the partition's UUID in the reservation, and a store is called with that UUID.
+  A creation that stops between the reservation and that step leaves a pending
+  partition that has no entry. No read of the index returns that partition,
+  although the partition keeps its name reserved until it is deleted, so the
+  caller or operator who would delete it cannot find its name there. In a
+  hierarchy, the store that deletes a group's members would not find that
+  member, and the member would outlive its group.
+- **An index that each owner keeps on top of the registry:** a table of its
+  partitions' names that the owner writes itself, apart from the partition
+  manager's steps. Such a table can be kept complete and accurate, with three
+  mechanisms. The owner writes a partition's row before it reserves the
+  partition's name, so that the table has pending partitions. The owner checks
+  every row against the registry on each read, so that a read returns only
+  registered partitions. The owner deletes a row after its partition is deleted.
+  The table can also hold whatever else the owner selects by, such as an
+  attribute or a creation time, which a name prefix cannot express. Every owner
+  that lists its partitions would build the table and all three mechanisms. In a
+  hierarchy, every level would build them, and the store that deletes a group's
+  members would find the members in that table, so a member that the table lacks
+  would outlive its group. A registry operation that resolves many names in one
+  call would reduce the number of registry reads such an owner makes on each
+  read of its table. The owner would build and maintain the table all the same.
+  `list_partitions` gives an owner that selects by name a complete list without
+  the table or its mechanisms, and an owner that selects by something else can
+  keep such a table beside it.
+- **A group column beside the namespace**, with partitions listed by equality on
+  it. This needs no prefix matching. It gives every owner exactly one level of
+  grouping, whereas a prefix supports any number of levels without a column.
+- **A cursor that pins a snapshot**, so that every call of a listing sees the
+  registry as it was at the same moment. The registry would keep the old version
+  of every row that changes for as long as a listing can continue, and a cursor
+  would stop working when the registry discards those versions.
+- **Matching the prefix with a pattern** (`LIKE`). PostgreSQL turns a prefix
+  pattern into a range of the primary key, as `list_partitions` does itself, but
+  only when the column has the `C` collation and the planner knows the pattern's
+  value. A prepared statement's generic plan does not know the value. Measured
+  on PostgreSQL 18, the database then filtered the names of the namespace one at
+  a time until it had `limit` matches, which for a group smaller than `limit` is
+  every name of the namespace. On SQLite a pattern matches ASCII letters without
+  regard to case, so it returns names that do not start with the prefix. A
+  pattern also needs the wildcard characters in the caller's prefix escaped.
+  Selecting the range directly gives the same result on both databases under
+  every plan.
+- **Naming the collation in each query** (`partition_name COLLATE "C"`), with
+  the column left in the database's collation. Every comparison in the query
+  would then be by bytes, whatever collation the column has. The primary key's
+  index is in the column's collation, so PostgreSQL cannot use it to read a
+  range in another one. Measured on PostgreSQL 18 with 100,000 names in the
+  namespace, such a query read every row and sorted the ones that matched.
+- **An opaque continuation token in place of `after`.** A token could carry more
+  than a name, for example a position after the last member of a group, or the
+  snapshot to read, and the registry could change what a token contains without
+  a change to callers. `list_partitions` sorts one way and reads no snapshot, so
+  a token would carry only a name. A name as the cursor has no expiry, and a
+  caller can begin a listing after any name.
+- **A cap on the limit, set where the registry is built.** Every call already
+  passes a limit, so the caller bounds each call. How many partitions a call
+  returns at once depends on what the caller does with them. The registry has no
+  maximum of its own, so a cap would be a second bound, chosen by code that does
+  not know the caller's use.
+- **A default limit.** A service that enforces a maximum on its callers can use
+  that maximum as the default. The registry enforces no maximum, so a default
+  would be an arbitrary number. A caller that makes a listing also has to know
+  each call's limit, because a call that returns fewer partitions than its limit
+  is how the caller learns that the listing has ended.
+- **A negative limit treated as zero.** A negative limit comes from a mistake in
+  the caller's arithmetic. An empty result would look like a prefix with no
+  partitions, and the mistake would go unnoticed. Raising reports it.
+- **A delimiter argument that collapses names into groups**, so that a call
+  returns each group once in place of each of the group's members. Nothing in
+  this design depends on it, and it could be added without a change to the
+  tables. Every member of a group sorts before the string made from the group's
+  prefix by replacing its final delimiter with the character whose code point is
+  one higher. One query on the primary key that begins at that string returns
+  the first name of the next group.
+- **Returning each listed partition's registration time.** The time is the
+  database clock's. A caller that subtracts it from its own clock's time gets a
+  duration that includes the difference between the two clocks. A call that
+  reported how long a partition has been pending would have the database compute
+  that duration in the call's query, from the database's clock alone.
+- **A state with several values in place of the boolean**, as a string in a
+  `ListedPartition` or a column in the table. A single state would hold both
+  whether a partition is live and how available a live partition is. A live
+  partition would then have one of several values, and every reader of the state
+  would have to know which values mean live.
 
 ## Consequences
 
 - An operation reads the registry once, or twice when it writes, however many
-  stores it calls; getting a tenant's partition reads it once. Each read is
-  one primary-key lookup on the registry's database.
+  stores it calls; getting a tenant's partition reads it once. Each of
+  these reads is one indexed read on the registry's database.
 - A deleted tenant's records stay physically until its purge, after the
   retention; they are unreachable from the deletion.
 - A store's partitions are created, purged, and dropped by its owner's
   partition manager, and read and written through the handles its owner gets
   from the store.
 - Stores address partitions by UUID, not by name.
+- A call to `list_partitions` is one query, which returns at most `limit`
+  partitions from the prefix's range of the primary key. A listing that returns
+  more partitions than one call's limit is several calls, and each call is a
+  separate query.
+- A partition's group is part of its name, so a partition is in the same group
+  from its creation to its deletion.
