@@ -1,7 +1,7 @@
 """API v2 router for MemMachine project and memory management endpoints."""
 
 import logging
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Response
 from memmachine_common.api.doc import RouterDoc
@@ -41,6 +41,7 @@ from memmachine_common.api.spec import (
     GetSemanticSetIdResponse,
     GetSemanticSetIdSpec,
     GetShortTermMemoryConfigSpec,
+    HealthResponse,
     ListMemoriesSpec,
     ListProjectsSpec,
     ListResult,
@@ -50,6 +51,7 @@ from memmachine_common.api.spec import (
     ListSemanticSetIdsSpec,
     ListSemanticSetTypesResponse,
     ListSemanticSetTypesSpec,
+    LivenessResponse,
     LongTermMemoryConfigEntry,
     ProjectConfig,
     ProjectResponse,
@@ -61,6 +63,7 @@ from memmachine_common.api.spec import (
     SemanticSetEntry,
     SemanticSetTypeEntry,
     ShortTermMemoryConfigEntry,
+    StoreStatus,
     UpdateFeatureSpec,
 )
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
@@ -83,6 +86,10 @@ from memmachine_server.common.errors import (
 from memmachine_server.main.memmachine import ALL_MEMORY_TYPES
 from memmachine_server.server.api_v2.config_router import config_router
 from memmachine_server.server.api_v2.exceptions import RestError
+from memmachine_server.server.api_v2.health import (
+    StoreHealthChecker,
+    get_store_health_checker,
+)
 from memmachine_server.server.api_v2.service import (
     _add_messages_to,
     _list_target_memories,
@@ -1072,14 +1079,53 @@ async def metrics() -> Response:
     return Response(generate_latest(metrics_registry()), media_type=CONTENT_TYPE_LATEST)
 
 
-@router.get("/health", description=RouterDoc.HEALTH_CHECK, tags=["System"])
-async def health_check() -> dict[str, str]:
-    """Health check endpoint for container orchestration."""
-    return {
-        "status": "healthy",
-        "service": "memmachine",
-        "version": get_version().server_version,
-    }
+@router.get(
+    "/ready",
+    description=RouterDoc.READINESS_CHECK,
+    tags=["System"],
+    responses={
+        503: {
+            "model": HealthResponse,
+            "description": "A required store did not answer",
+        },
+    },
+)
+async def readiness_check(
+    response: Response,
+    checker: Annotated[StoreHealthChecker, Depends(get_store_health_checker)],
+) -> HealthResponse:
+    """
+    Report whether the stores in use answer, for readiness checks.
+
+    A store is in use when the memory configuration names it or the server
+    holds a client for it. Only a failing required store answers 503.
+    """
+    stores = await checker.check()
+    failing = [store for store in stores if store.status is not StoreStatus.OK]
+    status: Literal["healthy", "degraded", "unhealthy"]
+    if any(store.required for store in failing):
+        status = "unhealthy"
+        response.status_code = 503
+    elif failing:
+        status = "degraded"
+    else:
+        status = "healthy"
+    return HealthResponse(
+        status=status,
+        service="memmachine",
+        version=get_version().server_version,
+        stores=stores,
+    )
+
+
+@router.get("/live", description=RouterDoc.LIVENESS_CHECK, tags=["System"])
+async def liveness_check() -> LivenessResponse:
+    """Report that the server answers requests, for liveness checks."""
+    return LivenessResponse(
+        status="alive",
+        service="memmachine",
+        version=get_version().server_version,
+    )
 
 
 def load_v2_api_router(app: FastAPI, *, with_config_api: bool = False) -> APIRouter:

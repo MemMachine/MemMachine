@@ -398,22 +398,53 @@
         }
       }
     },
-    "/api/v2/health": {
+    "/api/v2/live": {
       "get": {
-        "summary": "Health Check",
-        "description": "Health check endpoint to verify server is running.",
-        "operationId": "health_check_api_v2_health_get",
+        "tags": [
+          "System"
+        ],
+        "summary": "Liveness Check",
+        "description": "Check that the server answers requests.\n\n    Always answers 200 while the server runs, without checking any store, so\n    a store outage does not make an orchestrator restart the server. Use\n    `/api/v2/ready` to check the stores.",
+        "operationId": "liveness_check_api_v2_live_get",
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "type": "object",
-                  "title": "Response Health Check Api V2 Health Get"
+                  "$ref": "#/components/schemas/LivenessResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/ready": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Readiness Check",
+        "description": "Check that the databases the memory configuration uses answer.\n\n    The server checks each SQL database, Neo4j, NebulaGraph, Qdrant, and\n    Milvus instance that the session, episode store, episodic memory, or\n    semantic memory configuration names, connecting to one it has not used\n    yet. A database that is only listed under `resources.databases` is not\n    checked. A project can select a store other than the deployment's; that\n    store is checked once the server has connected to it, as is any other\n    store the server holds a connection to. A SQLite database, including one\n    behind a SQLite vector store, is checked once the server has opened it,\n    because connecting creates its file. Embedders, language models, and\n    rerankers are not checked.\n\n    A store fails when its check fails or it does not answer within 5\n    seconds. Each store is required or optional. A required store is one a\n    default add or search, which names no memory types, on a new project\n    reaches: the session and episode store databases, the stores of the\n    deployment's long-term memory backend while episodic memory and\n    long-term memory are enabled, and semantic memory's storage and config\n    database while semantic memory is enabled. Every other checked store is\n    optional: the other backend's stores, the stores of a disabled section,\n    and a store the server holds a connection to that the configuration does\n    not name. Every replica shares these stores, so failing readiness on a\n    store only some requests use would refuse every request; such a store is\n    reported instead.\n\n    Answers 200 with status `healthy` when every store answers, 200 with\n    status `degraded` when only optional stores fail, and 503 with status\n    `unhealthy` when a required store fails. Branch on the status code; the\n    `stores` entries say which store failed and whether it is required.\n    Concurrent requests share one round of checks, and a finished round's\n    result is reused for about 2 seconds.\n\n    Use this endpoint as a readiness check. For a liveness check, use\n    `/api/v2/live`, which does not depend on the stores.",
+        "operationId": "readiness_check_api_v2_ready_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A required store did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
                 }
               }
             }
@@ -756,6 +787,47 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
+      "HealthResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "healthy",
+              "degraded",
+              "unhealthy"
+            ],
+            "title": "Status",
+            "description": "\n    `healthy` (200) when every checked store answered, `degraded` (200) when\n    only optional stores failed, and `unhealthy` (503) when a required store\n    failed. Branch on the HTTP status code; the entries in `stores` say which\n    store failed."
+          },
+          "service": {
+            "type": "string",
+            "title": "Service",
+            "description": "\n    The name of the service, always `memmachine`."
+          },
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "description": "\n    The version of the MemMachine server."
+          },
+          "stores": {
+            "items": {
+              "$ref": "#/components/schemas/StoreHealth"
+            },
+            "type": "array",
+            "title": "Stores",
+            "description": "\n    The outcome of checking each database the memory configuration names and\n    each store the server holds a connection to."
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "service",
+          "version",
+          "stores"
+        ],
+        "title": "HealthResponse",
+        "description": "Response model for the readiness check."
+      },
       "ListMemoriesSpec": {
         "properties": {
           "org_id": {
@@ -842,6 +914,34 @@
         ],
         "title": "ListProjectsSpec",
         "description": "Organization whose projects should be listed."
+      },
+      "LivenessResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "alive",
+            "title": "Status",
+            "description": "\n    Always `alive`: the server answers requests."
+          },
+          "service": {
+            "type": "string",
+            "title": "Service",
+            "description": "\n    The name of the service, always `memmachine`."
+          },
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "description": "\n    The version of the MemMachine server."
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "service",
+          "version"
+        ],
+        "title": "LivenessResponse",
+        "description": "Response model for the liveness check."
       },
       "MemoryMessage": {
         "properties": {
@@ -1054,6 +1154,60 @@
         ],
         "title": "SearchResult",
         "description": "Response model for memory search results."
+      },
+      "StoreHealth": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "\n    The name the store is configured under."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/StoreKind",
+            "description": "\n    The kind of database. `sqlite_vector_store` is the SQLite database behind a\n    SQLite vector store."
+          },
+          "status": {
+            "$ref": "#/components/schemas/StoreStatus",
+            "description": "\n    `ok` when the store answered, `unreachable` when connecting to it or\n    checking it failed, and `timeout` when it did not answer in time."
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required",
+            "description": "\n    Whether a default add or search, one that names no memory types, on a new\n    project reaches this store. Only a required store that fails turns the\n    answer to 503; an optional one is reported and the answer stays 200."
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "kind",
+          "status",
+          "required"
+        ],
+        "title": "StoreHealth",
+        "description": "The outcome of checking one configured store."
+      },
+      "StoreKind": {
+        "type": "string",
+        "enum": [
+          "sql",
+          "neo4j",
+          "nebula",
+          "qdrant",
+          "milvus",
+          "sqlite_vector_store"
+        ],
+        "title": "StoreKind",
+        "description": "The kind of database a store check reached."
+      },
+      "StoreStatus": {
+        "type": "string",
+        "enum": [
+          "ok",
+          "unreachable",
+          "timeout"
+        ],
+        "title": "StoreStatus",
+        "description": "The outcome of checking one store."
       },
       "ValidationError": {
         "properties": {
