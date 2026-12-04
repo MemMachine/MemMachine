@@ -375,6 +375,73 @@ async def test_a_partition_is_pending_until_its_reservation_is_confirmed(
 
 
 @pytest.mark.asyncio
+async def test_resolve_uuid_returns_the_live_partition_with_the_uuid(
+    sqlalchemy_engine, partition_namespace
+):
+    registry = await _registry(sqlalchemy_engine, partition_namespace)
+    created = await _created(registry, "c")
+
+    registration = await registry.resolve_uuid(created.partition_uuid)
+
+    assert registration is not None
+    assert (registration.partition_name, registration.partition_uuid) == (
+        "c",
+        created.partition_uuid,
+    )
+    await registration.require_current()
+
+
+@pytest.mark.asyncio
+async def test_resolve_uuid_raises_pending_for_a_pending_partition(
+    sqlalchemy_engine, partition_namespace
+):
+    registry = await _registry(sqlalchemy_engine, partition_namespace)
+    pending = await registry._reserve("c")
+
+    with pytest.raises(PartitionPendingError) as resolved:
+        await registry.resolve_uuid(pending.partition_uuid)
+
+    assert resolved.value.partition_name == "c"
+    assert resolved.value.registered_at.tzinfo is not None
+
+
+@pytest.mark.asyncio
+async def test_resolve_uuid_returns_none_for_a_deleted_partition_whose_name_is_registered_again(
+    sqlalchemy_engine, partition_namespace
+):
+    registry = await _registry(sqlalchemy_engine, partition_namespace)
+    deleted = await _created(registry, "c")
+    await registry.unregister("c")
+    created_again = await _created(registry, "c")
+
+    assert await registry.resolve_uuid(deleted.partition_uuid) is None
+    registration = await registry.resolve_uuid(created_again.partition_uuid)
+    assert registration is not None
+    assert registration.partition_uuid == created_again.partition_uuid
+
+
+@pytest.mark.asyncio
+async def test_resolve_uuid_returns_none_for_a_uuid_no_partition_has(
+    sqlalchemy_engine, partition_namespace
+):
+    registry = await _registry(sqlalchemy_engine, partition_namespace)
+    await _created(registry, "c")
+
+    assert await registry.resolve_uuid(uuid4()) is None
+
+
+@pytest.mark.asyncio
+async def test_resolve_uuid_returns_none_for_another_namespaces_partition(
+    sqlalchemy_engine, partition_namespace
+):
+    registry = await _registry(sqlalchemy_engine, partition_namespace)
+    other_registry = await _registry(sqlalchemy_engine, f"{partition_namespace}_o")
+    other = await _created(other_registry, "c")
+
+    assert await registry.resolve_uuid(other.partition_uuid) is None
+
+
+@pytest.mark.asyncio
 async def test_only_the_reserved_partition_is_confirmed(
     sqlalchemy_engine, partition_namespace
 ):
@@ -1973,6 +2040,27 @@ class _ModelCheckedRegistry:
         assert registration.partition_uuid == partition_uuid
         self.registrations.append(registration)
 
+    async def resolve_uuid(self, name: str) -> None:
+        if not self.reservations:
+            return
+        partition_uuid = self.rng.choice(self.reservations).partition_uuid
+        holders = {
+            held_uuid: (held_name, live)
+            for held_name, (held_uuid, live) in self.partitions.items()
+        }
+        if partition_uuid not in holders:
+            assert await self.registry.resolve_uuid(partition_uuid) is None
+            return
+        held_name, live = holders[partition_uuid]
+        if not live:
+            with pytest.raises(PartitionPendingError):
+                await self.registry.resolve_uuid(partition_uuid)
+            return
+        registration = await self.registry.resolve_uuid(partition_uuid)
+        assert registration is not None
+        assert registration.partition_name == held_name
+        self.registrations.append(registration)
+
     async def require_current(self, name: str) -> None:
         if not self.registrations:
             return
@@ -2066,6 +2154,7 @@ async def test_random_operation_sequences_agree_with_a_model(
         model.cancel,
         model.delete_partition,
         model.get_partition,
+        model.resolve_uuid,
         model.require_current,
         model.list_partitions,
         model.purge,

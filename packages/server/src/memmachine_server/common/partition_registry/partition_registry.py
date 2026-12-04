@@ -11,10 +11,10 @@ unreachable when it returns, and a tombstone claim holds a deleted
 partition's tombstone under a lease.
 
 A reservation holds a new partition's name until the reservation is
-confirmed or canceled. Resolving a name answers a `Registration`, whose
-`require_current` checks that the partition is still registered. A tombstone
-claim holds a deleted partition's tombstone until its holder ends it with
-`complete`, `progress`, or `fail`. Each acts on one partition alone.
+confirmed or canceled. Resolving a name or a UUID returns a `Registration`,
+whose `require_current` checks that the partition is still registered. A
+tombstone claim holds a deleted partition's tombstone until its holder ends it
+with `complete`, `progress`, or `fail`. Each acts on one partition alone.
 """
 
 import asyncio
@@ -145,11 +145,7 @@ class Registration(ABC):
     @abstractmethod
     async def require_current(self) -> None:
         """
-        Raise unless this partition is still the one registered under its name.
-
-        One read of the registry decides the outcome, so the call raises for a
-        deletion committed before the read and returns despite a deletion
-        committed after it.
+        Raise if this partition was deleted.
 
         Raises:
             PartitionDeletedError:
@@ -303,8 +299,6 @@ class PartitionRegistry(ABC):
         """
         Resolve a partition name to the live partition registered under it.
 
-        One read of the registry decides the outcome.
-
         Args:
             partition_name (str): The name of the partition.
 
@@ -331,9 +325,7 @@ class PartitionRegistry(ABC):
         Resolve a partition name to the UUID of the live partition registered under it, or None when no partition holds the name.
 
         Called by `resolve` with a valid name, concurrently with any other
-        call on any process. One read of the registry decides the outcome,
-        reflecting every reservation, confirmation, and deletion committed
-        before the read. It only reads, so a call that raises changes nothing.
+        call on any process.
 
         Args:
             partition_name (str): The name of the partition.
@@ -349,14 +341,53 @@ class PartitionRegistry(ABC):
         """
         raise NotImplementedError
 
+    async def resolve_uuid(self, partition_uuid: UUID) -> Registration | None:
+        """
+        Resolve a partition UUID to the live partition with that UUID.
+
+        Args:
+            partition_uuid (UUID): The partition's UUID.
+
+        Returns:
+            Registration | None:
+                The live partition's registration, or None when no partition
+                of the namespace has the UUID.
+
+        Raises:
+            PartitionPendingError:
+                If the partition with the UUID is pending.
+        """
+        partition_name = await self._resolve_uuid(partition_uuid)
+        if partition_name is None:
+            return None
+        return self._registration(partition_name, partition_uuid)
+
+    @abstractmethod
+    async def _resolve_uuid(self, partition_uuid: UUID) -> str | None:
+        """
+        Resolve a partition UUID to the name of the live partition with that UUID, or None when no partition of the namespace has it.
+
+        Called by `resolve_uuid`, concurrently with any other call on any
+        process.
+
+        Args:
+            partition_uuid (UUID): The partition's UUID.
+
+        Returns:
+            str | None:
+                The live partition's name, or None when no partition of the
+                namespace has the UUID.
+
+        Raises:
+            PartitionPendingError:
+                If the partition with the UUID is pending.
+        """
+        raise NotImplementedError
+
     @abstractmethod
     def _registration(self, partition_name: str, partition_uuid: UUID) -> Registration:
         """
         Build the registration of a live partition.
-
-        Called by `resolve` with the UUID `_resolve` returned. Reads and
-        writes nothing, so the registration's `require_current` reports a
-        partition deleted since.
 
         Args:
             partition_name (str): The name the partition is registered under.

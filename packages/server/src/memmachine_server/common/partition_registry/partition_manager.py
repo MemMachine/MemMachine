@@ -95,9 +95,6 @@ class PartitionManager:
         """
         Resolve a partition name to the live partition registered under it.
 
-        One read of the registry decides the outcome. The partition's records
-        are under the registration's UUID in every store.
-
         Args:
             partition_name (str): The name of the partition.
 
@@ -114,6 +111,25 @@ class PartitionManager:
         """
         async with self._tracker("resolve_partition"):
             return await self._partition_registry.resolve(partition_name)
+
+    async def resolve_partition_uuid(self, partition_uuid: UUID) -> Registration | None:
+        """
+        Resolve a partition UUID to the live partition with that UUID.
+
+        Args:
+            partition_uuid (UUID): The partition's UUID.
+
+        Returns:
+            Registration | None:
+                The live partition's registration, or None when no partition
+                of the namespace has the UUID.
+
+        Raises:
+            PartitionPendingError:
+                If the partition with the UUID is pending.
+        """
+        async with self._tracker("resolve_partition_uuid"):
+            return await self._partition_registry.resolve_uuid(partition_uuid)
 
     async def list_partitions(
         self,
