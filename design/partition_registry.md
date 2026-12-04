@@ -63,8 +63,8 @@ every store under a claim on its tombstone. The registry is the catalog
 alone: it holds names, UUIDs, and tombstones, calls no other code, and holds
 none of the owner's resources, so an owner may partition stores or any other
 resource by its UUIDs. The registry addresses partitions by name, except
-`resolve_uuid`, which looks a live partition up by its UUID, and the stores
-address them by UUID.
+`resolve_uuid` and `unregister_uuid`, which look a live partition up and
+delete a partition by its UUID, and the stores address them by UUID.
 
 ### Roles
 
@@ -72,8 +72,9 @@ address them by UUID.
   names, chosen by whoever builds the namespace's owner and shared by every
   process serving it. It arbitrates creation, answers a live partition's
   registration by its name or its UUID, lists the namespace's partitions by name
-  prefix, makes deletion one transaction, queues each deleted partition as a
-  tombstone, and hands out claims on due tombstones under leases, with backoff.
+  prefix, makes deletion by name or by UUID one transaction, queues each
+  deleted partition as a tombstone, and hands out claims on due tombstones
+  under leases, with backoff.
   It knows partition names, UUIDs, and tombstones, and nothing of the stores.
   `PartitionRegistry` (`common/partition_registry/`) is the ABC; its by-name
   methods check the name and run the catalog steps an implementation supplies,
@@ -82,15 +83,15 @@ address them by UUID.
   any other dialect or an older SQLite.
 - **The partition manager** (`PartitionManager`) is a namespace's partitions in
   every store that holds them. It creates a partition (reserve, create in every
-  store, confirm or cancel), resolves partitions by name or by UUID, deletes
-  them by name, lists them by name prefix, and runs purge rounds (claim a
+  store, confirm or cancel), resolves and deletes partitions by name or by
+  UUID, lists them by name prefix, and runs purge rounds (claim a
   tombstone, purge from every store, drop once no store finds records, and end
   the claim). Each step runs on every store at once: every store finishes, each
   error is logged, and the first is raised, so the stores that answer keep their
   progress while another is down.
 - **The owner** is the memory system. It holds its stores and the
   namespace's registry, builds its partition manager over them, creates,
-  gets, and deletes partitions by name through the manager, builds its handle
+  gets, and deletes partitions through the manager, builds its handle
   on a live partition from the partition's registration and its stores'
   handles on the registration's UUID, and fences its operations.
 - **A store** is a `PartitionedStore`: it holds records under partition UUIDs,
@@ -154,6 +155,7 @@ class PartitionRegistry(ABC):
         self, *, limit: int, prefix: str = "", after: str | None = None
     ) -> list[ListedPartition]: ...
     async def unregister(self, partition_name: str) -> None: ...
+    async def unregister_uuid(self, partition_uuid: UUID) -> None: ...
     async def claim_tombstone(self) -> TombstoneClaim | None: ...
 
     # Supplied by an implementation, with prepare, startup, and
@@ -168,6 +170,7 @@ class PartitionRegistry(ABC):
         self, prefix: str, after: str | None, limit: int
     ) -> list[ListedPartition]: ...
     async def _unregister(self, partition_name: str) -> None: ...
+    async def _unregister_uuid(self, partition_uuid: UUID) -> None: ...
 
 
 class Reservation:  # partition_name, partition_uuid
@@ -211,6 +214,7 @@ class PartitionManager:
         self, *, limit: int, prefix: str = "", after: str | None = None
     ) -> list[ListedPartition]: ...
     async def delete_partition(self, partition_name: str) -> None: ...
+    async def delete_partition_uuid(self, partition_uuid: UUID) -> None: ...
     async def run_purge_round(self) -> bool: ...
 ```
 
@@ -236,14 +240,15 @@ first write.
 
 ### Handles
 
-The registry is addressed by partition name, except `resolve_uuid`, which looks
-a live partition up by its UUID. What acts on one partition is a handle bound to
+The registry is addressed by partition name, except `resolve_uuid` and
+`unregister_uuid`, which look a live partition up and delete a partition by its
+UUID. What acts on one partition is a handle bound to
 its UUID: the reservation a creation holds, a registration, or the claim a purge
 round holds.
 
 | Object | Operations | Answered by |
 |---|---|---|
-| `PartitionRegistry` | `reserve`, `resolve`, `unregister` (by name), `resolve_uuid` (by UUID), `list_partitions` (by name prefix), `claim_tombstone` | |
+| `PartitionRegistry` | `reserve`, `resolve`, `unregister` (by name), `resolve_uuid`, `unregister_uuid` (by UUID), `list_partitions` (by name prefix), `claim_tombstone` | |
 | `Reservation` | `confirm`, `cancel` | `reserve` |
 | `Registration` | `require_current` | `resolve`, `resolve_uuid` |
 | `TombstoneClaim` | `complete`, `progress`, `fail` | `claim_tombstone` |
@@ -256,14 +261,17 @@ round holds.
   a call answered back into later calls, where any value fits: another
   partition's, a deleted partition's, or another registry's. On a
   handle, the UUID is bound once, when the registry answers the handle, and
-  no call takes it again.
+  no call takes it again. Lookup and deletion are the exceptions, taking a
+  UUID as they take a name: a UUID selects at most one partition of the
+  registry's namespace, so a deleted partition's UUID or another registry's
+  finds and deletes nothing.
 - **Why one type per holder.** What may be done with a partition depends on
   who holds it. Only its creation, holding the reservation, confirms or
   cancels it; only a purge round, holding the claim, ends the claim; a
-  registration is checked, and its partition is deleted only by name. With
-  one type, a registration would offer `confirm`, which could only fail, and
-  `cancel`, which would delete a live partition outside the name-addressed
-  path every deletion goes through. With one type per holder, each offers its
+  registration is checked, and its partition is deleted through the registry,
+  by name or by UUID. With one type, a registration would offer `confirm`,
+  which could only fail, and `cancel`, which would delete a live partition
+  outside the registry's deletions. With one type per holder, each offers its
   holder's operations and nothing else, and the wrong call is a type error.
 - **Why the manager holds the reservation and the claim.** Creation is
   reserve, create in every store, then confirm, or cancel when a step fails; a
@@ -295,9 +303,9 @@ round holds.
   the registry once, so getting a partition takes one round trip to the
   registry, and each fence check takes another.
 - **What each part gains.** The registry's public operations on a partition are
-  addressed by name, except the lookup `resolve_uuid`. An owner's handle on a
-  tenant is built from one registration and its stores' handles on the
-  registration's UUID, and its fence is one call.
+  addressed by name, except `resolve_uuid` and `unregister_uuid`. An owner's
+  handle on a tenant is built from one registration and its stores' handles on
+  the registration's UUID, and its fence is one call.
 
 ### Names and UUIDs
 
@@ -310,11 +318,11 @@ valid name. Work that holds a partition's UUID and no name, such as work over
 records a store keeps under the UUID, checks that the partition is live with
 `resolve_uuid`.
 
-Deletion is by name: `unregister` removes whichever partition holds the name
-when it runs. A memory system's lifecycle is its own, tied to no caller's
-lifecycle, so a caller that must delete one particular partition names each
-of its partitions with an id it mints, such as a server's session id, and
-never reuses a name.
+Deletion is by name or by UUID. `unregister` removes whichever partition holds
+the name when it runs. `unregister_uuid` removes the partition with the UUID,
+pending or live: a caller that reuses names deletes the partition it resolved,
+by the UUID its registration carries or `PartitionPendingError` reports, and a
+partition registered under the name since carries another UUID and stays.
 
 Names are compared and sorted by their UTF-8 bytes, so the names that start with
 the same string are adjacent in that order. An owner can therefore group its
@@ -340,7 +348,7 @@ namespace, keeps the schema static.
 | Column | Type | Role |
 |---|---|---|
 | `partition_namespace`, `partition_name` | string, primary key | The name's place. The primary key arbitrates creation, and `list_partitions` reads a contiguous run of it. `partition_name` is sorted by its UTF-8 bytes: PostgreSQL needs the `C` collation on the column for that, and SQLite's default collation already compares bytes. |
-| `partition_uuid` | UUID, unique | The partition registered under the name. Its records carry it, and `resolve_uuid` finds the partition by it. |
+| `partition_uuid` | UUID, unique | The partition registered under the name. Its records carry it, and `resolve_uuid` and `unregister_uuid` find the partition by it. |
 | `live` | boolean | Whether the partition's reservation is confirmed. A pending partition holds its name; `resolve` and `resolve_uuid` answer only a live one, and `list_partitions` returns both. |
 | `registered_at` | timestamp | When the partition was registered, on the database clock. An operator finds a partition stuck pending by it, and getting a pending partition reports it. |
 
@@ -386,7 +394,8 @@ cannot confirm a partition reserved under the name since.
 **`resolve(partition_name)`** reads the partition's row once (`_resolve`) and
 answers by its state: a `Registration` for a live partition and `None` when
 no row holds the name; for a pending partition it raises
-`PartitionPendingError`, which carries when the partition was reserved. It is
+`PartitionPendingError`, which carries the partition's UUID and when it was
+reserved. It is
 how an owner gets a handle: callers address partitions by name, and the name
 is resolved to a live partition's UUID once, when the handle is built. The
 owner then gets its stores' handles on the UUID. A store finds nothing under
@@ -414,10 +423,16 @@ commits. **`Reservation.cancel()`** does the same for the row carrying the
 reservation's UUID, while that row is pending. A creation whose stores raised
 takes back its own reservation this way. The cancel never removes a partition
 reserved under the name since, nor its own partition once confirmed, even
-when the confirmation committed but its answer was lost: only a deletion by
-name ends a live partition. Racing deleters serialize on the row's write lock
-and the loser deletes nothing, on PostgreSQL and SQLite alike, so a deletion
-by name is idempotent and queues one tombstone.
+when the confirmation committed but its answer was lost: only `unregister` or
+`unregister_uuid` ends a live partition. Racing deleters serialize on the
+row's write lock and the loser deletes nothing, on PostgreSQL and SQLite
+alike, so a deletion is idempotent and queues one tombstone.
+
+**`unregister_uuid(partition_uuid)`** is the same transaction
+(`_unregister_uuid`) for the row that carries the UUID in the registry's
+namespace, pending or live. A partition registered under the same name since
+carries another UUID, so the call leaves it; a UUID no row of the namespace
+carries deletes nothing.
 
 A reservation's `confirm` and `cancel` act only on its pending partition. In
 any other state they raise, so a repeat or a late call is never mistaken for
@@ -427,7 +442,7 @@ the first:
 |---|---|---|
 | pending | marks it live | deletes it and queues its tombstone |
 | live | `PartitionAlreadyConfirmedError` | `PartitionAlreadyConfirmedError` |
-| gone: canceled, or deleted by name | `PartitionDeletedError` | `PartitionDeletedError` |
+| gone: canceled, or deleted | `PartitionDeletedError` | `PartitionDeletedError` |
 
 When the conditional write matches nothing, a read in the same transaction
 tells a live partition from a gone one.
@@ -492,7 +507,8 @@ afterwards.
 - The registry's primary key is the one arbiter: a racing creator on any
   process loses at the reservation, never in a backend.
 - A pending partition holds its name but is not answered: `resolve` raises
-  `PartitionPendingError`, which says since when it has been pending, and a
+  `PartitionPendingError`, which carries its UUID and says since when it has
+  been pending, and a
   creation under the name raises `PartitionAlreadyExistsError`. `None` from
   `resolve` means only that no partition holds the name.
 - A store or confirmation that raises, or is canceled, cancels the
@@ -718,23 +734,40 @@ differs where a store is remote:
   late-write mechanism serves every store, the registry can live in a database
   apart from the stores', and an operation pays one check before and one after
   its writes, whatever number of stores it calls.
-- **Deletion is by name.** Callers delete partitions by name, and the name is
-  resolved to its partition's UUID inside the deleting transaction. Keying it
-  by UUID alone would make every caller resolve the name first, in a
-  separate transaction, and would still need the name-addressed path for a
-  caller that holds no handle; a pending reservation's `cancel` serves the
-  creation taking back its own. A memory system's lifecycle is tied to no
-  caller's lifecycle, which keeps it composable; a caller that needs to
-  delete one particular partition mints a fresh name for each.
-- **One lookup is addressed by UUID.** Work that holds a partition's UUID and no
-  name, such as work over records a store keeps under the UUID, needs to know
-  whether that partition is live. `resolve_uuid` answers the same handle
-  `resolve` answers, so the UUID is bound once there too, and it only reads, so
-  it gives no caller a way to write by UUID.
+- **Deletion is by name or by UUID, as lookup is.** `unregister` and
+  `unregister_uuid` on the registry, and `delete_partition` and
+  `delete_partition_uuid` on the manager, mirror `resolve` and `resolve_uuid`:
+  one operation in two addressings, on the same objects.
+  - By name, a caller that holds only a name deletes in one round trip, and
+    the name is resolved to its partition's UUID inside the deleting
+    transaction.
+  - By UUID, a caller that resolved a partition and worked on it before
+    deleting it deletes that partition. Deleting by name after a lookup lets a
+    deletion and a re-creation of the name, both committed between the
+    caller's lookup and its deletion, turn the caller's deletion onto the
+    newer partition. Minting a fresh name for each partition avoids that only
+    for callers that choose their names; a caller whose names come from its
+    users reuses them.
+  - `PartitionPendingError` carries the pending partition's UUID, so a caller
+    that met a pending partition deletes that one. The lookup reads the UUID
+    with the row's state, so reporting it costs nothing.
+  - A UUID selects at most one partition of the registry's namespace, as a
+    name does: another namespace's UUID, a deleted partition's, and an unknown
+    one delete nothing.
+  - Deleting through the registration handle instead was weighed. It would
+    put deletion on two objects, the handle for a resolved partition and the
+    registry for a name alone; a caller holding only a name would look the
+    partition up first, two round trips where one does; and a pending
+    partition, which a lookup answers with an error and no handle, could not
+    be deleted that way.
+- **Lookup by UUID.** Work that holds a partition's UUID and no name, such as
+  work over records a store keeps under the UUID, needs to know whether that
+  partition is live. `resolve_uuid` answers the same handle `resolve` answers,
+  so the UUID is bound once there too.
 - **Only creation creates.** Getting a pending partition does no work on it: a
   caller that gets or creates waits for it. A creation that stopped part way
-  stays pending until its caller deletes the name: the registry offers the
-  deletion and holds no policy on when to give up.
+  stays pending until a caller deletes it: the registry offers the deletion
+  and holds no policy on when to give up.
 - **`list_partitions` selects partitions by name prefix, and by nothing else.**
   The registry is the one place that records every registered partition. The
   transaction that reserves a name writes the partition's row, and the
@@ -889,11 +922,36 @@ differs where a store is remote:
   partition's own storage is created after its reservation, and the storage
   a store's partitions share is created by `prepare`. The cost is a pending
   row a crash leaves, deleted like any other.
-- **One registry class addressing partitions by name and by UUID**, with
-  `mark_live(partition_uuid)`, `unregister_partition(partition_uuid)`, and a
-  lookup answering the state as fields. Callers carry UUIDs back into the
-  registry, any UUID fits any call, and the state fields go stale; see
-  [Handles](#handles).
+- **Records in place of handles**: a lookup answering one record type with
+  the partition's state as a field, and `mark_live(partition_uuid)` in place
+  of the reservation's `confirm`. Lookups that report a resource's state as a
+  field of one record type are common: DynamoDB's `DescribeTable` answers a
+  `TableStatus` of `CREATING`, `ACTIVE`, or `DELETING`, and a Spanner
+  instance reads `CREATING` until it becomes `READY`, while the creator holds
+  the separate `Operation` that `instances.create` answered, as a creation
+  here holds its reservation. Here confirmation must stay with the creation,
+  which confirms only after every store created the partition; a
+  `mark_live` any caller can call with a UUID could make live a partition
+  whose storage was never created. A state field on a registration would add
+  nothing, since the registration's type already says what the lookup found;
+  a state field would carry information only if the reservation and the
+  registration both became records. The lookup's outcome, a registration or
+  `PartitionPendingError`, is a snapshot just as a field would be.
+- **Resuming a stopped creation from another process.** A creation whose
+  process stopped leaves its partition pending, and only its reservation,
+  held by the stopped process, can confirm it. Any caller can instead delete
+  the pending partition, by name or by the UUID `PartitionPendingError`
+  reports, and create it again, which keeps the store contract that
+  `create_partition` runs once per partition. Resuming would hand the
+  reservation to another caller and run every store's `create_partition`
+  again on the same UUID, possibly beside the stopped creation, and would keep
+  nothing a retry loses, since a pending partition holds no records. S3
+  recovers stopped multipart uploads the same way: a client with permission
+  lists incomplete uploads and aborts them by upload id, and a lifecycle rule
+  aborts those not completed within a number of days. PostgreSQL lets any
+  session commit a prepared transaction because the prepared transaction
+  holds all of its work durably; a pending partition holds no such record of
+  its stores' creations.
 - **One handle type for every state**, answered by the reservation and the
   lookup alike. It would offer `confirm` and `cancel` on a live partition, and
   need a state field or an extra read to tell the two apart.
