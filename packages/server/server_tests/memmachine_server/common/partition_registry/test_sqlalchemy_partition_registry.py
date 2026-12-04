@@ -366,6 +366,7 @@ async def test_a_partition_is_pending_until_its_reservation_is_confirmed(
     with pytest.raises(PartitionPendingError) as resolved:
         await registry.resolve("c")
     assert resolved.value.partition_uuid == pending.partition_uuid
+    assert str(pending.partition_uuid) in str(resolved.value)
     assert resolved.value.registered_at.tzinfo is not None
     await pending.confirm()
     live = await registry.resolve("c")
