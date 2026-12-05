@@ -12,6 +12,7 @@ admits fewer.
 """
 
 from collections.abc import Iterable, Mapping, Sequence
+from itertools import batched
 from typing import ClassVar, override
 from uuid import UUID
 
@@ -66,6 +67,11 @@ from .utils import (
     validate_supported_filter,
 )
 from .vector_store import VectorStore, VectorStoreParams, VectorStorePartition
+
+# Maximum number of values bound in a single `IN (...)` clause, leaving room
+# for the statement's other parameters below SQLite's historical 999-variable
+# limit.
+_MAX_IN_LIST_SIZE = 900
 
 
 class SQLiteVecVectorStorePartition(VectorStorePartition):
@@ -269,13 +275,19 @@ class SQLiteVecVectorStorePartition(VectorStorePartition):
     ) -> list[QueryMatch]:
         matched_rowids = list(rowid_to_distance.keys())
 
-        matched_rows = (
-            await session.execute(
-                select(self._records_table.c.uuid, self._records_table.c.rowid).where(
-                    self._records_table.c.rowid.in_(matched_rowids),
-                )
+        matched_rows = []
+        for batch in batched(matched_rowids, _MAX_IN_LIST_SIZE):
+            matched_rows.extend(
+                (
+                    await session.execute(
+                        select(
+                            self._records_table.c.uuid, self._records_table.c.rowid
+                        ).where(
+                            self._records_table.c.rowid.in_(batch),
+                        )
+                    )
+                ).all()
             )
-        ).all()
 
         matches: list[QueryMatch] = []
         for row in matched_rows:
@@ -299,38 +311,38 @@ class SQLiteVecVectorStorePartition(VectorStorePartition):
 
     @override
     async def delete(self, *, record_uuids: Iterable[UUID]) -> None:
-        record_uuids = list(record_uuids)
+        record_uuids = list(dict.fromkeys(record_uuids))
         if not record_uuids:
             return
 
         async with write_session(self._create_session) as session:
-            rows = (
-                await session.execute(
-                    select(self._records_table.c.rowid).where(
-                        self._records_table.c.uuid.in_(record_uuids),
+            record_rowids: list[int] = []
+            for batch in batched(record_uuids, _MAX_IN_LIST_SIZE):
+                rows = (
+                    await session.execute(
+                        select(self._records_table.c.rowid).where(
+                            self._records_table.c.uuid.in_(batch),
+                        )
                     )
-                )
-            ).all()
-            if not rows:
+                ).all()
+                record_rowids.extend(row.rowid for row in rows)
+            if not record_rowids:
                 return
 
-            record_rowids = [row.rowid for row in rows]
-
-            placeholders = ", ".join(
-                f":r{index}" for index in range(len(record_rowids))
-            )
-            await session.execute(
-                text(
-                    f"DELETE FROM [{self._vector_table_name}] WHERE rowid IN ({placeholders})"
-                ),
-                {f"r{index}": row_id for index, row_id in enumerate(record_rowids)},
-            )
-
-            await session.execute(
-                delete(self._records_table).where(
-                    self._records_table.c.uuid.in_(record_uuids),
+            # vec0 scans its whole table for `rowid IN (...)`, but at common
+            # embedding sizes a scan per batch is cheaper than deleting row by row.
+            vector_table = sql_table(self._vector_table_name)
+            for batch in batched(record_rowids, _MAX_IN_LIST_SIZE):
+                await session.execute(
+                    delete(vector_table).where(column("rowid").in_(batch))
                 )
-            )
+
+            for batch in batched(record_uuids, _MAX_IN_LIST_SIZE):
+                await session.execute(
+                    delete(self._records_table).where(
+                        self._records_table.c.uuid.in_(batch),
+                    )
+                )
 
 
 def load_sqlite_vec_extension(engine: AsyncEngine) -> None:
