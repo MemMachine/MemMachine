@@ -84,6 +84,14 @@ class SessionManagerConf(YamlSerializableMixin):
         ge=0,
         description="Maximum number of episodic memory instances to cache; 0 disables idle caching",
     )
+    tombstone_retention_seconds: int = Field(
+        default=86400,
+        gt=0,
+        description=(
+            "Seconds between a session's deletion and the start of its purge. "
+            "It must be longer than any request takes to finish its writes"
+        ),
+    )
 
 
 class EpisodeStoreConf(YamlSerializableMixin):

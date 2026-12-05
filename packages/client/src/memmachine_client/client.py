@@ -484,9 +484,10 @@ class MemMachineClient:
             timeout: Request timeout in seconds (uses client default if not provided)
 
         Returns:
-            A list of Project instances. Note: These Project objects only contain
-            org_id and project_id from the list endpoint. To get full project details
-            (description, config), call get_project() for each project.
+            A list of Project instances, pending and live. Note: These Project
+            objects only contain org_id, project_id, and live from the list
+            endpoint. To get full project details (description, config), call
+            get_project() for each project.
 
         Raises:
             requests.RequestException: If the request fails
@@ -507,7 +508,7 @@ class MemMachineClient:
             logger.exception("Failed to list projects")
             raise
 
-        # Server returns: list[{"org_id": str, "project_id": str}, ...]
+        # Server returns: list[{"org_id": str, "project_id": str, "live": bool}, ...]
         if not isinstance(data, list):
             raise TypeError(
                 f"Unexpected response for list_projects: expected list, got {type(data).__name__}"
@@ -521,7 +522,7 @@ class MemMachineClient:
             org_id = item.get("org_id")
             project_id = item.get("project_id")
             if isinstance(org_id, str) and isinstance(project_id, str):
-                # Create Project with minimal info (org_id, project_id only)
+                # Create Project with minimal info (org_id, project_id, live)
                 # Full details can be retrieved via get_project() if needed
                 project = Project(
                     client=self,
@@ -529,6 +530,7 @@ class MemMachineClient:
                     project_id=project_id,
                     description="",  # Not available from list endpoint
                     config=None,  # Will default to ProjectConfig()
+                    live=item["live"],
                 )
                 projects.append(project)
         return projects

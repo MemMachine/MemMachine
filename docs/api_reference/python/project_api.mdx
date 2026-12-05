@@ -86,3 +86,4 @@ When you use `client.projects.get()` or `create()`, you receive a `Project` inst
 | `project_id`    | `str`    | The unique ID for this project.                        |
 | `description`   | `str`    | The project's description.                             |
 | `configuration` | `dict`   | The specific LLM/Embedder config used by this project. |
+| `live`          | `bool`   | Whether the project's creation had completed: `False` for a pending project in a listing. |
