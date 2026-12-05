@@ -103,15 +103,15 @@ first, in three steps:
    coordinating. SQLite drops the locking clause; there the claim's
    one-statement write serializes claims.
 2. **Round.** With no transaction open, the manager runs every store's
-   `purge_partition` on the tombstone's partition, and once none finds
-   anything, every store's `drop_partition` (see [partition
+   `purge_partition` on the tombstone's partition, and once the purge is
+   finished in every store, every store's `drop_partition` (see [partition
    registry](partition_registry.md#deletion-and-purge)).
-3. **Record.** In a short transaction, a round that found nothing calls the
+3. **Record.** In a short transaction, a round that finished the purge calls the
    claim's `complete`, which removes the tombstone and frees the UUID; a round
-   that found records calls `progress`, which ends its claim, keeping the
-   tombstone due, and resets its attempts without progress. A round that
-   raised ends with the claim's `fail`; a canceled round, like one whose
-   purger died, ends nothing.
+   that ends without error with the purge not yet finished in every store calls
+   `progress`, which ends its claim, keeping the tombstone due, and resets its
+   attempts without progress. A round that raised ends with the claim's `fail`;
+   a canceled round, like one whose purger died, ends nothing.
 
 ### The lease
 
@@ -142,18 +142,18 @@ session sits idle in a transaction, holding back vacuum or meeting
   warning naming the partition. The measured rounds take about 100 ms per
   Milvus batch and, on Qdrant, whose single filter-delete makes the longest
   round, about 1.3 s per million points (see the per-backend documents).
-- **The generation fences the claim's own writes.** A round completes the
-  purge, records progress, or records a failure only while the tombstone's
-  `claim_generation` is still its claim's, and each of those writes advances
-  the generation or deletes the tombstone, so a claim ends once; any other end
-  raises `TombstoneClaimStaleError`. A round that outlasted its lease
-  therefore neither ends the claim taken after it, which would let a third
-  purger in during that claim's round, nor records an outcome against it; when
-  it found nothing, the current claim's round finds nothing too and completes
-  the purge. The fence covers the registry's writes only: the backend cannot
-  condition a delete on a value held in the registry's database, so a round
-  that outlasted its lease still sends its deletes, which reach only its own
-  deleted partition.
+- **The generation fences the claim's own writes.** A round completes the purge,
+  records progress, or records a failure only while the tombstone's
+  `claim_generation` is still its claim's, and each of those writes advances the
+  generation or deletes the tombstone, so a claim ends once; any other end
+  raises `TombstoneClaimStaleError`. A round that outlasted its lease therefore
+  neither ends the claim taken after it, which would let a third purger in
+  during that claim's round, nor records an outcome against it; when its purge
+  was finished in every store, the current claim's round finds it finished too
+  and completes it. The fence covers the registry's writes only: the backend
+  cannot condition a delete on a value held in the registry's database, so a
+  round that outlasted its lease still sends its deletes, which reach only its
+  own deleted partition.
 - **The lease runs on the database's clock.** The registry takes every time
   it schedules or compares from the database's `now()`: a claim's
   `claimable_at` and retention cutoff, and a failure's backoff. The generation
@@ -162,14 +162,13 @@ session sits idle in a transaction, holding back vacuum or meeting
 
 ### Failed rounds: backoff
 
-Each claim counts an attempt, `attempts_without_progress + 1`. A round that
-finds records and deletes them made progress, and resets the count to 0. So
-every round that does not finish uses an attempt, whether it raised or its
-purger died, as job queues count attempts when work is taken. A round that
-raises ends its claim, while the claim is the latest, and sets
-`claimable_at` to when the backoff will have passed, on the database clock;
-its error carries a note naming the partition and the attempt. A round that
-never ended writes nothing.
+Each claim counts an attempt, `attempts_without_progress + 1`. A claim that
+records progress resets the count to 0. So every round that raises, or whose
+purger dies, uses an attempt, as job queues count attempts when work is taken. A
+round that raises ends its claim, while the claim is the latest, and sets
+`claimable_at` to when the backoff will have passed, on the database clock; its
+error carries a note naming the partition and the attempt. A round that never
+ended writes nothing.
 
 - **Backoff.** After its a-th attempt fails, a tombstone is claimed again once
   `min(base_purge_retry_backoff_seconds * 2^(a-1),

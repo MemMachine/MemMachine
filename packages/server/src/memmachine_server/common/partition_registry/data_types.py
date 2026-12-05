@@ -81,16 +81,19 @@ class PartitionPendingError(Exception):
         self,
         partition_namespace: str,
         partition_name: str,
+        partition_uuid: UUID,
         registered_at: datetime,
     ) -> None:
-        """Initialize with the pending partition's namespace, name, and registration time."""
+        """Initialize with the pending partition's namespace, name, UUID, and registration time."""
         self.partition_namespace = partition_namespace
         self.partition_name = partition_name
+        self.partition_uuid = partition_uuid
         self.registered_at = registered_at
         super().__init__(
-            f"Partition {partition_name!r} in namespace {partition_namespace!r} has "
-            f"been pending since {registered_at.isoformat()}; if its creation was "
-            "abandoned, delete it to create it again."
+            f"Partition {partition_uuid} under name {partition_name!r} in "
+            f"namespace {partition_namespace!r} has been pending since "
+            f"{registered_at.isoformat()}; if its creation was abandoned, delete "
+            "it to create it again."
         )
 
 

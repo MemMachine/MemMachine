@@ -44,8 +44,7 @@ class Reservation(ABC):
 
     The partition is pending until the reservation is confirmed. `confirm`
     and `cancel` act only on a pending partition. A cancel may follow a
-    confirmation that raised after it committed, and may race a deletion by
-    name.
+    confirmation that raised after it committed, and may race a deletion.
     """
 
     partition_name: str
@@ -81,13 +80,13 @@ class Reservation(ABC):
 
         Raises:
             PartitionAlreadyConfirmedError:
-                If the reservation was confirmed, since only a deletion by
-                name ends a live partition.
+                If the reservation was confirmed. The live partition stays
+                registered.
             PartitionDeletedError:
-                If the partition was canceled already or deleted by name.
+                If the partition was canceled already or deleted.
             Exception:
                 Whatever else `_cancel` raised. A partition whose cancellation
-                committed nothing stays pending until it is deleted by name.
+                committed nothing stays pending until it is deleted.
         """
         cancellation = asyncio.create_task(self._cancel())
         _reservation_cancellations.add(cancellation)
@@ -162,8 +161,8 @@ class TombstoneClaim(ABC):
 
     The tombstone is due: the retention has passed since the partition's
     deletion. Its holder ends it with `complete` when the partition's purge is
-    complete, `progress` when the round purged records, or `fail` with a
-    raised round's error. An end takes effect only while the claim is the
+    finished in every store, `progress` when it is not yet finished, or `fail`
+    with a raised round's error. An end takes effect only while the claim is the
     latest on its tombstone and has not ended; any other end changes nothing.
     Each claim counts an attempt without progress on the tombstone. A claim
     never ended keeps its attempt, and its tombstone is claimable again once
@@ -176,7 +175,7 @@ class TombstoneClaim(ABC):
     @abstractmethod
     async def complete(self) -> None:
         """
-        Record that the partition's purge is complete.
+        Record that the partition's purge is finished in every store.
 
         The registry deletes the tombstone, freeing the partition's UUID.
 
@@ -189,7 +188,7 @@ class TombstoneClaim(ABC):
     @abstractmethod
     async def progress(self) -> None:
         """
-        Record that the round purged some of the partition's records.
+        Record that the round ended without error and the partition's purge is not yet finished in every store.
 
         The tombstone stays due and is claimable at once, with its attempts
         without progress reset.
@@ -206,8 +205,7 @@ class TombstoneClaim(ABC):
         Record that the round raised.
 
         The tombstone is claimable again after a backoff that grows with each
-        attempt without progress. A round that raised on the registry's last
-        attempt is reported, since claims skip its tombstone from then on. An
+        attempt without progress, up to the registry's maximum backoff. An
         implementation may note the round's attempt on the error.
 
         Args:
@@ -228,7 +226,7 @@ class PartitionRegistry(ABC):
     A deleted partition's UUID waits on a queue as a tombstone, which comes
     due once the registry's retention has passed since the deletion. The
     registry deletes the tombstone, freeing its UUID, once a purge round
-    finds none of the partition's records left.
+    finishes the partition's purge in every store.
     """
 
     @abstractmethod
@@ -517,16 +515,46 @@ class PartitionRegistry(ABC):
         """
         raise NotImplementedError
 
+    async def unregister_uuid(self, partition_uuid: UUID) -> None:
+        """
+        Delete the partition of the namespace with a UUID, pending or live, and queue its UUID for purge.
+
+        The partition is unreachable when this returns: confirming its
+        reservation and calling its registrations' `require_current` raise
+        PartitionDeletedError. A UUID that no partition of the namespace has
+        deletes nothing. Idempotent.
+
+        Args:
+            partition_uuid (UUID): The partition's UUID.
+        """
+        await self._unregister_uuid(partition_uuid)
+
+    @abstractmethod
+    async def _unregister_uuid(self, partition_uuid: UUID) -> None:
+        """
+        Unregister the partition of the namespace with a UUID, pending or live, and queue its UUID for purge, atomically.
+
+        Called by `unregister_uuid`, concurrently with any other call on any
+        process. The tombstone comes due once the retention has passed since
+        the deletion. Idempotent: racing deletions of one partition queue one
+        tombstone, and a UUID no partition of the namespace has is left as it
+        is. A call that raises either committed both writes or neither.
+
+        Args:
+            partition_uuid (UUID): The partition's UUID.
+        """
+        raise NotImplementedError
+
     @abstractmethod
     async def claim_tombstone(self) -> TombstoneClaim | None:
         """
         Claim the claimable tombstone that came due first.
 
         A tombstone is due once the retention has passed since its partition's
-        deletion. A due tombstone is claimable unless it has had the
-        registry's maximum of attempts without progress, or it waits out its
-        latest claim's lease and then the backoff, or the backoff after its
-        latest round raised. Safe to call from several processes at once.
+        deletion. A due tombstone is claimable when it has never been claimed,
+        once its latest claim's lease and then the backoff have passed, once
+        the backoff after a round that raised has passed, or at once after a
+        claim records progress. Safe to call from several processes at once.
 
         Returns:
             TombstoneClaim | None:

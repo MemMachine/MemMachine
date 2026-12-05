@@ -191,14 +191,29 @@ class PartitionManager:
         async with self._tracker("delete_partition"):
             await self._partition_registry.unregister(partition_name)
 
+    async def delete_partition_uuid(self, partition_uuid: UUID) -> None:
+        """
+        Delete the partition of the namespace with a UUID, pending or live.
+
+        The partition is unreachable when this returns, and purge rounds
+        reclaim its records from every store once the retention has passed.
+        A UUID that no partition of the namespace has deletes nothing.
+        Idempotent.
+
+        Args:
+            partition_uuid (UUID): The partition's UUID.
+        """
+        async with self._tracker("delete_partition_uuid"):
+            await self._partition_registry.unregister_uuid(partition_uuid)
+
     async def run_purge_round(self) -> bool:
         """
         Run one purge round on the claimable tombstone that came due first.
 
         The round claims the tombstone, purges the deleted partition from every
-        store and, once no store's purge finds records, drops it from every
-        store, then records on the claim whether the purge made progress or is
-        complete. A round that raises fails the claim and raises. An end of a
+        store and, once its purge is finished in every store, drops it from
+        every store, then records on the claim whether the purge is finished or
+        needs another round. A round that raises fails the claim and raises. An end of a
         claim that has gone stale is logged, since a later claim decides the
         tombstone. A canceled round leaves its claim open: its tombstone is
         claimable again once the claim's lease, and then the backoff, have
@@ -221,7 +236,7 @@ class PartitionManager:
             return True
 
     async def _purge_partition(self, partition_uuid: UUID) -> bool:
-        """Purge a deleted partition from every store and, once no store's purge finds records, drop it from every store; return whether any store found records."""
+        """Purge a deleted partition from every store and, once its purge is finished in every store, drop it from every store; return whether the purge needs another round."""
         found = await _on_every_store(
             "purge",
             partition_uuid,

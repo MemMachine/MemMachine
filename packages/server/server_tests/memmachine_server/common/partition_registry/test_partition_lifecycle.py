@@ -130,6 +130,18 @@ async def test_resolve_partition_uuid_returns_the_live_partition_with_the_uuid(
 
 
 @pytest.mark.asyncio
+async def test_delete_partition_uuid_deletes_the_partition_with_the_uuid(
+    registry, manager
+):
+    partition_uuid = await _created(manager, registry)
+
+    await manager.delete_partition_uuid(partition_uuid)
+
+    assert await manager.resolve_partition(NAME) is None
+    assert await _queued(registry) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "partition_name",
     ["", "nul\x00", "x" * 256, "ü" * 128],
@@ -416,14 +428,14 @@ async def test_a_purge_round_purges_the_store_and_drops_once_it_finds_no_records
     await manager.delete_partition(NAME)
     store.purge_partition.side_effect = [True, False]
 
-    # The store finds records: the tombstone stays due, and nothing is
-    # dropped.
+    # The store's purge is not finished: the tombstone stays due, and nothing
+    # is dropped.
     assert await manager.run_purge_round() is True
     store.purge_partition.assert_awaited_once_with(partition_uuid)
     store.drop_partition.assert_not_awaited()
 
-    # The store finds none: the round drops the partition and then deletes
-    # the tombstone.
+    # The store's purge is finished: the round drops the partition and then
+    # deletes the tombstone.
     assert await manager.run_purge_round() is True
     assert store.purge_partition.await_count == 2
     store.drop_partition.assert_awaited_once_with(partition_uuid)
@@ -715,7 +727,9 @@ async def test_each_operation_is_timed_with_its_outcome(registry, store):
     await manager.delete_partition(NAME)
     assert await manager.run_purge_round() is True
     await manager.create_partition(NAME)
-    await manager.delete_partition(NAME)
+    registration = await manager.resolve_partition(NAME)
+    assert registration is not None
+    await manager.delete_partition_uuid(registration.partition_uuid)
     store.purge_partition.side_effect = ConnectionError("the store is down")
     with pytest.raises(ConnectionError):
         await manager.run_purge_round()
@@ -730,7 +744,8 @@ async def test_each_operation_is_timed_with_its_outcome(registry, store):
         {"operation": "delete_partition", "status": "ok"},
         {"operation": "run_purge_round", "status": "ok"},
         {"operation": "create_partition", "status": "ok"},
-        {"operation": "delete_partition", "status": "ok"},
+        {"operation": "resolve_partition", "status": "ok"},
+        {"operation": "delete_partition_uuid", "status": "ok"},
         {"operation": "run_purge_round", "status": "error"},
     ]
 

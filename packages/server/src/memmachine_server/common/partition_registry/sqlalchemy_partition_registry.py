@@ -123,15 +123,15 @@ class PurgeQueueRow(BasePartitionRegistry):
     enqueued_at: MappedColumn[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
-    # Claims taken since a round that held the latest claim found records of
-    # the partition, the open claim included.
+    # Claims taken since a claim last recorded progress, the open claim
+    # included.
     attempts_without_progress: MappedColumn[int] = mapped_column(
         Integer, nullable=False, default=0
     )
     # When a claim may next take the tombstone: after the open claim's lease
     # and then the backoff, or after the backoff from a failed round. None
-    # before the first claim and after the latest claim's round found
-    # records, so a claim may take the tombstone at once.
+    # before the first claim and after a claim records progress, so a claim
+    # may take the tombstone at once.
     claimable_at: MappedColumn[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -381,6 +381,7 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
             raise PartitionPendingError(
                 self._partition_namespace,
                 partition_name,
+                row.partition_uuid,
                 ensure_tz_aware(row.registered_at),
             )
         return row.partition_uuid
@@ -406,6 +407,7 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
             raise PartitionPendingError(
                 self._partition_namespace,
                 row.partition_name,
+                partition_uuid,
                 ensure_tz_aware(row.registered_at),
             )
         return row.partition_name
@@ -465,6 +467,15 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
                 connection,
                 self._partition_namespace,
                 PartitionRow.partition_name == partition_name,
+            )
+
+    @override
+    async def _unregister_uuid(self, partition_uuid: UUID) -> None:
+        async with write_connection(self._engine) as connection:
+            await _unregister_where(
+                connection,
+                self._partition_namespace,
+                PartitionRow.partition_uuid == partition_uuid,
             )
 
     @override

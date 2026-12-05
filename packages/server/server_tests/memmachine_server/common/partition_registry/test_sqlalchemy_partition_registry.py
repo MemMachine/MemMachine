@@ -365,6 +365,8 @@ async def test_a_partition_is_pending_until_its_reservation_is_confirmed(
 
     with pytest.raises(PartitionPendingError) as resolved:
         await registry.resolve("c")
+    assert resolved.value.partition_uuid == pending.partition_uuid
+    assert str(pending.partition_uuid) in str(resolved.value)
     assert resolved.value.registered_at.tzinfo is not None
     await pending.confirm()
     live = await registry.resolve("c")
@@ -402,6 +404,7 @@ async def test_resolve_uuid_raises_pending_for_a_pending_partition(
         await registry.resolve_uuid(pending.partition_uuid)
 
     assert resolved.value.partition_name == "c"
+    assert resolved.value.partition_uuid == pending.partition_uuid
     assert resolved.value.registered_at.tzinfo is not None
 
 
@@ -697,6 +700,70 @@ async def test_delete_queues_the_partition_uuid_and_is_idempotent(
 
 
 @pytest.mark.asyncio
+async def test_unregister_uuid_deletes_the_live_partition_with_the_uuid_and_is_idempotent(
+    sqlalchemy_engine, partition_namespace
+):
+    registry = await _registry(sqlalchemy_engine, partition_namespace)
+    live = await _created(registry, "c")
+
+    await registry.unregister_uuid(live.partition_uuid)
+
+    assert await registry.resolve("c") is None
+    with pytest.raises(PartitionDeletedError):
+        await live.require_current()
+    assert await _queued(registry) == [live.partition_uuid]
+    await registry.unregister_uuid(live.partition_uuid)
+    await registry.unregister_uuid(uuid4())
+    assert await _queued(registry) == [live.partition_uuid]
+
+
+@pytest.mark.asyncio
+async def test_unregister_uuid_deletes_a_pending_partition(
+    sqlalchemy_engine, partition_namespace
+):
+    registry = await _registry(sqlalchemy_engine, partition_namespace)
+    pending = await registry._reserve("c")
+
+    await registry.unregister_uuid(pending.partition_uuid)
+
+    assert await registry.resolve("c") is None
+    with pytest.raises(PartitionDeletedError):
+        await pending.confirm()
+    assert await _queued(registry) == [pending.partition_uuid]
+
+
+@pytest.mark.asyncio
+async def test_unregister_uuid_deletes_only_the_partition_with_the_uuid(
+    sqlalchemy_engine, partition_namespace
+):
+    """A deleted partition's UUID deletes nothing once its name is registered
+    again: the partition registered since has another UUID."""
+    registry = await _registry(sqlalchemy_engine, partition_namespace)
+    deleted = await _created(registry, "c")
+    await registry.unregister("c")
+    created_again = await _created(registry, "c")
+
+    await registry.unregister_uuid(deleted.partition_uuid)
+
+    await created_again.require_current()
+    assert await _queued(registry) == [deleted.partition_uuid]
+
+
+@pytest.mark.asyncio
+async def test_unregister_uuid_leaves_another_namespaces_partition(
+    sqlalchemy_engine, partition_namespace
+):
+    registry = await _registry(sqlalchemy_engine, partition_namespace)
+    other_registry = await _registry(sqlalchemy_engine, f"{partition_namespace}_o")
+    other = await _created(other_registry, "c")
+
+    await registry.unregister_uuid(other.partition_uuid)
+
+    await other.require_current()
+    assert await _queued(registry) == []
+
+
+@pytest.mark.asyncio
 async def test_a_recreated_name_gets_a_new_partition_uuid(
     sqlalchemy_engine, partition_namespace
 ):
@@ -763,7 +830,7 @@ async def test_due_tombstones_are_claimed_oldest_deletion_first_until_a_round_fi
     await _age_deletion(registry, second, extra=timedelta(minutes=1))
 
     assert await _round(registry, any_records_found=True) == second
-    # Found records: still due, and still the oldest deletion.
+    # The purge needs another round: still due, and still the oldest deletion.
     assert await _round(registry, any_records_found=False) == second
     assert await _queued(registry) == [first]
     assert await _round(registry, any_records_found=False) == first
@@ -1526,6 +1593,36 @@ async def test_racing_deletions_of_a_partition_queue_one_tombstone(
 
 
 @pytest.mark.asyncio
+async def test_racing_deletions_by_name_by_uuid_and_a_cancel_queue_one_tombstone(
+    sqlalchemy_engine, partition_namespace
+):
+    """Deletions by name and by UUID and the reservation's cancel race over one
+    pending partition: one of them deletes it, the cancels that lose raise
+    PartitionDeletedError, and one tombstone is queued."""
+    registries = [
+        await _registry(sqlalchemy_engine, partition_namespace) for _ in range(4)
+    ]
+    for cycle in range(10):
+        reservation = await registries[0]._reserve("c")
+        outcomes = await asyncio.wait_for(
+            asyncio.gather(
+                registries[1].unregister("c"),
+                registries[2].unregister_uuid(reservation.partition_uuid),
+                registries[3].unregister_uuid(reservation.partition_uuid),
+                reservation.cancel(),
+                return_exceptions=True,
+            ),
+            30,
+        )
+        assert all(
+            outcome is None or isinstance(outcome, PartitionDeletedError)
+            for outcome in outcomes
+        )
+        assert await registries[0].resolve("c") is None
+        assert len(await _queued(registries[0])) == cycle + 1
+
+
+@pytest.mark.asyncio
 async def test_a_deletion_racing_another_waits_and_queues_nothing_more(
     sqlalchemy_engine, partition_namespace
 ):
@@ -1872,18 +1969,23 @@ async def _churn(
 ) -> None:
     """A seeded run of creations, cancellations, deletions, reads, and purge rounds over a few names."""
     rng = random.Random(seed)
+    reserved: list[UUID] = []
     for _ in range(40):
         name = rng.choice(["a", "b", "c"])
         choice = rng.random()
         try:
             if choice < 0.35:
                 reservation = await registry._reserve(name)
+                reserved.append(reservation.partition_uuid)
                 if rng.random() < 0.8:
                     await reservation.confirm()
                 else:
                     await reservation.cancel()
-            elif choice < 0.6:
+            elif choice < 0.5:
                 await registry.unregister(name)
+            elif choice < 0.6:
+                if reserved:
+                    await registry.unregister_uuid(rng.choice(reserved))
             elif choice < 0.8:
                 registration = await registry.resolve(name)
                 if registration is not None:
@@ -2026,14 +2128,25 @@ class _ModelCheckedRegistry:
         if name in self.partitions:
             self.backing_off[self.partitions.pop(name)[0]] = False
 
+    async def delete_partition_uuid(self, name: str) -> None:
+        if not self.reservations:
+            return
+        partition_uuid = self.rng.choice(self.reservations).partition_uuid
+        await self.registry.unregister_uuid(partition_uuid)
+        for held_name, (held_uuid, _) in list(self.partitions.items()):
+            if held_uuid == partition_uuid:
+                del self.partitions[held_name]
+                self.backing_off[partition_uuid] = False
+
     async def get_partition(self, name: str) -> None:
         if name not in self.partitions:
             assert await self.registry.resolve(name) is None
             return
         partition_uuid, live = self.partitions[name]
         if not live:
-            with pytest.raises(PartitionPendingError):
+            with pytest.raises(PartitionPendingError) as resolved:
                 await self.registry.resolve(name)
+            assert resolved.value.partition_uuid == partition_uuid
             return
         registration = await self.registry.resolve(name)
         assert registration is not None
@@ -2053,8 +2166,9 @@ class _ModelCheckedRegistry:
             return
         held_name, live = holders[partition_uuid]
         if not live:
-            with pytest.raises(PartitionPendingError):
+            with pytest.raises(PartitionPendingError) as resolved:
                 await self.registry.resolve_uuid(partition_uuid)
+            assert resolved.value.partition_name == held_name
             return
         registration = await self.registry.resolve_uuid(partition_uuid)
         assert registration is not None
@@ -2153,6 +2267,7 @@ async def test_random_operation_sequences_agree_with_a_model(
         model.confirm,
         model.cancel,
         model.delete_partition,
+        model.delete_partition_uuid,
         model.get_partition,
         model.resolve_uuid,
         model.require_current,
