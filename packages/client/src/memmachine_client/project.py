@@ -74,6 +74,7 @@ class Project:
         project_id: str,
         description: str = "",
         config: ProjectConfig | None = None,
+        live: bool = True,
     ) -> None:
         """
         Initialize Project instance.
@@ -84,12 +85,15 @@ class Project:
             project_id: Project identifier
             description: Project description
             config: Project configuration (from server)
+            live: Whether the project's creation had completed; False for a
+                pending project in a listing
 
         """
         self.client = client
         self.org_id = org_id
         self.project_id = project_id
         self.description = description
+        self.live = live
         self.config = (
             config
             if config is not None
