@@ -79,7 +79,8 @@ accepts or refuses its ingots in one transaction, on the ingots alone, and
 writes one *add job* for each ingot and each consumer. A deletion deletes
 its ingots in one transaction, so reads stop returning them when it commits,
 and writes one *delete job* for each deleted ingot and each consumer. Each
-consumer works through its own jobs under leases, on any process.
+consumer works through its own jobs in batches of one partition's jobs,
+under leases, on any process.
 
 ### Roles
 
@@ -91,8 +92,9 @@ consumer works through its own jobs under leases, on any process.
   its own, and removes that data for a deleted incarnation as its own policy
   decides.
 - **The job runner** (`IngotJobRunner`) is one consumer's jobs in one store.
-  Each run claims a job, calls the consumer, and ends the claim. The claim
-  protocol is written once, in the runner, for every consumer.
+  Each run claims a batch of jobs, calls the consumer with the batch, and
+  ends each job. The claim protocol is written once, in the runner, for
+  every consumer.
 - **Whoever builds the store** prepares it, registers the deployment's
   consumers, and runs each consumer's runner and backfill.
 
@@ -105,12 +107,12 @@ class IngotStore(PartitionedStore):
     async def register_consumer(self, consumer_name: str) -> None: ...
     async def unregister_consumer(self, consumer_name: str) -> None: ...
     async def backfill(self, consumer_name: str, *, limit: int) -> bool: ...
-    async def claim_add_job(
-        self, consumer_name: str, *, lease_seconds: int
-    ) -> AddJobClaim | None: ...
-    async def claim_delete_job(
-        self, consumer_name: str, *, lease_seconds: int
-    ) -> DeleteJobClaim | None: ...
+    async def claim_add_jobs(
+        self, consumer_name: str, *, limit: int, lease_seconds: int
+    ) -> AddJobBatch | None: ...
+    async def claim_delete_jobs(
+        self, consumer_name: str, *, limit: int, lease_seconds: int
+    ) -> DeleteJobBatch | None: ...
     async def get_partition(
         self, partition_uuid: UUID
     ) -> IngotStorePartition | None: ...
@@ -126,26 +128,28 @@ class IngotStorePartition(ABC):
     ) -> dict[UUID, IngotRecord]: ...
 
 
-class AddJobClaim:  # partition_uuid, record, attempt
-    async def renew(self, *, lease_seconds: int) -> bool: ...
-    async def complete(self) -> None: ...
-    async def fail(self, error: Exception) -> None: ...
+class AddJobBatch:  # partition_uuid, records, attempts by incarnation
+    async def renew(self, *, lease_seconds: int) -> set[UUID]: ...
+    async def complete(self, incarnation_uuids: Iterable[UUID]) -> None: ...
+    async def fail(self, errors: Mapping[UUID, Exception]) -> None: ...
 
 
-class DeleteJobClaim:  # partition_uuid, ingot_uuid, incarnation_uuid, second_pass, attempt
-    async def progress(self) -> None: ...
-    async def complete(self) -> None: ...
-    async def fail(self, error: Exception) -> None: ...
+class DeleteJobBatch:  # partition_uuid, jobs
+    async def progress(self, incarnation_uuids: Iterable[UUID]) -> None: ...
+    async def complete(self, incarnation_uuids: Iterable[UUID]) -> None: ...
+    async def fail(self, errors: Mapping[UUID, Exception]) -> None: ...
 
 
 class IngotConsumer(ABC):
     async def add(
         self,
         partition_uuid: UUID,
-        record: IngotRecord,
-        renew: Callable[[], Awaitable[bool]],
-    ) -> None: ...
-    async def delete(self, partition_uuid: UUID, incarnation_uuid: UUID) -> None: ...
+        records: Sequence[IngotRecord],
+        renew: Callable[[], Awaitable[set[UUID]]],
+    ) -> Mapping[UUID, Exception]: ...
+    async def delete(
+        self, partition_uuid: UUID, jobs: Sequence[DeleteJob]
+    ) -> Mapping[UUID, Exception]: ...
 
 
 class IngotJobRunner:
@@ -155,11 +159,12 @@ class IngotJobRunner:
         consumer_name: str,
         consumer: IngotConsumer,
         *,
+        batch_size: int,
         lease_seconds: int,
         tracker: OperationTracker,
     ) -> None: ...
-    async def run_add_job(self) -> bool: ...
-    async def run_delete_job(self) -> bool: ...
+    async def run_add_jobs(self) -> bool: ...
+    async def run_delete_jobs(self) -> bool: ...
 ```
 
 `Ingot` holds `ingot_uuid`, `content_kind`, `content`, and `properties`.
@@ -167,10 +172,13 @@ class IngotJobRunner:
 `incarnation_uuid` the store minted for it, and `added_at`. What the store
 assigns belongs to the record, never to the ingot.
 
-The claims follow the partition registry's `TombstoneClaim`: `claim_<job>`
-returns a `<Job>Claim`, `complete` ends it with the work done, `progress`
-records a pass done with more to come, `fail` ends it with the error, and
-`renew` appears only where a claim fences writes.
+A `DeleteJob` holds a delete job's `ingot_uuid`, `incarnation_uuid`,
+`second_pass`, and `attempt`. The batches follow the partition registry's
+`TombstoneClaim`: `complete` ends jobs with the work done, `progress`
+records a pass done with more to come, `fail` ends jobs with their errors,
+and `renew` appears only where a claim fences writes. An end on jobs a batch
+no longer holds raises one error, `JobClaimStaleError`, which names them;
+the jobs it still holds are ended.
 
 ### Identity
 
@@ -208,25 +216,32 @@ writes nothing, and its error says what to change: `RequestTooLargeError`
 
 ### Delivery
 
-A consumer's add job is due once written. Its runner claims it under a
-lease, hands the consumer the ingot's record and a renewal, and completes
-the job once the consumer returns. The consumer renews the claim right
-before each write to its own stores and writes nothing more once a renewal
-returns False. A renewal holds while the claim is the latest on its job and
-the job exists; a deletion of the ingot deletes the job, so the deletion
-either takes effect after a renewal that returned True, or makes the
-renewal return False. A renewal, completion, or failure takes effect only
-while its claim is the latest on the job: a claim that outlasted its lease
-and was taken over changes nothing, and the claim that took over processes
-the record again.
+A consumer's add job is due once written. A claim takes up to its limit of a
+consumer's claimable add jobs, all of one partition: the partition of the
+claimable job that came due first. Every job is stamped with the time its
+add was accepted, so the partitions of concurrent requests interleave in
+the order they were accepted. The runner hands the consumer the batch's
+records and a renewal, then completes the jobs the consumer processed and
+fails the others with the errors the consumer reported.
 
-A claim that fails backs off, doubling from a base up to a maximum. A claim
-never ended keeps its attempt, and its job is claimable again once the lease
-and the backoff have passed. A job that has had the store's maximum of
-attempts is no longer claimed. The store reports the claim that takes a
-job's last attempt, so a job whose claims are abandoned, by a process that
-stops, is reported too, and it reports that claim's failure with its error. Jobs may run more than
-once, so a consumer processes an incarnation idempotently.
+The consumer renews the batch right before each write to its own stores and
+writes only for the incarnations the renewal returns. A batch holds a job
+until it ends the job, until another claim takes the job after its lease and
+the backoff, or until a deletion of the ingot deletes the job. So a deletion
+either takes effect after a renewal that returned the ingot's incarnation,
+or keeps the renewal from returning it. Every renewal and end matches the
+claim UUID the claim wrote on its jobs: a batch that outlasted its lease and
+was taken over changes nothing, its ends raise `JobClaimStaleError`, and the
+claim that took over processes the records again.
+
+A failed job backs off, doubling from a base up to a maximum. A job a batch
+never ended keeps its attempt, and is claimable again once the lease and the
+backoff have passed. A job that has had the store's maximum of attempts is
+no longer claimed. The store reports the claim that takes jobs' last
+attempt, so jobs whose claims are abandoned, by a process that stops, are
+reported too, and it reports the failure of jobs at the maximum with their
+errors. Jobs may run more than once, so a consumer processes an incarnation
+idempotently.
 
 An ingot is fully delivered to a consumer when its add job is gone.
 
@@ -237,19 +252,20 @@ their add jobs by cascade, and stores one delete job for each deleted
 incarnation and each registered consumer. Reads stop returning the ingots
 when it commits; their content is gone from the store with them.
 
-A delete job has two passes. Its runner claims it at once and calls the
-consumer's `delete`, which removes what the consumer keeps for the
-incarnation; the claim's `progress` then makes the job due again once the
-store's second-pass delay has passed. The second pass calls `delete` again
-and completes the job. A consumer's add claim renewed before the deletion
+A delete job has two passes. A claim takes a batch of one partition's due
+delete jobs, first and second passes alike, and the runner calls the
+consumer's `delete` with them. It removes what the consumer keeps for each
+incarnation. The batch's `progress` then makes each job of a first pass due
+again once the store's second-pass delay has passed. The second pass calls
+`delete` again and completes the job. A consumer's add claim renewed before the deletion
 committed can still be writing after it, so the first pass can miss what
 that write adds; the second pass removes it. One delay serves every
 consumer: it must exceed, by a wide margin, the longest any consumer's write
 can be in flight after the renewal before it.
 
-A delete job's ends are fenced like a tombstone claim's: each matches its
-claim's generation and advances it or deletes the job, so it takes effect
-once, and only under the latest claim. An ingot's deletion is fully applied
+A delete job's ends are fenced like a tombstone claim's: each matches the
+claim UUID its claim wrote, and clears it or deletes the job, so it takes
+effect once, and only under the claim that holds the job. An ingot's deletion is fully applied
 to a consumer when its delete job is gone.
 
 What a consumer removes for a deleted incarnation is its own policy. A
@@ -325,9 +341,11 @@ them.
 | `content_kind`, `content`, `properties` | string, bytes, JSON | The ingot. |
 
 `ingot_store_aj`, the add jobs, and `ingot_store_dj`, the delete jobs, are
-keyed by (`partition_uuid`, `incarnation_uuid`, `consumer_name`), indexed by
-(`consumer_name`, `claimable_at`) for claims, and hold `claimable_at`, an
-attempt count, and `claim_generation`. An add job's partition and
+keyed by (`partition_uuid`, `incarnation_uuid`, `consumer_name`), and hold
+`claimable_at`, an attempt count, and `claim_uuid`, the claim that holds the
+job, null when none does. Index (`consumer_name`, `claimable_at`) serves the
+choice of a claim's partition, and (`consumer_name`, `partition_uuid`,
+`claimable_at`) the claim's jobs of that partition. An add job's partition and
 incarnation reference its ingot and cascade from it. A delete job also holds
 its `ingot_uuid` and `second_pass`, whether its first pass is done.
 
@@ -350,8 +368,10 @@ locks in one order:
   in the shared mode, in UUID order, then the batch's ingot rows in the order
   deletions lock them. A deletion running at once either deletes an ingot
   first, and the backfill passes over it, or waits for the backfill.
-- **Claims** lock one job row with `SKIP LOCKED` and read its ingot without
-  locking it; renewals and ends lock the job row alone.
+- **Claims** lock the oldest claimable job row and up to their limit of its
+  partition's claimable job rows, each with `SKIP LOCKED`, and read the
+  jobs' ingots without locking them. Renewals and ends lock their batch's
+  job rows alone.
 
 On SQLite every write transaction takes the database's write lock at
 `BEGIN`, so writers take turns.
@@ -380,11 +400,20 @@ are all the store's.
   consumers after acceptance, so no limit a consumer meets can refuse a
   request, and a request's transaction is bounded by its own size.
 - **Per-consumer job rows, not a log.** A cursor over a shared log needs an
-  order in which nothing commits behind a position already read; a sequence
+  order in which nothing commits behind a position already read. A sequence
   assigned at insert does not give that on PostgreSQL, where transactions
-  commit out of sequence order, and SQLite has no log to read. A job row per
+  commit out of sequence order; a watermark of committed transactions does,
+  but one long transaction holds it back for every consumer. A job row per
   ingot and consumer needs no order, retries each ingot apart, and shows what
   each consumer still owes.
+- **Jobs are durable one by one and claimed in batches of one partition.**
+  Retries, attempts, and cancellation by a deletion stay per job, while a
+  batch spreads the store's transactions and the consumer's calls over many
+  jobs. A batch of one partition is checked for liveness once and written
+  through one partition's handles.
+- **A claim takes the partition of the oldest claimable job.** A bulk import
+  arrives as many requests, each stamped when it was accepted, so other
+  partitions' jobs interleave with it in the order they were accepted.
 - **Consumers are registered in the store.** Every process writes jobs for
   the same consumers, whatever its configuration, and a registration is the
   boundary between the ingots a backfill covers and those whose adds wrote
@@ -395,10 +424,14 @@ are all the store's.
 - **The claim protocol lives in the runner.** Every consumer gets the same
   claim, renewal, completion, and failure handling, and implements only
   `add` and `delete`.
-- **Every renewal and end of a claim acts only under the latest claim.** One
-  rule covers both kinds of job. Its cost is repeated processing when a
-  claim outlasts its lease, which a lease longer than the processing keeps
-  rare.
+- **A claim UUID fences a batch.** Every renewal and end matches the claim
+  UUID its claim wrote on its jobs, one rule for both kinds of job. Its cost
+  is repeated processing when a batch outlasts its lease, which a lease
+  longer than the processing keeps rare.
+- **An end on jobs a batch no longer holds raises.** One error,
+  `JobClaimStaleError`, names them, as the partition registry's tombstone
+  claims raise one error, and the jobs the batch still holds are ended. The
+  runner logs it: a deletion during a batch makes it routine for add jobs.
 - **Properties beside opaque content.** They are typed values kept in the
   clear, so a filter can read them without decoding the content, and the
   content can change its model without changing them.

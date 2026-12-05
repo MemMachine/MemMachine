@@ -1,6 +1,7 @@
-"""The ingot job runner: each of a consumer's jobs claimed, run by the consumer, and ended."""
+"""The ingot job runner: a consumer's jobs claimed in batches, run by the consumer, and ended."""
 
-from collections.abc import Awaitable, Callable
+import logging
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import timedelta
 from uuid import UUID, uuid4
 
@@ -9,6 +10,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from memmachine_server.common.ingot_store import (
+    DeleteJob,
     Ingot,
     IngotConsumer,
     IngotJobRunner,
@@ -19,6 +21,7 @@ from memmachine_server.common.ingot_store.sqlalchemy_ingot_store import (
     DeleteJobRow,
     SQLAlchemyIngotStore,
     SQLAlchemyIngotStoreParams,
+    SQLAlchemyIngotStorePartition,
 )
 from memmachine_server.common.metrics_factory import OperationTracker
 
@@ -26,35 +29,59 @@ PAST_ANY_LEASE = timedelta(days=30)
 
 
 class _Consumer(IngotConsumer):
-    """Records each call; raises `error` from every call while it is set, and runs `during_add` inside each add before renewing."""
+    """
+    Records each call.
+
+    While `error` is set, every call raises it. `failing` names the
+    incarnations whose processing it reports as failed. `during_add` runs
+    inside each add, before the renewal.
+    """
 
     def __init__(self) -> None:
-        self.added: list[tuple[UUID, IngotRecord, bool]] = []
-        self.deleted: list[tuple[UUID, UUID]] = []
+        self.added: list[tuple[UUID, list[UUID], set[UUID]]] = []
+        self.deleted: list[tuple[UUID, list[tuple[UUID, bool]]]] = []
         self.error: Exception | None = None
-        self.during_add: Callable[[IngotRecord], Awaitable[None]] | None = None
+        self.failing: set[UUID] = set()
+        self.during_add: Callable[[Sequence[IngotRecord]], Awaitable[None]] | None = (
+            None
+        )
 
     async def add(
         self,
         partition_uuid: UUID,
-        record: IngotRecord,
-        renew: Callable[[], Awaitable[bool]],
-    ) -> None:
+        records: Sequence[IngotRecord],
+        renew: Callable[[], Awaitable[set[UUID]]],
+    ) -> Mapping[UUID, Exception]:
         if self.error is not None:
             raise self.error
         if self.during_add is not None:
-            await self.during_add(record)
-        self.added.append((partition_uuid, record, await renew()))
+            await self.during_add(records)
+        held = await renew()
+        self.added.append(
+            (partition_uuid, [record.incarnation_uuid for record in records], held)
+        )
+        return {
+            record.incarnation_uuid: RuntimeError("this record failed")
+            for record in records
+            if record.incarnation_uuid in self.failing
+        }
 
-    async def delete(self, partition_uuid: UUID, incarnation_uuid: UUID) -> None:
+    async def delete(
+        self, partition_uuid: UUID, jobs: Sequence[DeleteJob]
+    ) -> Mapping[UUID, Exception]:
         if self.error is not None:
             raise self.error
-        self.deleted.append((partition_uuid, incarnation_uuid))
+        self.deleted.append(
+            (partition_uuid, [(job.incarnation_uuid, job.second_pass) for job in jobs])
+        )
+        return {}
 
 
 async def _setup(
     engine: AsyncEngine,
-) -> tuple[SQLAlchemyIngotStore, UUID, _Consumer, IngotJobRunner]:
+) -> tuple[
+    SQLAlchemyIngotStore, SQLAlchemyIngotStorePartition, _Consumer, IngotJobRunner
+]:
     store = SQLAlchemyIngotStore(
         SQLAlchemyIngotStoreParams(
             engine=engine,
@@ -66,15 +93,18 @@ async def _setup(
     await store.register_consumer("memory")
     partition_uuid = uuid4()
     await store.create_partition(partition_uuid)
+    partition = await store.get_partition(partition_uuid)
+    assert partition is not None
     consumer = _Consumer()
     runner = IngotJobRunner(
         store,
         "memory",
         consumer,
+        batch_size=10,
         lease_seconds=300,
         tracker=OperationTracker(None, prefix="test"),
     )
-    return store, partition_uuid, consumer, runner
+    return store, partition, consumer, runner
 
 
 def _ingot() -> Ingot:
@@ -104,100 +134,115 @@ async def _count(store: SQLAlchemyIngotStore, table: type) -> int:
 
 
 @pytest.mark.asyncio
-async def test_each_add_job_runs_once_and_is_completed(sqlalchemy_engine):
-    store, partition_uuid, consumer, runner = await _setup(sqlalchemy_engine)
-    partition = await store.get_partition(partition_uuid)
-    assert partition is not None
+async def test_a_batch_of_add_jobs_runs_once_and_is_completed(sqlalchemy_engine):
+    store, partition, consumer, runner = await _setup(sqlalchemy_engine)
     records = await partition.add([_ingot(), _ingot()])
+    incarnation_uuids = {record.incarnation_uuid for record in records}
 
-    assert await runner.run_add_job()
-    assert await runner.run_add_job()
-    assert not await runner.run_add_job()
+    assert await runner.run_add_jobs()
+    assert not await runner.run_add_jobs()
 
-    assert sorted(
-        (added_partition, record.incarnation_uuid, renewed)
-        for added_partition, record, renewed in consumer.added
-    ) == sorted((partition_uuid, record.incarnation_uuid, True) for record in records)
+    [(partition_uuid, added, held)] = consumer.added
+    assert partition_uuid == partition._partition_uuid
+    assert set(added) == incarnation_uuids
+    assert held == incarnation_uuids
     assert await _count(store, AddJobRow) == 0
 
 
 @pytest.mark.asyncio
-async def test_an_add_job_whose_consumer_raises_is_failed_and_retried(
-    sqlalchemy_engine,
-):
-    store, partition_uuid, consumer, runner = await _setup(sqlalchemy_engine)
-    partition = await store.get_partition(partition_uuid)
-    assert partition is not None
-    [record] = await partition.add([_ingot()])
+async def test_the_records_a_consumer_reports_failed_are_retried(sqlalchemy_engine):
+    store, partition, consumer, runner = await _setup(sqlalchemy_engine)
+    [failing, processed] = await partition.add([_ingot(), _ingot()])
+    consumer.failing = {failing.incarnation_uuid}
+
+    assert await runner.run_add_jobs()
+
+    # The processed job is completed, and the failed one waits out its
+    # backoff.
+    assert await _count(store, AddJobRow) == 1
+    assert not await runner.run_add_jobs()
+    consumer.failing = set()
+    await _make_claimable(store, AddJobRow)
+    assert await runner.run_add_jobs()
+    assert consumer.added[-1][1] == [failing.incarnation_uuid]
+    assert processed.incarnation_uuid not in consumer.added[-1][1]
+    assert await _count(store, AddJobRow) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_batch_whose_consumer_raises_is_failed_and_retried(sqlalchemy_engine):
+    store, partition, consumer, runner = await _setup(sqlalchemy_engine)
+    records = await partition.add([_ingot(), _ingot()])
     consumer.error = RuntimeError("the embedder refused")
 
     with pytest.raises(RuntimeError, match="the embedder refused") as raised:
-        await runner.run_add_job()
+        await runner.run_add_jobs()
     assert "attempt 1" in raised.value.__notes__[0]
-    assert not await runner.run_add_job()
+    assert not await runner.run_add_jobs()
 
     consumer.error = None
     await _make_claimable(store, AddJobRow)
-    assert await runner.run_add_job()
-    assert [added.incarnation_uuid for _, added, _ in consumer.added] == [
-        record.incarnation_uuid
-    ]
+    assert await runner.run_add_jobs()
+    assert set(consumer.added[-1][1]) == {record.incarnation_uuid for record in records}
 
 
 @pytest.mark.asyncio
-async def test_a_deletion_while_the_consumer_adds_fails_its_renewal(
-    sqlalchemy_engine,
+async def test_a_deletion_during_a_batch_drops_its_ingot_from_the_renewal(
+    sqlalchemy_engine, caplog
 ):
-    store, partition_uuid, consumer, runner = await _setup(sqlalchemy_engine)
-    partition = await store.get_partition(partition_uuid)
-    assert partition is not None
-    await partition.add([_ingot()])
+    store, partition, consumer, runner = await _setup(sqlalchemy_engine)
+    [deleted, kept] = await partition.add([_ingot(), _ingot()])
 
-    async def delete_the_ingot(record: IngotRecord) -> None:
-        await partition.delete([record.ingot.ingot_uuid])
+    async def delete_one(records: Sequence[IngotRecord]) -> None:
+        await partition.delete([deleted.ingot.ingot_uuid])
 
-    consumer.during_add = delete_the_ingot
+    consumer.during_add = delete_one
 
-    assert await runner.run_add_job()
+    with caplog.at_level(logging.INFO):
+        assert await runner.run_add_jobs()
 
-    [(_, _, renewed)] = consumer.added
-    assert not renewed
+    [(_, _, held)] = consumer.added
+    assert held == {kept.incarnation_uuid}
+    assert "no longer holds the jobs of 1 incarnations" in caplog.text
     assert await _count(store, AddJobRow) == 0
 
 
 @pytest.mark.asyncio
-async def test_a_delete_job_runs_its_two_passes(sqlalchemy_engine):
-    store, partition_uuid, consumer, runner = await _setup(sqlalchemy_engine)
-    partition = await store.get_partition(partition_uuid)
-    assert partition is not None
-    [record] = await partition.add([_ingot()])
-    await partition.delete([record.ingot.ingot_uuid])
+async def test_a_batch_of_delete_jobs_runs_its_two_passes(sqlalchemy_engine):
+    store, partition, consumer, runner = await _setup(sqlalchemy_engine)
+    records = await partition.add([_ingot(), _ingot()])
+    await partition.delete([record.ingot.ingot_uuid for record in records])
 
-    assert await runner.run_delete_job()
-    assert not await runner.run_delete_job()
+    assert await runner.run_delete_jobs()
+    assert not await runner.run_delete_jobs()
     await _make_claimable(store, DeleteJobRow)
-    assert await runner.run_delete_job()
+    assert await runner.run_delete_jobs()
 
-    assert consumer.deleted == [(partition_uuid, record.incarnation_uuid)] * 2
+    incarnation_uuids = {record.incarnation_uuid for record in records}
+    [(_, first_pass), (_, second_pass)] = consumer.deleted
+    assert {(i, False) for i in incarnation_uuids} == set(first_pass)
+    assert {(i, True) for i in incarnation_uuids} == set(second_pass)
     assert await _count(store, DeleteJobRow) == 0
 
 
 @pytest.mark.asyncio
-async def test_a_delete_job_whose_consumer_raises_is_failed(sqlalchemy_engine):
-    store, partition_uuid, consumer, runner = await _setup(sqlalchemy_engine)
-    partition = await store.get_partition(partition_uuid)
-    assert partition is not None
+async def test_a_batch_of_delete_jobs_whose_consumer_raises_is_failed(
+    sqlalchemy_engine,
+):
+    store, partition, consumer, runner = await _setup(sqlalchemy_engine)
     [record] = await partition.add([_ingot()])
     await partition.delete([record.ingot.ingot_uuid])
     consumer.error = RuntimeError("the vector store refused")
 
     with pytest.raises(RuntimeError, match="the vector store refused") as raised:
-        await runner.run_delete_job()
+        await runner.run_delete_jobs()
     assert "First pass" in raised.value.__notes__[0]
-    assert not await runner.run_delete_job()
+    assert not await runner.run_delete_jobs()
 
     consumer.error = None
     await _make_claimable(store, DeleteJobRow)
-    assert await runner.run_delete_job()
-    assert consumer.deleted == [(partition_uuid, record.incarnation_uuid)]
+    assert await runner.run_delete_jobs()
+    assert consumer.deleted == [
+        (partition._partition_uuid, [(record.incarnation_uuid, False)])
+    ]
     assert await _count(store, DeleteJobRow) == 1

@@ -6,14 +6,15 @@ delete jobs as rows of their own, and its registered consumers. An add is
 one transaction that inserts the ingots and their add jobs; a unique key on
 the partition and the ingot UUID refuses a UUID a live ingot holds. A
 deletion is one transaction that deletes the ingots, and their add jobs by
-cascade, and inserts their delete jobs. A claim is a lease on a job, taken by
-one short write and ended by another.
+cascade, and inserts their delete jobs. A claim is a lease on a batch of one
+partition's jobs under a claim UUID, taken by one short write and ended by
+others.
 """
 
 import json
 import logging
 import sqlite3
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import override
@@ -70,17 +71,19 @@ from memmachine_server.common.utils import ensure_tz_aware
 from .data_types import (
     _CONSUMER_NAME_MAX_BYTES,
     _CONTENT_KIND_MAX_BYTES,
+    DeleteJob,
     Ingot,
     IngotAlreadyExistsError,
     IngotRecord,
     IngotTooLargeError,
+    JobClaimStaleError,
     RequestTooLargeError,
     validate_consumer_name,
     validate_content_kind,
 )
 from .ingot_store import (
-    AddJobClaim,
-    DeleteJobClaim,
+    AddJobBatch,
+    DeleteJobBatch,
     IngotStore,
     IngotStorePartition,
 )
@@ -207,11 +210,10 @@ class AddJobRow(BaseIngotStore):
     )
     # Claims taken, the open one included.
     attempts: MappedColumn[int] = mapped_column(Integer, nullable=False, default=0)
-    # Incremented by each claim and each failure; a claim's renewal and
-    # failure act only under its own generation.
-    claim_generation: MappedColumn[int] = mapped_column(
-        Integer, nullable=False, default=0
-    )
+    # The claim holding the job, or NULL when none does: set by each claim
+    # and cleared by a failure, so a renewal or an end acts only under the
+    # claim that holds the job.
+    claim_uuid: MappedColumn[UUID | None] = mapped_column(Uuid, nullable=True)
 
     __table_args__ = (
         ForeignKeyConstraint(
@@ -224,8 +226,16 @@ class AddJobRow(BaseIngotStore):
             ["ingot_store_cs.consumer_name"],
             ondelete="CASCADE",
         ),
-        # Serves the consumer's claims and its unregistration's cascade.
+        # Serves the choice of a claim's partition, and the unregistration's
+        # cascade.
         Index("ingot_store_aj__cn_ca", "consumer_name", "claimable_at"),
+        # Serves a claim's jobs of one partition.
+        Index(
+            "ingot_store_aj__cn_pu_ca",
+            "consumer_name",
+            "partition_uuid",
+            "claimable_at",
+        ),
     )
 
 
@@ -257,11 +267,10 @@ class DeleteJobRow(BaseIngotStore):
     attempts_without_progress: MappedColumn[int] = mapped_column(
         Integer, nullable=False, default=0
     )
-    # Incremented by each claim and each end of a claim, so an end takes
-    # effect once, and only under the latest claim.
-    claim_generation: MappedColumn[int] = mapped_column(
-        Integer, nullable=False, default=0
-    )
+    # The claim holding the job, or NULL when none does: set by each claim
+    # and cleared by each end that keeps the job, so an end acts only under
+    # the claim that holds the job, and once.
+    claim_uuid: MappedColumn[UUID | None] = mapped_column(Uuid, nullable=True)
 
     __table_args__ = (
         ForeignKeyConstraint(
@@ -269,8 +278,16 @@ class DeleteJobRow(BaseIngotStore):
             ["ingot_store_cs.consumer_name"],
             ondelete="CASCADE",
         ),
-        # Serves the consumer's claims and its unregistration's cascade.
+        # Serves the choice of a claim's partition, and the unregistration's
+        # cascade.
         Index("ingot_store_dj__cn_ca", "consumer_name", "claimable_at"),
+        # Serves a claim's jobs of one partition.
+        Index(
+            "ingot_store_dj__cn_pu_ca",
+            "consumer_name",
+            "partition_uuid",
+            "claimable_at",
+        ),
     )
 
 
@@ -675,7 +692,7 @@ class SQLAlchemyIngotStore(IngotStore):
     """
     An ingot store in a relational database.
 
-    No transaction stays open while a consumer runs a job. A claim that takes
+    No transaction stays open while a consumer runs a batch. A claim that takes
     a job's last attempt is reported, and so is its failure. The job then
     stays unclaimed until its ingot or its partition is deleted, or an
     operator resets its attempts.
@@ -837,122 +854,142 @@ class SQLAlchemyIngotStore(IngotStore):
     # Claims
 
     @override
-    async def claim_add_job(
-        self, consumer_name: str, *, lease_seconds: int
-    ) -> AddJobClaim | None:
+    async def claim_add_jobs(
+        self, consumer_name: str, *, limit: int, lease_seconds: int
+    ) -> AddJobBatch | None:
+        if limit < 1:
+            raise ValueError(f"Claim limit {limit} must be at least 1")
         async with (
-            self._tracker("claim_add_job"),
+            self._tracker("claim_add_jobs"),
             write_connection(self._engine) as connection,
         ):
-            claimed = await self._claim_oldest_due(
+            claim_uuid, claimed = await self._claim_batch(
                 connection,
                 AddJobRow,
                 AddJobRow.attempts,
                 consumer_name,
+                limit=limit,
                 lease_seconds=lease_seconds,
             )
-            if claimed is None:
+            if not claimed:
                 return None
-            if claimed.attempts >= self._claim_settings.max_claim_attempts:
-                _report_last_attempt(
-                    "Add job", claimed, consumer_name, AddJobRow.attempts
-                )
-            # The ingot's row exists: the claim holds its job's row, which a
-            # deletion of the ingot deletes by cascade.
-            ingot_row = (
+            partition_uuid = claimed[0].partition_uuid
+            # The ingots' rows exist: the claim holds their jobs' rows, which
+            # a deletion of an ingot deletes by cascade.
+            ingot_rows = (
                 await connection.execute(
                     select(*_RECORD_COLUMNS).where(
-                        IngotRow.partition_uuid == claimed.partition_uuid,
-                        IngotRow.incarnation_uuid == claimed.incarnation_uuid,
+                        IngotRow.partition_uuid == partition_uuid,
+                        IngotRow.incarnation_uuid.in_(
+                            [row.incarnation_uuid for row in claimed]
+                        ),
                     )
                 )
-            ).one()
-        return _SQLAlchemyAddJobClaim(
-            partition_uuid=claimed.partition_uuid,
-            record=_record_from_row(ingot_row),
-            attempt=claimed.attempts,
+            ).all()
+        return _SQLAlchemyAddJobBatch(
+            partition_uuid=partition_uuid,
+            records=[_record_from_row(row) for row in ingot_rows],
+            attempts={row.incarnation_uuid: row.attempts for row in claimed},
             consumer_name=consumer_name,
-            claim_generation=claimed.claim_generation,
+            claim_uuid=claim_uuid,
             settings=self._claim_settings,
         )
 
     @override
-    async def claim_delete_job(
-        self, consumer_name: str, *, lease_seconds: int
-    ) -> DeleteJobClaim | None:
+    async def claim_delete_jobs(
+        self, consumer_name: str, *, limit: int, lease_seconds: int
+    ) -> DeleteJobBatch | None:
+        if limit < 1:
+            raise ValueError(f"Claim limit {limit} must be at least 1")
         async with (
-            self._tracker("claim_delete_job"),
+            self._tracker("claim_delete_jobs"),
             write_connection(self._engine) as connection,
         ):
-            claimed = await self._claim_oldest_due(
+            claim_uuid, claimed = await self._claim_batch(
                 connection,
                 DeleteJobRow,
                 DeleteJobRow.attempts_without_progress,
                 consumer_name,
+                limit=limit,
                 lease_seconds=lease_seconds,
             )
-        if claimed is None:
+        if not claimed:
             return None
-        if claimed.attempts_without_progress >= self._claim_settings.max_claim_attempts:
-            _report_last_attempt(
-                "Delete job",
-                claimed,
-                consumer_name,
-                DeleteJobRow.attempts_without_progress,
-            )
-        return _SQLAlchemyDeleteJobClaim(
-            partition_uuid=claimed.partition_uuid,
-            ingot_uuid=claimed.ingot_uuid,
-            incarnation_uuid=claimed.incarnation_uuid,
-            second_pass=claimed.second_pass,
-            attempt=claimed.attempts_without_progress,
+        return _SQLAlchemyDeleteJobBatch(
+            partition_uuid=claimed[0].partition_uuid,
+            jobs=[
+                DeleteJob(
+                    ingot_uuid=row.ingot_uuid,
+                    incarnation_uuid=row.incarnation_uuid,
+                    second_pass=row.second_pass,
+                    attempt=row.attempts_without_progress,
+                )
+                for row in claimed
+            ],
             consumer_name=consumer_name,
-            claim_generation=claimed.claim_generation,
+            claim_uuid=claim_uuid,
             settings=self._claim_settings,
         )
 
-    async def _claim_oldest_due(
+    async def _claim_batch(
         self,
         connection: AsyncConnection,
         table: type[AddJobRow] | type[DeleteJobRow],
         attempts: InstrumentedAttribute[int],
         consumer_name: str,
         *,
+        limit: int,
         lease_seconds: int,
-    ) -> Row | None:
+    ) -> tuple[UUID, Sequence[Row]]:
         """
-        Claim a consumer's claimable job of `table` that came due first.
+        Claim up to `limit` of a consumer's claimable jobs of `table`, all of the partition whose claimable job came due first.
 
         A due job is claimable unless it has had the maximum of `attempts`.
-        The claim holds the job for `lease_seconds` and then the backoff, and
-        returns the job's row as the claim left it.
+        The claim holds its jobs for `lease_seconds` and then the backoff,
+        under a freshly minted claim UUID, and returns that UUID and the
+        jobs' rows as the claim left them.
         """
         dialect_name = self._engine.dialect.name
-        # A materialized CTE is evaluated once per statement, so the update
-        # takes exactly the one job it locked, and the claim holds no other
-        # lock.
-        oldest_claimable = (
-            select(table.partition_uuid, table.incarnation_uuid)
-            .where(
-                table.consumer_name == consumer_name,
-                table.claimable_at <= func.now(),
-                attempts < self._claim_settings.max_claim_attempts,
-            )
+        max_claim_attempts = self._claim_settings.max_claim_attempts
+        claimable = and_(
+            table.consumer_name == consumer_name,
+            table.claimable_at <= func.now(),
+            attempts < max_claim_attempts,
+        )
+        # Materialized CTEs are evaluated once per statement, so the update
+        # takes exactly the jobs they locked, and the claim holds no other
+        # lock. SQLite drops the locking clauses; there the write transaction
+        # serializes claims.
+        oldest = (
+            select(table.partition_uuid)
+            .where(claimable)
             .order_by(table.claimable_at)
             .limit(1)
-            # SQLite drops this; there the write transaction serializes
-            # claims.
             .with_for_update(skip_locked=True)
-            .cte("oldest_claimable")
+            .cte("oldest")
             .prefix_with("MATERIALIZED")
         )
-        return (
+        batch = (
+            select(table.partition_uuid, table.incarnation_uuid)
+            .where(
+                claimable,
+                table.partition_uuid
+                == select(oldest.c.partition_uuid).scalar_subquery(),
+            )
+            .order_by(table.claimable_at)
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+            .cte("batch")
+            .prefix_with("MATERIALIZED")
+        )
+        claim_uuid = uuid4()
+        claimed = (
             await connection.execute(
                 update(table)
                 .where(
                     table.consumer_name == consumer_name,
-                    table.partition_uuid == oldest_claimable.c.partition_uuid,
-                    table.incarnation_uuid == oldest_claimable.c.incarnation_uuid,
+                    table.partition_uuid == batch.c.partition_uuid,
+                    table.incarnation_uuid == batch.c.incarnation_uuid,
                 )
                 .values(
                     {
@@ -967,12 +1004,30 @@ class SQLAlchemyIngotStore(IngotStore):
                                 max_seconds=self._claim_settings.max_claim_retry_backoff_seconds,
                             ),
                         ),
-                        table.claim_generation: table.claim_generation + 1,
+                        table.claim_uuid: claim_uuid,
                     }
                 )
                 .returning(*table.__table__.columns)
             )
-        ).one_or_none()
+        ).all()
+        last_attempts = [
+            row.incarnation_uuid
+            for row in claimed
+            if getattr(row, attempts.key) >= max_claim_attempts
+        ]
+        if last_attempts:
+            logger.error(
+                "A claim of consumer %r took the last attempt, %d, of %d jobs of %s "
+                "in partition %s; if the claim fails or is abandoned, they are no "
+                "longer claimed. Set their %s to 0 to claim them again.",
+                consumer_name,
+                max_claim_attempts,
+                len(last_attempts),
+                table.__tablename__,
+                claimed[0].partition_uuid,
+                attempts.key,
+            )
+        return claim_uuid, claimed
 
     # Partitions
 
@@ -1098,27 +1153,32 @@ class SQLAlchemyIngotStore(IngotStore):
 
 
 @dataclass(frozen=True)
-class _SQLAlchemyAddJobClaim(AddJobClaim):
-    """An add job claim whose methods write the store's tables directly."""
+class _SQLAlchemyAddJobBatch(AddJobBatch):
+    """An add job batch whose methods write the store's tables directly."""
 
     consumer_name: str
-    claim_generation: int
+    claim_uuid: UUID
     settings: _ClaimSettings = field(repr=False, compare=False)
 
+    # Each statement matches the batch's claim UUID, so it acts only on the
+    # jobs the batch still holds.
+
     @override
-    async def renew(self, *, lease_seconds: int) -> bool:
+    async def renew(self, *, lease_seconds: int) -> set[UUID]:
         dialect_name = self.settings.engine.dialect.name
         async with (
-            self.settings.tracker("renew_add_job_claim"),
+            self.settings.tracker("renew_add_job_batch"),
             write_connection(self.settings.engine) as connection,
         ):
-            # The update holds the job's row, as the claim did: a deletion of
-            # the ingot, which deletes the job by cascade, waits for this
+            # The update holds the jobs' rows, as the claim did: a deletion of
+            # an ingot, which deletes its job by cascade, waits for this
             # transaction, or this update finds the job gone.
             renewed = (
                 await connection.execute(
                     update(AddJobRow)
-                    .where(self._latest_claim())
+                    .where(
+                        self._held(record.incarnation_uuid for record in self.records)
+                    )
                     .values(
                         claimable_at=_seconds_from_now(
                             dialect_name,
@@ -1133,158 +1193,216 @@ class _SQLAlchemyAddJobClaim(AddJobClaim):
                     )
                     .returning(AddJobRow.incarnation_uuid)
                 )
-            ).one_or_none()
-        return renewed is not None
+            ).scalars()
+            return set(renewed)
 
     @override
-    async def complete(self) -> None:
+    async def complete(self, incarnation_uuids: Iterable[UUID]) -> None:
+        incarnation_uuids = set(incarnation_uuids)
+        if not incarnation_uuids:
+            return
         async with (
-            self.settings.tracker("complete_add_job_claim"),
+            self.settings.tracker("complete_add_jobs"),
             write_connection(self.settings.engine) as connection,
         ):
-            await connection.execute(delete(AddJobRow).where(self._latest_claim()))
+            completed = set(
+                (
+                    await connection.execute(
+                        delete(AddJobRow)
+                        .where(self._held(incarnation_uuids))
+                        .returning(AddJobRow.incarnation_uuid)
+                    )
+                ).scalars()
+            )
+        self._raise_if_stale(incarnation_uuids - completed)
 
     @override
-    async def fail(self, error: Exception) -> None:
-        error.add_note(
-            f"Add job of incarnation {self.record.incarnation_uuid} for consumer "
-            f"{self.consumer_name!r} in partition {self.partition_uuid}, attempt "
-            f"{self.attempt}"
-        )
+    async def fail(self, errors: Mapping[UUID, Exception]) -> None:
+        if not errors:
+            return
+        for incarnation_uuid, error in errors.items():
+            error.add_note(
+                f"Add job of incarnation {incarnation_uuid} for consumer "
+                f"{self.consumer_name!r} in partition {self.partition_uuid}, "
+                f"attempt {self.attempts.get(incarnation_uuid)}"
+            )
         dialect_name = self.settings.engine.dialect.name
         async with (
-            self.settings.tracker("fail_add_job_claim"),
+            self.settings.tracker("fail_add_jobs"),
             write_connection(self.settings.engine) as connection,
         ):
-            ended = await connection.execute(
-                update(AddJobRow)
-                .where(self._latest_claim())
-                .values(
-                    claimable_at=_seconds_from_now(
-                        dialect_name,
-                        _claim_retry_backoff_seconds(
+            failed = (
+                await connection.execute(
+                    update(AddJobRow)
+                    .where(self._held(errors))
+                    .values(
+                        claimable_at=_seconds_from_now(
                             dialect_name,
-                            AddJobRow.attempts,
-                            base_seconds=self.settings.base_claim_retry_backoff_seconds,
-                            max_seconds=self.settings.max_claim_retry_backoff_seconds,
+                            _claim_retry_backoff_seconds(
+                                dialect_name,
+                                AddJobRow.attempts,
+                                base_seconds=self.settings.base_claim_retry_backoff_seconds,
+                                max_seconds=self.settings.max_claim_retry_backoff_seconds,
+                            ),
                         ),
-                    ),
-                    claim_generation=AddJobRow.claim_generation + 1,
+                        claim_uuid=None,
+                    )
+                    .returning(AddJobRow.incarnation_uuid, AddJobRow.attempts)
                 )
-            )
-        if ended.rowcount == 1 and self.attempt >= self.settings.max_claim_attempts:
-            logger.error(
-                "Add job of incarnation %s for consumer %r in partition %s is no "
-                "longer claimed after %d attempts; last error: %r. Set its "
-                "attempts to 0 in %s to claim it again.",
-                self.record.incarnation_uuid,
-                self.consumer_name,
-                self.partition_uuid,
-                self.attempt,
-                error,
-                AddJobRow.__tablename__,
-            )
-
-    def _latest_claim(self) -> ColumnElement[bool]:
-        """The claim's job, while the claim is the latest on it."""
-        return and_(
-            AddJobRow.partition_uuid == self.partition_uuid,
-            AddJobRow.incarnation_uuid == self.record.incarnation_uuid,
-            AddJobRow.consumer_name == self.consumer_name,
-            AddJobRow.claim_generation == self.claim_generation,
+            ).all()
+        _report_exhausted(
+            "Add jobs",
+            self.consumer_name,
+            self.partition_uuid,
+            failed,
+            errors,
+            max_claim_attempts=self.settings.max_claim_attempts,
+            attempts_column="attempts",
+            table=AddJobRow.__tablename__,
         )
+        self._raise_if_stale(set(errors) - {row.incarnation_uuid for row in failed})
+
+    def _held(self, incarnation_uuids: Iterable[UUID]) -> ColumnElement[bool]:
+        """The jobs of the incarnations that the batch still holds."""
+        return and_(
+            AddJobRow.consumer_name == self.consumer_name,
+            AddJobRow.partition_uuid == self.partition_uuid,
+            AddJobRow.incarnation_uuid.in_(list(incarnation_uuids)),
+            AddJobRow.claim_uuid == self.claim_uuid,
+        )
+
+    def _raise_if_stale(self, stale: set[UUID]) -> None:
+        """Raise for the jobs the batch no longer held."""
+        if stale:
+            raise JobClaimStaleError(self.consumer_name, self.partition_uuid, stale)
 
 
 @dataclass(frozen=True)
-class _SQLAlchemyDeleteJobClaim(DeleteJobClaim):
-    """A delete job claim whose methods write the store's tables directly."""
+class _SQLAlchemyDeleteJobBatch(DeleteJobBatch):
+    """A delete job batch whose methods write the store's tables directly."""
 
     consumer_name: str
-    claim_generation: int
+    claim_uuid: UUID
     settings: _ClaimSettings = field(repr=False, compare=False)
 
-    # Each end matches the claim's generation, and advances it or deletes the
-    # job, so it takes effect once, and only under the latest claim.
+    # Each statement matches the batch's claim UUID, and clears it or deletes
+    # the job, so it acts only on the jobs the batch still holds, and once.
 
     @override
-    async def progress(self) -> None:
+    async def progress(self, incarnation_uuids: Iterable[UUID]) -> None:
+        incarnation_uuids = set(incarnation_uuids)
+        if not incarnation_uuids:
+            return
         async with (
-            self.settings.tracker("progress_delete_job_claim"),
+            self.settings.tracker("progress_delete_jobs"),
             write_connection(self.settings.engine) as connection,
         ):
-            await connection.execute(
-                update(DeleteJobRow)
-                .where(self._latest_claim())
-                .values(
-                    second_pass=True,
-                    claimable_at=_seconds_from_now(
-                        self.settings.engine.dialect.name,
-                        self.settings.second_pass_delay_seconds,
-                    ),
-                    attempts_without_progress=0,
-                    claim_generation=DeleteJobRow.claim_generation + 1,
-                )
+            progressed = set(
+                (
+                    await connection.execute(
+                        update(DeleteJobRow)
+                        .where(self._held(incarnation_uuids))
+                        .values(
+                            second_pass=True,
+                            claimable_at=_seconds_from_now(
+                                self.settings.engine.dialect.name,
+                                self.settings.second_pass_delay_seconds,
+                            ),
+                            attempts_without_progress=0,
+                            claim_uuid=None,
+                        )
+                        .returning(DeleteJobRow.incarnation_uuid)
+                    )
+                ).scalars()
             )
+        self._raise_if_stale(incarnation_uuids - progressed)
 
     @override
-    async def complete(self) -> None:
+    async def complete(self, incarnation_uuids: Iterable[UUID]) -> None:
+        incarnation_uuids = set(incarnation_uuids)
+        if not incarnation_uuids:
+            return
         async with (
-            self.settings.tracker("complete_delete_job_claim"),
+            self.settings.tracker("complete_delete_jobs"),
             write_connection(self.settings.engine) as connection,
         ):
-            await connection.execute(delete(DeleteJobRow).where(self._latest_claim()))
+            completed = set(
+                (
+                    await connection.execute(
+                        delete(DeleteJobRow)
+                        .where(self._held(incarnation_uuids))
+                        .returning(DeleteJobRow.incarnation_uuid)
+                    )
+                ).scalars()
+            )
+        self._raise_if_stale(incarnation_uuids - completed)
 
     @override
-    async def fail(self, error: Exception) -> None:
-        error.add_note(
-            f"{'Second' if self.second_pass else 'First'} pass of the delete job "
-            f"of incarnation {self.incarnation_uuid} for consumer "
-            f"{self.consumer_name!r} in partition {self.partition_uuid}, attempt "
-            f"{self.attempt}"
-        )
+    async def fail(self, errors: Mapping[UUID, Exception]) -> None:
+        if not errors:
+            return
+        jobs = {job.incarnation_uuid: job for job in self.jobs}
+        for incarnation_uuid, error in errors.items():
+            job = jobs.get(incarnation_uuid)
+            error.add_note(
+                f"{'Second' if job is not None and job.second_pass else 'First'} "
+                f"pass of the delete job of incarnation {incarnation_uuid} for "
+                f"consumer {self.consumer_name!r} in partition "
+                f"{self.partition_uuid}, attempt "
+                f"{None if job is None else job.attempt}"
+            )
         dialect_name = self.settings.engine.dialect.name
         async with (
-            self.settings.tracker("fail_delete_job_claim"),
+            self.settings.tracker("fail_delete_jobs"),
             write_connection(self.settings.engine) as connection,
         ):
-            ended = await connection.execute(
-                update(DeleteJobRow)
-                .where(self._latest_claim())
-                .values(
-                    claimable_at=_seconds_from_now(
-                        dialect_name,
-                        _claim_retry_backoff_seconds(
+            failed = (
+                await connection.execute(
+                    update(DeleteJobRow)
+                    .where(self._held(errors))
+                    .values(
+                        claimable_at=_seconds_from_now(
                             dialect_name,
-                            DeleteJobRow.attempts_without_progress,
-                            base_seconds=self.settings.base_claim_retry_backoff_seconds,
-                            max_seconds=self.settings.max_claim_retry_backoff_seconds,
+                            _claim_retry_backoff_seconds(
+                                dialect_name,
+                                DeleteJobRow.attempts_without_progress,
+                                base_seconds=self.settings.base_claim_retry_backoff_seconds,
+                                max_seconds=self.settings.max_claim_retry_backoff_seconds,
+                            ),
                         ),
-                    ),
-                    claim_generation=DeleteJobRow.claim_generation + 1,
+                        claim_uuid=None,
+                    )
+                    .returning(
+                        DeleteJobRow.incarnation_uuid,
+                        DeleteJobRow.attempts_without_progress,
+                    )
                 )
-            )
-        if ended.rowcount == 1 and self.attempt >= self.settings.max_claim_attempts:
-            logger.error(
-                "Delete job of incarnation %s for consumer %r in partition %s is "
-                "no longer claimed after %d attempts, so the consumer may keep "
-                "data of the deleted ingot; last error: %r. Set its "
-                "attempts_without_progress to 0 in %s to claim it again.",
-                self.incarnation_uuid,
-                self.consumer_name,
-                self.partition_uuid,
-                self.attempt,
-                error,
-                DeleteJobRow.__tablename__,
-            )
-
-    def _latest_claim(self) -> ColumnElement[bool]:
-        """The claim's job, while the claim is the latest on it."""
-        return and_(
-            DeleteJobRow.partition_uuid == self.partition_uuid,
-            DeleteJobRow.incarnation_uuid == self.incarnation_uuid,
-            DeleteJobRow.consumer_name == self.consumer_name,
-            DeleteJobRow.claim_generation == self.claim_generation,
+            ).all()
+        _report_exhausted(
+            "Delete jobs",
+            self.consumer_name,
+            self.partition_uuid,
+            failed,
+            errors,
+            max_claim_attempts=self.settings.max_claim_attempts,
+            attempts_column="attempts_without_progress",
+            table=DeleteJobRow.__tablename__,
         )
+        self._raise_if_stale(set(errors) - {row.incarnation_uuid for row in failed})
+
+    def _held(self, incarnation_uuids: Iterable[UUID]) -> ColumnElement[bool]:
+        """The jobs of the incarnations that the batch still holds."""
+        return and_(
+            DeleteJobRow.consumer_name == self.consumer_name,
+            DeleteJobRow.partition_uuid == self.partition_uuid,
+            DeleteJobRow.incarnation_uuid.in_(list(incarnation_uuids)),
+            DeleteJobRow.claim_uuid == self.claim_uuid,
+        )
+
+    def _raise_if_stale(self, stale: set[UUID]) -> None:
+        """Raise for the jobs the batch no longer held."""
+        if stale:
+            raise JobClaimStaleError(self.consumer_name, self.partition_uuid, stale)
 
 
 # The columns a record is built from.
@@ -1312,22 +1430,37 @@ def _record_from_row(row: Row) -> IngotRecord:
     )
 
 
-def _report_last_attempt(
-    job: str, claimed: Row, consumer_name: str, attempts: InstrumentedAttribute[int]
+def _report_exhausted(
+    jobs: str,
+    consumer_name: str,
+    partition_uuid: UUID,
+    failed: Sequence[Row],
+    errors: Mapping[UUID, Exception],
+    *,
+    max_claim_attempts: int,
+    attempts_column: str,
+    table: str,
 ) -> None:
-    """Report a claim that took a job's last attempt, so a job whose claims are abandoned, by a process that stops, is reported too."""
-    logger.error(
-        "%s of incarnation %s for consumer %r in partition %s is on its last "
-        "attempt, %d; if this claim fails or is abandoned, the job is no longer "
-        "claimed. Set its %s to 0 in %s to claim it again.",
-        job,
-        claimed.incarnation_uuid,
-        consumer_name,
-        claimed.partition_uuid,
-        getattr(claimed, attempts.key),
-        attempts.key,
-        attempts.class_.__tablename__,
-    )
+    """Report the failed jobs that reached the maximum of attempts, which no claim takes again."""
+    exhausted = [
+        row.incarnation_uuid
+        for row in failed
+        if getattr(row, attempts_column) >= max_claim_attempts
+    ]
+    if exhausted:
+        logger.error(
+            "%s of %d incarnations for consumer %r in partition %s are no longer "
+            "claimed after %d attempts; last error of the first: %r. Set their %s "
+            "to 0 in %s to claim them again.",
+            jobs,
+            len(exhausted),
+            consumer_name,
+            partition_uuid,
+            max_claim_attempts,
+            errors[exhausted[0]],
+            attempts_column,
+            table,
+        )
 
 
 async def _lock_partition_rows(

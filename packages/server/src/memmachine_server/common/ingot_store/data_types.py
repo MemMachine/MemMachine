@@ -90,6 +90,31 @@ class IngotRecord:
     added_at: datetime
 
 
+@dataclass(frozen=True)
+class DeleteJob:
+    """
+    A consumer's delete job for one deleted incarnation.
+
+    Attributes:
+        ingot_uuid (UUID):
+            The UUID the deleted ingot was addressed by.
+        incarnation_uuid (UUID):
+            The deleted incarnation.
+        second_pass (bool):
+            Whether the job is due for its second pass; it is due for its
+            first otherwise.
+        attempt (int):
+            The claim's attempt number on the job since its last pass, from
+            1: one more than the claims on it since, each of which failed or
+            was abandoned.
+    """
+
+    ingot_uuid: UUID
+    incarnation_uuid: UUID
+    second_pass: bool
+    attempt: int
+
+
 class IngotAlreadyExistsError(Exception):
     """Raised when adding ingots under UUIDs that live ingots of the partition hold."""
 
@@ -128,4 +153,25 @@ class IngotTooLargeError(ValueError):
         super().__init__(
             f"Ingots {sorted(str(ingot_uuid) for ingot_uuid in self.ingot_uuids)} "
             f"exceed the store's maximum of {maximum_bytes} bytes per ingot"
+        )
+
+
+class JobClaimStaleError(Exception):
+    """Raised when ending jobs that a claim no longer holds."""
+
+    def __init__(
+        self,
+        consumer_name: str,
+        partition_uuid: UUID,
+        incarnation_uuids: Iterable[UUID],
+    ) -> None:
+        """Initialize with the consumer, the partition, and the incarnations of the jobs the claim no longer holds."""
+        self.consumer_name = consumer_name
+        self.partition_uuid = partition_uuid
+        self.incarnation_uuids = frozenset(incarnation_uuids)
+        super().__init__(
+            f"The claim of consumer {consumer_name!r} no longer holds the jobs of "
+            f"{len(self.incarnation_uuids)} incarnations in partition "
+            f"{partition_uuid}: another claim took them after the lease and "
+            "backoff, the claim ended them already, or a deletion deleted them"
         )

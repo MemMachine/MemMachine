@@ -1,24 +1,27 @@
 """Ingot stores, their consumers, and the job runner that delivers ingots to a consumer."""
 
 from .data_types import (
+    DeleteJob,
     Ingot,
     IngotAlreadyExistsError,
     IngotRecord,
     IngotTooLargeError,
+    JobClaimStaleError,
     RequestTooLargeError,
 )
 from .ingot_consumer import IngotConsumer
 from .ingot_job_runner import IngotJobRunner
 from .ingot_store import (
-    AddJobClaim,
-    DeleteJobClaim,
+    AddJobBatch,
+    DeleteJobBatch,
     IngotStore,
     IngotStorePartition,
 )
 
 __all__ = [
-    "AddJobClaim",
-    "DeleteJobClaim",
+    "AddJobBatch",
+    "DeleteJob",
+    "DeleteJobBatch",
     "Ingot",
     "IngotAlreadyExistsError",
     "IngotConsumer",
@@ -27,5 +30,6 @@ __all__ = [
     "IngotStore",
     "IngotStorePartition",
     "IngotTooLargeError",
+    "JobClaimStaleError",
     "RequestTooLargeError",
 ]
