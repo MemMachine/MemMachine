@@ -1254,7 +1254,7 @@ class TestMoreRecordsThanOneStatementCanBind:
         records = _distinct_records(_VARIABLE_LIMIT + 6)
         await limited_partition.upsert(records=records)
 
-        # Duplicates spanning batches must still delete each record once.
+        # Duplicate UUIDs, even across batches, are accepted.
         await limited_partition.delete(
             record_uuids=(record.uuid for record in records * 2)
         )

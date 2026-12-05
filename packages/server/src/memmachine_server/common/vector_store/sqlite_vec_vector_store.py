@@ -329,12 +329,13 @@ class SQLiteVecVectorStorePartition(VectorStorePartition):
             if not record_rowids:
                 return
 
-            # Delete one row per statement in rowid order: vec0 scans its whole
-            # table for `rowid IN (...)`.
-            await session.execute(
-                text(f"DELETE FROM [{self._vector_table_name}] WHERE rowid = :rowid"),
-                [{"rowid": row_id} for row_id in sorted(record_rowids)],
-            )
+            # vec0 scans its whole table for `rowid IN (...)`, but at common
+            # embedding sizes a scan per batch is cheaper than deleting row by row.
+            vector_table = sql_table(self._vector_table_name)
+            for batch in batched(record_rowids, _MAX_IN_LIST_SIZE):
+                await session.execute(
+                    delete(vector_table).where(column("rowid").in_(batch))
+                )
 
             for batch in batched(record_uuids, _MAX_IN_LIST_SIZE):
                 await session.execute(
