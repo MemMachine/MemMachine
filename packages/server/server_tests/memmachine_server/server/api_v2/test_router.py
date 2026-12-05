@@ -152,6 +152,7 @@ def test_create_project_that_conflicts_with_a_concurrent_request_returns_409(
 
     assert response.status_code == 409
     assert response.json()["detail"]["message"] == message
+    assert response.json()["detail"]["trace"] == ""
 
 
 @pytest.mark.parametrize(
@@ -189,6 +190,7 @@ def test_adding_or_searching_a_project_whose_creation_conflicts_returns_409(
 
     assert response.status_code == 409
     assert response.json()["detail"]["message"] == message
+    assert response.json()["detail"]["trace"] == ""
 
 
 def test_create_project_with_invalid_name(client):
