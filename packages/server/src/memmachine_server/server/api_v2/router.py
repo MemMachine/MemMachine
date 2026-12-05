@@ -78,6 +78,7 @@ from memmachine_server.common.errors import (
     InvalidArgumentError,
     ResourceNotFoundError,
     SessionAlreadyExistsError,
+    SessionDeletedError,
     SessionNotFoundError,
 )
 from memmachine_server.main.memmachine import ALL_MEMORY_TYPES
@@ -286,6 +287,8 @@ async def add_memories(
         results = await _add_messages_to(
             target_memories=target_memories, spec=spec, memmachine=memmachine
         )
+    except SessionDeletedError as e:
+        raise RestError(code=404, message="Project has been deleted", ex=e) from e
     except ValueError as e:
         raise RestError(code=422, message="invalid argument", ex=e) from e
     return AddMemoriesResponse(results=results)
@@ -307,6 +310,8 @@ async def search_memories(
         return await _search_target_memories(
             target_memories=target_memories, spec=spec, memmachine=memmachine
         )
+    except SessionDeletedError as e:
+        raise RestError(code=404, message="Project has been deleted", ex=e) from e
     except ValueError as e:
         raise RestError(code=422, message="invalid argument", ex=e) from e
     except RuntimeError as e:
@@ -355,7 +360,7 @@ async def delete_episodic_memory(
         raise RestError(code=422, message="invalid argument", ex=e) from e
     except ResourceNotFoundError as e:
         raise RestError(code=404, message=str(e), ex=e) from e
-    except SessionNotFoundError as e:
+    except (SessionNotFoundError, SessionDeletedError) as e:
         raise RestError(code=404, message=str(e), ex=e) from e
     except Exception as e:
         raise RestError(
