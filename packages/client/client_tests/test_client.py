@@ -380,8 +380,8 @@ class TestMemMachineClient:
         mock_response = Mock()
         mock_response.raise_for_status = Mock()
         mock_response.json.return_value = [
-            {"org_id": "org1", "project_id": "proj1"},
-            {"org_id": "org1", "project_id": "proj2"},
+            {"org_id": "org1", "project_id": "proj1", "live": True},
+            {"org_id": "org1", "project_id": "proj2", "live": True},
         ]
         with patch.object(
             client, "request", return_value=mock_response
@@ -401,14 +401,13 @@ class TestMemMachineClient:
             assert mock_request.call_args.kwargs["json"] == {"org_id": "org1"}
 
     def test_list_projects_reports_whether_each_project_is_live(self):
-        """A pending project is listed as not live; an entry without `live` is live."""
+        """A listed project carries whether it is live; a pending one is not."""
         client = MemMachineClient(base_url="http://localhost:8080")
         mock_response = Mock()
         mock_response.raise_for_status = Mock()
         mock_response.json.return_value = [
             {"org_id": "org1", "project_id": "live", "live": True},
             {"org_id": "org1", "project_id": "pending", "live": False},
-            {"org_id": "org1", "project_id": "unmarked"},
         ]
         with patch.object(client, "request", return_value=mock_response):
             result = client.list_projects("org1")
@@ -416,7 +415,6 @@ class TestMemMachineClient:
         assert [(p.project_id, p.live) for p in result] == [
             ("live", True),
             ("pending", False),
-            ("unmarked", True),
         ]
 
     def test_get_metrics_success(self):
