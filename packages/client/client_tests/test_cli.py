@@ -1,5 +1,6 @@
 """Tests for the MemMachine command line client."""
 
+import json
 import sys
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -259,6 +260,24 @@ def test_projects_list_passes_organization_to_client(capsys):
     assert cli.run_command(client, args) == 0
     client.list_projects.assert_called_once_with("org1", timeout=None)
     assert capsys.readouterr().out == "[]\n"
+
+
+def test_projects_list_prints_whether_each_project_is_live(capsys):
+    client = Mock()
+    client.list_projects.return_value = [
+        Mock(org_id="org1", project_id="pending", description="", live=False)
+    ]
+    args = cli.build_parser().parse_args(["projects", "list", "--org-id", "org1"])
+
+    assert cli.run_command(client, args) == 0
+    assert json.loads(capsys.readouterr().out) == [
+        {
+            "org_id": "org1",
+            "project_id": "pending",
+            "description": "",
+            "live": False,
+        }
+    ]
 
 
 @patch("memmachine_client.cli.MemMachineClient")
