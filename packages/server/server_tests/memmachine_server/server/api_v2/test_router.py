@@ -17,6 +17,7 @@ from memmachine_server.common.errors import (
     InvalidArgumentError,
     ResourceNotFoundError,
     SessionAlreadyExistsError,
+    SessionDeletedError,
     SessionNotFoundError,
 )
 from memmachine_server.main.memmachine import ALL_MEMORY_TYPES, MemoryType
@@ -399,6 +400,34 @@ def test_add_memories_refuses_an_invalid_argument_with_422(client, mock_memmachi
     assert "userId" in response.json()["detail"]["internal_error"]
 
 
+@pytest.mark.parametrize(
+    ("endpoint", "method", "body"),
+    [
+        ("/api/v2/memories", "add_episodes", {"messages": [{"content": "hello"}]}),
+        ("/api/v2/memories/search", "query_search", {"query": "hello"}),
+    ],
+)
+def test_memory_request_to_deleted_project(mock_memmachine, endpoint, method, body):
+    operation = getattr(mock_memmachine, method)
+    operation.side_effect = SessionDeletedError("test_org/test_proj")
+    app = MemMachineAPI()
+    app.dependency_overrides[get_memmachine] = lambda: mock_memmachine
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post(
+            endpoint,
+            json={"org_id": "test_org", "project_id": "test_proj", **body},
+        )
+
+    operation.assert_awaited_once()
+    assert response.status_code == 404
+    detail = response.json()["detail"]
+    assert detail["code"] == 404
+    assert detail["message"] == "Project has been deleted"
+    assert detail["exception"] == "SessionDeletedError"
+    assert detail["trace"] == ""
+
+
 def test_add_memories_episode_type_forwarded(client, mock_memmachine):
     payload = {
         "org_id": "test_org",
@@ -624,6 +653,18 @@ def test_delete_episodic_memory(client, mock_memmachine):
     assert (
         response.json()["detail"]["message"]
         == "Session 'test_org/test_proj' does not exist."
+    )
+
+    # Session was deleted
+    mock_memmachine.delete_episodes.reset_mock()
+    mock_memmachine.delete_episodes.side_effect = SessionDeletedError(
+        "test_org/test_proj"
+    )
+    response = client.post("/api/v2/memories/episodic/delete", json=payload)
+    assert response.status_code == 404
+    assert (
+        response.json()["detail"]["message"]
+        == "Session 'test_org/test_proj' has been deleted."
     )
 
     # Error
