@@ -60,6 +60,7 @@ async def test_build_open_ai_model(mock_conf):
 
 @pytest.mark.asyncio
 async def test_build_aws_bedrock_model(mock_conf):
+    pytest.importorskip("boto3", reason="needs the bedrock extra")
     builder = LanguageModelManager(mock_conf)
     await builder.build_all()
 

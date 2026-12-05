@@ -10,20 +10,16 @@ from neo4j import AsyncDriver
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from memmachine_server.common.data_types import SimilarityMetric
-from memmachine_server.common.vector_store import VectorStoreCollectionConfig
+from memmachine_server.common.vector_store import VectorStoreSchema
 from memmachine_server.semantic_memory.storage.neo4j_semantic_storage import (
     Neo4jSemanticStorage,
-)
-from memmachine_server.semantic_memory.storage.sqlalchemy_pgvector_semantic import (
-    BaseSemanticStorage,
-    SqlAlchemyPgVectorSemanticStorage,
 )
 from memmachine_server.semantic_memory.storage.storage_base import SemanticStorage
 from memmachine_server.semantic_memory.storage.vector_store_semantic_storage import (
     VectorStoreSemanticStorage,
 )
-from server_tests.memmachine_server.common.vector_store.in_memory_vector_store_collection import (
-    InMemoryVectorStoreCollection,
+from server_tests.memmachine_server.common.vector_store.in_memory_vector_store_partition import (
+    InMemoryVectorStorePartition,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -31,6 +27,12 @@ pytestmark = pytest.mark.asyncio
 
 @pytest_asyncio.fixture
 async def sqlite_pgvector_history_storage(sqlalchemy_sqlite_engine: AsyncEngine):
+    pytest.importorskip("pgvector", reason="needs the postgres extra")
+    from memmachine_server.semantic_memory.storage.sqlalchemy_pgvector_semantic import (
+        BaseSemanticStorage,
+        SqlAlchemyPgVectorSemanticStorage,
+    )
+
     # Only the portable history table is needed to execute the real SQL methods.
     async with sqlalchemy_sqlite_engine.begin() as conn:
         await conn.run_sync(
@@ -42,13 +44,15 @@ async def sqlite_pgvector_history_storage(sqlalchemy_sqlite_engine: AsyncEngine)
 
 @pytest_asyncio.fixture
 async def sqlite_vector_history_storage(sqlalchemy_sqlite_engine: AsyncEngine):
-    collection = InMemoryVectorStoreCollection(
-        VectorStoreCollectionConfig(
+    partition = InMemoryVectorStorePartition(
+        store_schema=VectorStoreSchema(
             vector_dimensions=2,
             similarity_metric=SimilarityMetric.COSINE,
+            indexed_properties={},
         )
     )
-    storage = VectorStoreSemanticStorage(sqlalchemy_sqlite_engine, collection)
+    storage = VectorStoreSemanticStorage(sqlalchemy_sqlite_engine, partition)
+    await storage.prepare()
     await storage.startup()
     return storage
 

@@ -49,18 +49,28 @@ pip install memmachine-server   # Just the server
 
 # For GPU support (if using local embedding models):
 pip install "memmachine-server[gpu]"
+
+# Providers outside the configuration wizard's defaults need their extra, e.g.
+# PostgreSQL with Milvus, plus AWS Bedrock models:
+pip install "memmachine-server[postgres,milvus,bedrock]"
 ```
+
+The extras are `postgres`, `bedrock`, `cohere`, `sqlite-vec`, `qdrant`, `milvus`, `nebula`, `litellm`, `hnswlib` and `gpu`; the install guide lists the provider each one serves. A provider whose extra is missing fails with an error naming the extra to install. The Docker image already includes `postgres`, `bedrock`, `cohere`, `qdrant` and `milvus`.
 
 ### Running the Server
 
 After installation, users can run the server:
 
 ```bash
-# Using the Python package
-# Note: The config file can be named cfg.yml or configuration.yml
-memmachine-server --config cfg.yml
-# or
-memmachine-server --config configuration.yml
+# Using the Python package. Both commands read the configuration file named
+# by MEMORY_CONFIG, or else ~/.config/memmachine/cfg.yml, or else cfg.yml in
+# the working directory.
+
+# Create the schema of the configured databases before starting the server.
+memmachine-server prepare
+
+# Start the server.
+memmachine-server
 
 # Or if using Docker, the compose script handles this automatically
 ```
@@ -411,6 +421,19 @@ curl -X GET "http://localhost:8080/metrics"
 ```
 
 **Response**: Returns Prometheus-formatted metrics.
+
+Set `server.metrics_port` to also serve them on a port of their own. That
+endpoint answers from its own thread rather than the event loop, so a busy
+server still answers scrapes, and with `MEMMACHINE_WORKERS` above 1 it reports
+every worker.
+
+These metrics show how close the server is to saturation:
+
+| Metric | Type | Meaning |
+|--------|------|---------|
+| `event_loop_lag_seconds` | Histogram | How late each worker's event loop ran a callback it scheduled 100 ms ahead, sampled continuously. `rate(event_loop_lag_seconds_sum[1m])` divided by the number of workers is the fraction of time the loops ran behind. |
+| `db_client_connection_count{pool_name, state="used"}` | Gauge | Connections checked out of a relational database's pool, summed over the worker processes. With `MEMMACHINE_WORKERS` above 1, a worker that crashes keeps its last count in the sum until the server restarts. `pool_name` is the database's name under `resources.databases`. |
+| `db_client_connection_wait_time_seconds{pool_name}` | Histogram | Time each checkout took to get a connection from the pool, including checkouts that failed. |
 
 ## Common Integration Patterns
 

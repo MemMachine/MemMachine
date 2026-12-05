@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 import pytest_asyncio
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from fastmcp import Client
 from memmachine_common.api.spec import SearchResult
 
@@ -148,6 +149,58 @@ async def test_list_mcp_tools(mcp_client):
     ]
     for expected_tool in expected_tools:
         assert expected_tool in tool_names
+
+
+@patch("memmachine_server.server.api_v2.mcp._add_messages_to", new_callable=AsyncMock)
+def test_http_tool_call_can_reach_another_replica(mock_add):
+    protocol_version = "2025-11-25"
+    headers = {"Accept": "application/json, text/event-stream"}
+    with (
+        TestClient(mcp.get_app("/"), base_url="http://localhost") as first,
+        TestClient(mcp.get_app("/"), base_url="http://localhost") as second,
+    ):
+        initialized = first.post(
+            "/",
+            headers=headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": protocol_version,
+                    "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "1"},
+                },
+            },
+        )
+        initialized.raise_for_status()
+        headers["MCP-Protocol-Version"] = protocol_version
+        if session_id := initialized.headers.get("Mcp-Session-Id"):
+            headers["Mcp-Session-Id"] = session_id
+        first.post(
+            "/",
+            headers=headers,
+            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+        ).raise_for_status()
+
+        second.post(
+            "/",
+            headers={**headers, "org-id": "org", "proj-id": "proj", "user-id": "user"},
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "add_memory", "arguments": {"content": "hello"}},
+            },
+        ).raise_for_status()
+
+    mock_add.assert_awaited_once()
+    spec = mock_add.await_args.kwargs["spec"]
+    assert (spec.org_id, spec.project_id, spec.messages[0].producer) == (
+        "org",
+        "proj",
+        "user",
+    )
 
 
 @pytest.mark.asyncio

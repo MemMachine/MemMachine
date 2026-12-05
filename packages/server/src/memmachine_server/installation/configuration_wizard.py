@@ -51,6 +51,7 @@ from memmachine_server.common.configuration.reranker_conf import (
     RRFHybridRerankerConf,
 )
 from memmachine_server.common.configuration.retrieval_config import RetrievalAgentConf
+from memmachine_server.common.optional_dependencies import missing_distributions
 from memmachine_server.installation.utilities import (
     DEFAULT_BEDROCK_EMBEDDING_MODEL,
     DEFAULT_BEDROCK_MODEL,
@@ -103,6 +104,16 @@ class ConfigurationWizard:
     def _milvus_available() -> bool:
         """Return True if the `pymilvus` extra is installed."""
         return importlib.util.find_spec("pymilvus") is not None
+
+    @staticmethod
+    def _sqlite_vec_available() -> bool:
+        """Return True if the `sqlite-vec` extra is installed."""
+        return importlib.util.find_spec("sqlite_vec") is not None
+
+    @staticmethod
+    def _bedrock_available() -> bool:
+        """Return True if every library of the `bedrock` extra is installed."""
+        return not missing_distributions("bedrock")
 
     @dataclass
     class Params:
@@ -180,15 +191,18 @@ class ConfigurationWizard:
             reranker=self.RERANKER_NAME,
             vector_store=self.vector_store_id,
             segment_store=self.SQLITE_DB_ID,
+            partition_registry=self.SQLITE_DB_ID,
         )
 
-    def _available_vector_store_choices(self) -> tuple[set[str], str, bool, bool]:
+    def _available_vector_store_choices(
+        self,
+    ) -> tuple[set[str], str, bool, bool, bool]:
         qdrant_ok = self._qdrant_available()
         milvus_ok = self._milvus_available()
-        valid = {
-            self._VECTOR_STORE_SQLITE,
-            self._VECTOR_STORE_SQLITE_VEC,
-        }
+        sqlite_vec_ok = self._sqlite_vec_available()
+        valid = {self._VECTOR_STORE_SQLITE}
+        if sqlite_vec_ok:
+            valid.add(self._VECTOR_STORE_SQLITE_VEC)
 
         if qdrant_ok:
             valid.add(self._VECTOR_STORE_QDRANT)
@@ -202,10 +216,12 @@ class ConfigurationWizard:
         if milvus_ok:
             valid.add(self._VECTOR_STORE_MILVUS)
 
-        return valid, default_choice, qdrant_ok, milvus_ok
+        return valid, default_choice, qdrant_ok, milvus_ok, sqlite_vec_ok
 
     @staticmethod
-    def _log_vector_store_choices(qdrant_ok: bool, milvus_ok: bool) -> None:
+    def _log_vector_store_choices(
+        qdrant_ok: bool, milvus_ok: bool, sqlite_vec_ok: bool
+    ) -> None:
         logger.info("Available vector stores:")
         if qdrant_ok:
             logger.info(
@@ -218,9 +234,7 @@ class ConfigurationWizard:
                 "extra to enable)"
             )
         if milvus_ok:
-            logger.info(
-                "  milvus              - Milvus Lite, Milvus server, or Zilliz Cloud"
-            )
+            logger.info("  milvus              - Milvus server or Zilliz Cloud")
         else:
             logger.info(
                 "  (milvus            - install memmachine-server[milvus] "
@@ -230,10 +244,17 @@ class ConfigurationWizard:
             "  sqlite_vector_store - in-process USearch index "
             "(broad compatibility, no SQLite extension support needed)"
         )
-        logger.info(
-            "  sqlite_vec          - sqlite-vec extension "
-            "(requires host SQLite with loadable-extension support)"
-        )
+        if sqlite_vec_ok:
+            logger.info(
+                "  sqlite_vec          - sqlite-vec extension "
+                "(requires host SQLite with loadable-extension support)"
+            )
+        else:
+            logger.info(
+                "  (sqlite_vec        - install memmachine-server[sqlite-vec] "
+                "extra to enable; requires host SQLite with "
+                "loadable-extension support)"
+            )
 
     @staticmethod
     def _log_vector_store_hints(qdrant_ok: bool, milvus_ok: bool) -> None:
@@ -245,7 +266,7 @@ class ConfigurationWizard:
         if not milvus_ok:
             logger.info(
                 "Tip: install the `memmachine-server[milvus]` extra to use "
-                "Milvus Lite, Milvus server, or Zilliz Cloud."
+                "a Milvus server or Zilliz Cloud."
             )
 
     def _ask_vector_store_choice(self, valid: set[str], default_choice: str) -> str:
@@ -275,11 +296,14 @@ class ConfigurationWizard:
           - `qdrant`: external Qdrant server, recommended for production.
             Requires `pip install memmachine-server[qdrant]` and a running
             Qdrant instance.
-          - `milvus`: Milvus Lite by default, or Milvus server / Zilliz Cloud
-            after editing the generated URI/token config.
+          - `milvus`: external Milvus server (localhost by default) or
+            Zilliz Cloud after editing the generated URI/token config.
+            Requires `pip install memmachine-server[milvus]` and a running
+            Milvus instance.
           - `sqlite_vector_store`: in-process USearch index. Broad
             compatibility — no host SQLite extension support needed.
-          - `sqlite_vec`: sqlite-vec extension. Requires host SQLite built
+          - `sqlite_vec`: sqlite-vec extension. Requires
+            `pip install memmachine-server[sqlite-vec]` and host SQLite built
             with loadable-extension support.
 
         The default (empty input) is `qdrant` when its extra is installed,
@@ -292,12 +316,12 @@ class ConfigurationWizard:
         The chosen backend is always logged, plus a hint if Qdrant isn't
         available.
         """
-        valid, default_choice, qdrant_ok, milvus_ok = (
+        valid, default_choice, qdrant_ok, milvus_ok, sqlite_vec_ok = (
             self._available_vector_store_choices()
         )
 
         if self.prompt:
-            self._log_vector_store_choices(qdrant_ok, milvus_ok)
+            self._log_vector_store_choices(qdrant_ok, milvus_ok, sqlite_vec_ok)
 
         # default_choice is always one of `valid` (constructed above). In
         # silent mode (`self.prompt == False`), `ask_for` returns this default
@@ -340,6 +364,12 @@ class ConfigurationWizard:
         )
         provider = ModelProvider.parse(raw)
         logger.info("%s provider selected.", provider.value)
+        if provider == ModelProvider.BEDROCK and not self._bedrock_available():
+            logger.warning(
+                "The Bedrock provider needs the `memmachine-server[bedrock]` "
+                "extra. Install it before starting the server: "
+                'pip install "memmachine-server[bedrock]"'
+            )
         return provider
 
     @cached_property
@@ -496,13 +526,9 @@ class ConfigurationWizard:
                 # or similar; user can edit cfg.yml to point at a remote Qdrant.
                 databases.qdrant_confs = {self.QDRANT_VECTOR_STORE_ID: QdrantConf()}
             case self.MILVUS_VECTOR_STORE_ID:
-                # Local file defaults use Milvus Lite. Users can edit cfg.yml
-                # to point at a Milvus server or Zilliz Cloud URI/token.
-                databases.milvus_confs = {
-                    self.MILVUS_VECTOR_STORE_ID: MilvusConf(
-                        uri="memmachine_milvus.db",
-                    )
-                }
+                # MilvusConf's default URI points at a local Milvus server; the
+                # user edits cfg.yml to point at another Milvus or Zilliz Cloud.
+                databases.milvus_confs = {self.MILVUS_VECTOR_STORE_ID: MilvusConf()}
             case self.SQLITE_VECTOR_STORE_ID:
                 databases.sqlite_vector_store_confs = {
                     self.SQLITE_VECTOR_STORE_ID: SQLiteVectorStoreConf(

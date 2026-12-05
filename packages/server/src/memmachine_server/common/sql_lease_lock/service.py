@@ -170,11 +170,19 @@ class SQLLeaseLockService:
     """
 
     def __init__(self, engine: AsyncEngine) -> None:
-        """Use an existing asynchronous SQLAlchemy engine."""
+        """Use an existing asynchronous SQLAlchemy engine.
+
+        On SQLite, the engine must be set up by `enable_sqlite_explicit_begin`
+        at its creation: lease changes take SQLite's write lock at BEGIN.
+        """
         self._store = SQLLeaseStore(engine)
 
+    async def prepare(self) -> None:
+        """Create the service's SQL tables and fencing counter, before `startup`."""
+        await self._store.prepare()
+
     async def startup(self) -> None:
-        """Create the service's SQL tables."""
+        """Start the service on the tables `prepare` created."""
         await self._store.startup()
 
     async def try_acquire(self, key: str, *, lease_duration: timedelta) -> Lease | None:

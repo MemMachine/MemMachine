@@ -40,6 +40,7 @@ def mock_conf():
 
 @pytest.mark.asyncio
 async def test_build_amazon_bedrock_embedders(mock_conf):
+    pytest.importorskip("boto3", reason="needs the bedrock extra")
     builder = EmbedderManager(mock_conf)
     await builder.build_all()
 

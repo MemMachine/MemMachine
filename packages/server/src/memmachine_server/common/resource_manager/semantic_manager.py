@@ -4,6 +4,7 @@ import asyncio
 from typing import cast
 
 from pydantic import InstanceOf
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from memmachine_server.common.configuration import (
     PromptConf,
@@ -12,10 +13,23 @@ from memmachine_server.common.configuration import (
 )
 from memmachine_server.common.embedder import Embedder
 from memmachine_server.common.episode_store import EpisodeStorage
-from memmachine_server.common.errors import ResourceNotReadyError
+from memmachine_server.common.errors import ConfigurationError, ResourceNotReadyError
 from memmachine_server.common.language_model import LanguageModel
+from memmachine_server.common.metrics_factory import OperationTracker
+from memmachine_server.common.optional_dependencies import requires_extra
+from memmachine_server.common.partition_registry import (
+    PartitionAlreadyExistsError,
+    PartitionCreateAttemptsExhaustedError,
+    PartitionDeletedError,
+    PartitionManager,
+    PartitionPendingError,
+)
 from memmachine_server.common.resource_manager import CommonResourceManager
-from memmachine_server.common.vector_store import VectorStoreCollectionConfig
+from memmachine_server.common.vector_store import (
+    VectorStore,
+    VectorStorePartition,
+    VectorStoreSchema,
+)
 from memmachine_server.semantic_memory.config_store.caching_semantic_config_storage import (
     CachingSemanticConfigStorage,
 )
@@ -39,16 +53,55 @@ from memmachine_server.semantic_memory.semantic_session_manager import (
 from memmachine_server.semantic_memory.storage.neo4j_semantic_storage import (
     Neo4jSemanticStorage,
 )
-from memmachine_server.semantic_memory.storage.sqlalchemy_pgvector_semantic import (
-    SqlAlchemyPgVectorSemanticStorage,
-)
 from memmachine_server.semantic_memory.storage.storage_base import SemanticStorage
 from memmachine_server.semantic_memory.storage.vector_store_semantic_storage import (
     VectorStoreSemanticStorage,
 )
 
-_VECTOR_STORE_NAMESPACE = "semantic_memory"
-_VECTOR_STORE_COLLECTION_NAME = "semantic_memory"
+_VECTOR_STORE_NAME = "semantic_memory"
+"""The name of semantic memory's one vector store, whatever its embedder.
+
+Fixed, because the name locates the store's data.
+"""
+_PARTITION_NAMESPACE = "semantic_memory"
+"""The partition namespace semantic memory owns, the same in every deployment."""
+_PARTITION_NAME = "semantic_memory"
+"""Semantic memory's one partition, which it never deletes."""
+_TOMBSTONE_RETENTION_SECONDS = 86400
+"""The retention of semantic memory's namespace, whose tombstones are those of failed or canceled creations."""
+
+# The attempts `_get_or_create_partition` makes,
+# _GET_OR_CREATE_RETRY_DELAY_SECONDS apart, before giving up on a partition
+# that stays pending or a name other processes keep taking.
+_MAX_GET_OR_CREATE_ATTEMPTS = 10
+_GET_OR_CREATE_RETRY_DELAY_SECONDS = 1
+
+
+def _build_pgvector_semantic_storage(
+    sql_engine: AsyncEngine,
+    *,
+    database: str,
+    storage_backend: SemanticMemoryStorageBackend,
+) -> SemanticStorage:
+    """Build pgvector semantic storage, importing pgvector only now."""
+    # Only PostgreSQL can host pgvector storage: its migrations create the
+    # `vector` extension. Checked before the import, so a SQLite database
+    # isn't told to install the postgres extra.
+    if sql_engine.dialect.name != "postgresql":
+        raise ConfigurationError(
+            f"Semantic memory database '{database}' is "
+            f"{sql_engine.dialect.name}, but storage_backend "
+            f"'{storage_backend.value}' stores semantic memory on a SQL database "
+            "with pgvector, which needs PostgreSQL. To store semantic memory "
+            "without PostgreSQL, set semantic_memory.storage_backend to "
+            "'vector_store' and set semantic_memory.feature_store and "
+            "semantic_memory.vector_collection."
+        )
+    with requires_extra("postgres", "pgvector semantic memory storage"):
+        from memmachine_server.semantic_memory.storage.sqlalchemy_pgvector_semantic import (
+            SqlAlchemyPgVectorSemanticStorage,
+        )
+    return SqlAlchemyPgVectorSemanticStorage(sql_engine)
 
 
 class SemanticResourceManager:
@@ -68,6 +121,8 @@ class SemanticResourceManager:
         self._prompt_conf = prompt_conf
         self._episode_storage = episode_storage
 
+        self._semantic_storage: SemanticStorage | None = None
+        self._semantic_storage_lock = asyncio.Lock()
         self._semantic_service: SemanticService | None = None
         self._semantic_session_manager: SemanticSessionManager | None = None
 
@@ -80,10 +135,42 @@ class SemanticResourceManager:
 
         await asyncio.gather(*tasks)
 
+    async def prepare(self) -> None:
+        """
+        Prepare semantic memory's stores.
+
+        Its storage and its config store are each prepared when configured,
+        whether or not semantic memory is enabled. Run it with no server
+        using them, before semantic memory starts.
+        """
+        if self._conf.storage_configured():
+            if self._conf.storage_backend == SemanticMemoryStorageBackend.VECTOR_STORE:
+                await self._prepare_vector_store_semantic_storage()
+            else:
+                await (await self._construct_semantic_storage()).prepare()
+        if self._conf.config_database:
+            await (await self._build_semantic_config_storage()).prepare()
+
     async def get_semantic_storage(self) -> SemanticStorage:
+        """Return the semantic storage, building and starting it on first use.
+
+        Resolves no language model, so deletion can use it while semantic
+        memory is disabled. The vector-store backend resolves the embedder
+        only when `vector_dimensions` is unset.
+        """
+        async with self._semantic_storage_lock:
+            if self._semantic_storage is None:
+                self._semantic_storage = await self._build_semantic_storage()
+            return self._semantic_storage
+
+    async def _build_semantic_storage(self) -> SemanticStorage:
         if self._conf.storage_backend == SemanticMemoryStorageBackend.VECTOR_STORE:
             return await self._get_vector_store_semantic_storage()
+        storage = await self._construct_semantic_storage()
+        await storage.startup()
+        return storage
 
+    async def _construct_semantic_storage(self) -> SemanticStorage:
         database = self._conf.database
 
         if not database:
@@ -95,35 +182,118 @@ class SemanticResourceManager:
             sql_engine = await self._resource_manager.get_sql_engine(
                 database, validate=True
             )
-            storage = SqlAlchemyPgVectorSemanticStorage(sql_engine)
-            await storage.startup()
-            return storage
+            return _build_pgvector_semantic_storage(
+                sql_engine,
+                database=database,
+                storage_backend=self._conf.storage_backend,
+            )
 
         if self._conf.storage_backend == SemanticMemoryStorageBackend.NEO4J:
             neo4j_engine = await self._resource_manager.get_neo4j_driver(
                 database, validate=True
             )
-            storage = Neo4jSemanticStorage(neo4j_engine)
-            await storage.startup()
-            return storage
+            return Neo4jSemanticStorage(neo4j_engine)
 
-        storage: SemanticStorage
         try:
             sql_engine = await self._resource_manager.get_sql_engine(
                 database, validate=True
             )
-            storage = SqlAlchemyPgVectorSemanticStorage(sql_engine)
         except ValueError:
             # try graph store
             neo4j_engine = await self._resource_manager.get_neo4j_driver(
                 database, validate=True
             )
-            storage = Neo4jSemanticStorage(neo4j_engine)
+            return Neo4jSemanticStorage(neo4j_engine)
 
+        # 'auto' treats any SQL database as pgvector storage.
+        return _build_pgvector_semantic_storage(
+            sql_engine, database=database, storage_backend=self._conf.storage_backend
+        )
+
+    async def _prepare_vector_store_semantic_storage(self) -> None:
+        (
+            feature_store_name,
+            vector_store_id,
+            store_schema,
+        ) = await self._vector_store_semantic_resources()
+        await self._resource_manager.prepare_vector_store(
+            vector_store_id,
+            vector_store_name=_VECTOR_STORE_NAME,
+            store_schema=store_schema,
+        )
+        partition_registry = await self._resource_manager.build_partition_registry(
+            feature_store_name,
+            partition_namespace=_PARTITION_NAMESPACE,
+            tombstone_retention_seconds=_TOMBSTONE_RETENTION_SECONDS,
+        )
+        await partition_registry.prepare()
+        vector_store = await self._resource_manager.get_vector_store(
+            vector_store_id,
+            vector_store_name=_VECTOR_STORE_NAME,
+            store_schema=store_schema,
+        )
+        # The storage's partition is created here, so starting the storage
+        # finds it; a registry built for preparing runs no purge rounds.
+        partition = await SemanticResourceManager._get_or_create_partition(
+            PartitionManager(
+                partition_registry,
+                [vector_store],
+                tracker=OperationTracker(
+                    await self._resource_manager.get_metrics_factory("prometheus"),
+                    prefix=_PARTITION_NAMESPACE,
+                ),
+            ),
+            vector_store,
+        )
+        sql_engine = await self._resource_manager.get_sql_engine(
+            feature_store_name,
+            validate=True,
+        )
+        await VectorStoreSemanticStorage(sql_engine, partition).prepare()
+
+    async def _get_vector_store_semantic_storage(self) -> SemanticStorage:
+        (
+            feature_store_name,
+            vector_store_id,
+            store_schema,
+        ) = await self._vector_store_semantic_resources()
+        sql_engine = await self._resource_manager.get_sql_engine(
+            feature_store_name,
+            validate=True,
+        )
+        vector_store = await self._resource_manager.get_vector_store(
+            vector_store_id,
+            vector_store_name=_VECTOR_STORE_NAME,
+            store_schema=store_schema,
+        )
+
+        # Semantic memory owns this partition and creates it when the storage
+        # is built, through a registry in the database the storage uses.
+        partition_registry = await self._resource_manager.get_partition_registry(
+            feature_store_name,
+            partition_namespace=_PARTITION_NAMESPACE,
+            tombstone_retention_seconds=_TOMBSTONE_RETENTION_SECONDS,
+            partitioned_stores=[vector_store],
+        )
+        partition = await SemanticResourceManager._get_or_create_partition(
+            PartitionManager(
+                partition_registry,
+                [vector_store],
+                tracker=OperationTracker(
+                    await self._resource_manager.get_metrics_factory("prometheus"),
+                    prefix=_PARTITION_NAMESPACE,
+                ),
+            ),
+            vector_store,
+        )
+        storage = VectorStoreSemanticStorage(sql_engine, partition)
         await storage.startup()
         return storage
 
-    async def _get_vector_store_semantic_storage(self) -> SemanticStorage:
+    async def _vector_store_semantic_resources(
+        self,
+    ) -> tuple[str, str, VectorStoreSchema]:
+        """The feature store, the vector store's id, and the schema of the store semantic memory keeps on it."""
         feature_store_name = self._conf.feature_store
         if not feature_store_name:
             raise ResourceNotReadyError(
@@ -131,48 +301,89 @@ class SemanticResourceManager:
                 "semantic_memory",
             )
 
-        vector_store_name = self._conf.vector_collection
-        if not vector_store_name:
+        vector_store_id = self._conf.vector_collection
+        if not vector_store_id:
             raise ResourceNotReadyError(
                 "No vector_collection configured for vector-backed semantic storage.",
                 "semantic_memory",
             )
 
-        sql_engine = await self._resource_manager.get_sql_engine(
-            feature_store_name,
-            validate=True,
-        )
-        vector_store = await self._resource_manager.get_vector_store(vector_store_name)
         vector_dimensions = self._conf.vector_dimensions
         if vector_dimensions is None:
             vector_dimensions = (await self._get_default_embedder()).dimensions
-
-        collection = await vector_store.open_or_create_collection(
-            namespace=_VECTOR_STORE_NAMESPACE,
-            name=_VECTOR_STORE_COLLECTION_NAME,
-            config=VectorStoreCollectionConfig(
-                vector_dimensions=vector_dimensions,
-                similarity_metric=self._conf.vector_similarity_metric,
-                indexed_properties_schema={
-                    "feature_id": str,
-                    "set_id": str,
-                    "set": str,
-                    "semantic_category_id": str,
-                    "category_name": str,
-                    "category": str,
-                    "tag_id": str,
-                    "tag": str,
-                    "feature": str,
-                    "feature_name": str,
-                    "value": str,
-                },
-            ),
+        store_schema = VectorStoreSchema(
+            vector_dimensions=vector_dimensions,
+            similarity_metric=self._conf.vector_similarity_metric,
+            indexed_properties={},
         )
-        storage = VectorStoreSemanticStorage(sql_engine, collection)
+        return feature_store_name, vector_store_id, store_schema
+
+    @staticmethod
+    async def _get_or_create_partition(
+        partition_manager: PartitionManager,
+        vector_store: VectorStore,
+    ) -> VectorStorePartition:
+        """
+        Return the vector store's handle on semantic memory's partition, creating the partition if no partition holds its name.
+
+        Read-then-create, retried a bounded number of times: a live partition
+        is returned; a pending one is another process's creation, which the
+        call waits for; no partition means create, then read again. The call
+        retries when the creation finds the name taken or the partition
+        deleted while the store created it, and when the partition is deleted
+        before the read after the creation or before the store returns its
+        handle.
+
+        Raises:
+            PartitionPendingError:
+                If the partition was another process's creation and still
+                pending at the last attempt.
+            PartitionCreateAttemptsExhaustedError:
+                If the attempts ran out with the last one losing the name or
+                the partition to another process, or if the registry gave up
+                after repeated attempts to reserve the free name failed.
+        """
+        pending_error: PartitionPendingError | None = None
+        lost_race: PartitionAlreadyExistsError | PartitionDeletedError | None = None
+        for attempt in range(_MAX_GET_OR_CREATE_ATTEMPTS):
+            if attempt:
+                await asyncio.sleep(_GET_OR_CREATE_RETRY_DELAY_SECONDS)
+            try:
+                registration = await partition_manager.resolve_partition(
+                    _PARTITION_NAME
+                )
+                if registration is None:
+                    await partition_manager.create_partition(_PARTITION_NAME)
+                    registration = await partition_manager.resolve_partition(
+                        _PARTITION_NAME
+                    )
+            except PartitionPendingError as err:
+                pending_error = err
+                continue
+            except (PartitionAlreadyExistsError, PartitionDeletedError) as err:
+                pending_error = None
+                lost_race = err
+                continue
+            pending_error = None
+            if registration is None:
+                continue
+            partition = await vector_store.get_partition(registration.partition_uuid)
+            if partition is not None:
+                return partition
+        # The last lookup found the partition pending.
+        if pending_error is not None:
+            raise pending_error
+        raise PartitionCreateAttemptsExhaustedError(
+            f"Getting or creating semantic memory's partition made no progress "
+            f"after {_MAX_GET_OR_CREATE_ATTEMPTS} attempts"
+        ) from lost_race
+
+    async def get_semantic_config_storage(self) -> SemanticConfigStorage:
+        storage = await self._build_semantic_config_storage()
         await storage.startup()
         return storage
 
-    async def get_semantic_config_storage(self) -> SemanticConfigStorage:
+    async def _build_semantic_config_storage(self) -> SemanticConfigStorage:
         database = self._conf.config_database
 
         if not database:
@@ -182,15 +393,12 @@ class SemanticResourceManager:
             )
 
         sql_engine = await self._resource_manager.get_sql_engine(database)
-        storage = SemanticConfigStorageSqlAlchemy(sql_engine)
+        storage: SemanticConfigStorage = SemanticConfigStorageSqlAlchemy(sql_engine)
 
         if self._conf.with_config_cache:
             storage = CachingSemanticConfigStorage(
                 wrapped=storage,
             )
-
-        await storage.startup()
-
         return storage
 
     def _get_default_embedder_name(self) -> str:
@@ -213,13 +421,11 @@ class SemanticResourceManager:
 
     async def _get_default_embedder(self) -> Embedder:
         embedder_name = self._get_default_embedder_name()
-        return await self._resource_manager.get_embedder(embedder_name, validate=True)
+        return await self._resource_manager.get_embedder(embedder_name)
 
     async def _get_default_language_model(self) -> LanguageModel:
         language_model_name = self._get_default_language_model_name()
-        return await self._resource_manager.get_language_model(
-            language_model_name, validate=True
-        )
+        return await self._resource_manager.get_language_model(language_model_name)
 
     async def get_semantic_service(self) -> SemanticService:
         """Return the semantic service, constructing it if needed."""

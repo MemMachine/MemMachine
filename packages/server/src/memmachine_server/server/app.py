@@ -29,6 +29,9 @@ from starlette.responses import JSONResponse
 from starlette.types import ExceptionHandler, Lifespan
 
 from memmachine_server.common.api.version import get_version
+from memmachine_server.common.resource_manager.resource_manager import (
+    ResourceManagerImpl,
+)
 from memmachine_server.server.api_v2.mcp import (
     initialize_resource,
     load_configuration,
@@ -38,6 +41,7 @@ from memmachine_server.server.api_v2.mcp import (
 )
 from memmachine_server.server.api_v2.router import RestError, load_v2_api_router
 from memmachine_server.server.diagnostics import dump_traceback, install_sigusr1_handler
+from memmachine_server.server.metrics import start_metrics_server
 from memmachine_server.server.middleware import (
     AccessLogMiddleware,
     RequestMetricsMiddleware,
@@ -115,6 +119,20 @@ def start_http() -> None:
         logger.info("Starting server with 1 worker")
     else:
         logger.info("Starting server with %d workers", workers)
+
+    metrics_port = config.server.metrics_port
+    if metrics_port is not None:
+        if workers > 1 and not os.environ.get("PROMETHEUS_MULTIPROC_DIR"):
+            # _prepare_multiproc_dir found the directory unwritable, and this
+            # process records none of the workers' metrics.
+            logger.warning(
+                "Not serving metrics on port %d: worker metrics are not aggregated",
+                metrics_port,
+            )
+        else:
+            # Started before uvicorn starts any worker: with several workers,
+            # it runs in the supervisor process, which serves no requests.
+            start_metrics_server(host=config.server.host, port=metrics_port)
 
     # Use uvicorn.run() to correctly handle multiprocessing with workers
     uvicorn.run(
@@ -209,6 +227,20 @@ def _prepare_multiproc_dir() -> None:
         )
 
 
+async def prepare() -> None:
+    """
+    Prepare every store the configuration can select.
+
+    Run it with no server using the configured databases, before one starts.
+    """
+    resource_manager = ResourceManagerImpl(load_configuration())
+    try:
+        await resource_manager.prepare()
+    finally:
+        await resource_manager.close()
+    logger.info("Every configured store is prepared.")
+
+
 def main() -> None:
     """Execute the CLI entry point for the application."""
     # Load environment variables from .env file
@@ -241,12 +273,24 @@ def main() -> None:
         action="store_true",
         help="Enable the configuration management API endpoints",
     )
+    subparsers = parser.add_subparsers(dest="command")
+    subparsers.add_parser(
+        "prepare",
+        help=(
+            "Prepare every configured store's durable resources, "
+            "then exit; run it before starting servers"
+        ),
+    )
     args = parser.parse_args()
 
     # Handle --version early
     if args.version:
         sys.stdout.write(f"{get_version()}\n")
         sys.exit(0)
+
+    if args.command == "prepare":
+        asyncio.run(prepare())
+        return
 
     if args.with_config_api:
         os.environ["MEMMACHINE_CONFIG_API"] = "1"
