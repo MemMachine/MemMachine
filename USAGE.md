@@ -49,7 +49,13 @@ pip install memmachine-server   # Just the server
 
 # For GPU support (if using local embedding models):
 pip install "memmachine-server[gpu]"
+
+# Providers outside the configuration wizard's defaults need their extra, e.g.
+# PostgreSQL with Milvus, plus AWS Bedrock models:
+pip install "memmachine-server[postgres,milvus,bedrock]"
 ```
+
+The extras are `postgres`, `bedrock`, `cohere`, `sqlite-vec`, `qdrant`, `milvus`, `nebula`, `litellm`, `hnswlib` and `gpu`; the install guide lists the provider each one serves. A provider whose extra is missing fails with an error naming the extra to install. The Docker image already includes `postgres`, `bedrock`, `cohere`, `qdrant` and `milvus`.
 
 ### Running the Server
 

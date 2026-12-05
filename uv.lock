@@ -46,6 +46,7 @@ dev = [
     { name = "testcontainers", extras = ["neo4j", "postgres", "qdrant"], specifier = ">=4.15.0" },
     { name = "tomli", specifier = ">=2.4.1" },
     { name = "ty", specifier = "~=0.0.38" },
+    { name = "types-requests", specifier = ">=2.33.0" },
 ]
 multihop = [
     { name = "en-core-web-sm", marker = "python_full_version < '3.14'", url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl" },
@@ -2321,23 +2322,17 @@ source = { editable = "packages/server" }
 dependencies = [
     { name = "aiosqlite" },
     { name = "alembic" },
-    { name = "asyncpg" },
     { name = "babel" },
-    { name = "boto3" },
-    { name = "botocore" },
-    { name = "cohere" },
     { name = "fastapi" },
     { name = "fastmcp" },
-    { name = "instructor", extra = ["bedrock"] },
     { name = "json-repair" },
-    { name = "langchain-aws" },
     { name = "langchain-text-splitters" },
     { name = "memmachine-common" },
     { name = "neo4j" },
     { name = "nltk" },
     { name = "numpy" },
     { name = "openai" },
-    { name = "pgvector" },
+    { name = "packaging" },
     { name = "prometheus-client" },
     { name = "psutil" },
     { name = "pydantic" },
@@ -2346,7 +2341,6 @@ dependencies = [
     { name = "rank-bm25" },
     { name = "requests" },
     { name = "sqlalchemy", extra = ["asyncio"] },
-    { name = "sqlite-vec" },
     { name = "starlette" },
     { name = "tzdata", marker = "sys_platform == 'win32'" },
     { name = "usearch" },
@@ -2354,6 +2348,15 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+bedrock = [
+    { name = "boto3" },
+    { name = "botocore" },
+    { name = "instructor", extra = ["bedrock"] },
+    { name = "langchain-aws" },
+]
+cohere = [
+    { name = "cohere" },
+]
 gpu = [
     { name = "sentence-transformers" },
 ]
@@ -2370,28 +2373,35 @@ milvus = [
 nebula = [
     { name = "nebula5-python" },
 ]
+postgres = [
+    { name = "asyncpg" },
+    { name = "pgvector" },
+]
 qdrant = [
     { name = "grpcio" },
     { name = "qdrant-client" },
+]
+sqlite-vec = [
+    { name = "sqlite-vec" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "aiosqlite", specifier = ">=0.20.0" },
     { name = "alembic", specifier = ">=1.17.1" },
-    { name = "asyncpg", specifier = ">=0.31.0" },
+    { name = "asyncpg", marker = "extra == 'postgres'", specifier = ">=0.31.0" },
     { name = "babel", specifier = ">=2.18.0" },
-    { name = "boto3", specifier = ">=1.40.40" },
-    { name = "botocore", specifier = ">=1.31.27" },
-    { name = "cohere", specifier = ">=5.20.0" },
+    { name = "boto3", marker = "extra == 'bedrock'", specifier = ">=1.40.40" },
+    { name = "botocore", marker = "extra == 'bedrock'", specifier = ">=1.31.27" },
+    { name = "cohere", marker = "extra == 'cohere'", specifier = ">=5.20.0" },
     { name = "fastapi", specifier = ">=0.116.1" },
     { name = "fastmcp", specifier = ">=3.2.0" },
     { name = "grpcio", marker = "extra == 'milvus'", specifier = ">=1.59.0" },
     { name = "grpcio", marker = "extra == 'qdrant'", specifier = ">=1.59.0" },
     { name = "hnswlib", marker = "extra == 'hnswlib'", specifier = ">=0.8.0" },
-    { name = "instructor", extras = ["bedrock"], specifier = ">=1.12.0" },
+    { name = "instructor", extras = ["bedrock"], marker = "extra == 'bedrock'", specifier = ">=1.12.0" },
     { name = "json-repair", specifier = ">=0.54" },
-    { name = "langchain-aws", specifier = ">=0.2.33" },
+    { name = "langchain-aws", marker = "extra == 'bedrock'", specifier = ">=0.2.33" },
     { name = "langchain-text-splitters", specifier = ">=1.1.1" },
     { name = "litellm", marker = "extra == 'litellm'", specifier = ">=1.93.0" },
     { name = "memmachine-common", editable = "packages/common" },
@@ -2400,7 +2410,8 @@ requires-dist = [
     { name = "nltk", specifier = ">=3.9.4" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "openai", specifier = ">=2.21.0" },
-    { name = "pgvector", specifier = ">=0.4.2" },
+    { name = "packaging", specifier = ">=24.0" },
+    { name = "pgvector", marker = "extra == 'postgres'", specifier = ">=0.4.2" },
     { name = "prometheus-client", specifier = ">=0.22.1" },
     { name = "psutil", specifier = ">=7.1.0" },
     { name = "pydantic", specifier = ">=2.11.7" },
@@ -2412,13 +2423,13 @@ requires-dist = [
     { name = "requests", specifier = ">=2.32.2" },
     { name = "sentence-transformers", marker = "extra == 'gpu'", specifier = ">=5.1.0" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.43" },
-    { name = "sqlite-vec", specifier = ">=0.1.9" },
+    { name = "sqlite-vec", marker = "extra == 'sqlite-vec'", specifier = ">=0.1.9" },
     { name = "starlette", specifier = ">=0.48.0" },
     { name = "tzdata", marker = "sys_platform == 'win32'", specifier = ">=2024.1" },
     { name = "usearch", specifier = ">=2.25.1" },
     { name = "uvicorn", specifier = ">=0.35.0" },
 ]
-provides-extras = ["gpu", "hnswlib", "nebula", "qdrant", "milvus", "litellm"]
+provides-extras = ["gpu", "hnswlib", "nebula", "qdrant", "milvus", "litellm", "postgres", "bedrock", "cohere", "sqlite-vec"]
 
 [[package]]
 name = "minijinja"

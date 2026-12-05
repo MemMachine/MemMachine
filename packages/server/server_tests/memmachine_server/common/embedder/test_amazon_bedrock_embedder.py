@@ -1,4 +1,7 @@
 import pytest
+
+pytest.importorskip("langchain_aws", reason="needs the bedrock extra")
+
 from langchain_aws import BedrockEmbeddings
 
 from memmachine_server.common.embedder.amazon_bedrock_embedder import (

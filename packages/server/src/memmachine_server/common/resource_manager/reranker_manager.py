@@ -6,12 +6,12 @@ import re
 from collections.abc import Callable
 from typing import Protocol, runtime_checkable
 
-import boto3
 from pydantic import InstanceOf, SecretStr
 
 from memmachine_server.common.configuration.reranker_conf import RerankersConf
 from memmachine_server.common.embedder import Embedder
 from memmachine_server.common.errors import InvalidRerankerError
+from memmachine_server.common.optional_dependencies import requires_extra
 from memmachine_server.common.reranker import Reranker
 from memmachine_server.common.resource_manager.base_manager import BaseResourceManager
 
@@ -152,12 +152,13 @@ class RerankerManager(BaseResourceManager[Reranker]):
         return self._rerankers[name]
 
     async def _build_cohere_reranker(self, name: str) -> Reranker:
-        from cohere import AsyncClientV2
+        with requires_extra("cohere", f"Cohere reranker '{name}'"):
+            from cohere import AsyncClientV2
 
-        from memmachine_server.common.reranker.cohere_reranker import (
-            CohereReranker,
-            CohereRerankerParams,
-        )
+            from memmachine_server.common.reranker.cohere_reranker import (
+                CohereReranker,
+                CohereRerankerParams,
+            )
 
         conf = self.conf.cohere[name]
 
@@ -174,12 +175,13 @@ class RerankerManager(BaseResourceManager[Reranker]):
         return self._rerankers[name]
 
     async def _build_cross_encoder_reranker(self, name: str) -> Reranker:
-        from sentence_transformers import CrossEncoder
+        with requires_extra("gpu", f"cross-encoder reranker '{name}'"):
+            from sentence_transformers import CrossEncoder
 
-        from memmachine_server.common.reranker.cross_encoder_reranker import (
-            CrossEncoderReranker,
-            CrossEncoderRerankerParams,
-        )
+            from memmachine_server.common.reranker.cross_encoder_reranker import (
+                CrossEncoderReranker,
+                CrossEncoderRerankerParams,
+            )
 
         conf = self.conf.cross_encoder[name]
 
@@ -192,6 +194,9 @@ class RerankerManager(BaseResourceManager[Reranker]):
         return self._rerankers[name]
 
     async def _build_amazon_bedrock_reranker(self, name: str) -> Reranker:
+        with requires_extra("bedrock", f"Amazon Bedrock reranker '{name}'"):
+            import boto3
+
         from memmachine_server.common.reranker.amazon_bedrock_reranker import (
             AmazonBedrockReranker,
             AmazonBedrockRerankerParams,

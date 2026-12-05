@@ -5,6 +5,7 @@ import logging
 import time
 from asyncio import Lock
 from collections.abc import Callable
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Self, override
 
 from neo4j import AsyncDriver, AsyncGraphDatabase
@@ -36,6 +37,7 @@ from memmachine_server.common.errors import (
     VectorStoreConfigurationError,
 )
 from memmachine_server.common.metrics_factory import MetricsFactory
+from memmachine_server.common.optional_dependencies import requires_extra
 from memmachine_server.common.sql import (
     enable_sqlite_explicit_begin,
     enable_sqlite_foreign_keys,
@@ -445,7 +447,14 @@ class DatabaseManager:
             if not conf:
                 raise ValueError(f"SQL config '{name}' not found.")
 
-            engine = create_async_engine(conf.uri, **_sql_engine_kwargs(conf))
+            # Only asyncpg comes from the postgres extra; any other driver
+            # missing is reported as it is.
+            with (
+                requires_extra("postgres", f"SQL database '{name}'")
+                if conf.driver == "asyncpg"
+                else nullcontext()
+            ):
+                engine = create_async_engine(conf.uri, **_sql_engine_kwargs(conf))
             enable_sqlite_foreign_keys(engine)
             enable_sqlite_explicit_begin(engine)
             _report_sql_pool_metrics(
@@ -512,11 +521,12 @@ class DatabaseManager:
             # Import at use site (not at module level) to make nebulagraph_python
             # an optional dependency - only required if NebulaGraph is actually used.
             # This avoids ImportError for users who only use Neo4j/PostgreSQL.
-            from nebulagraph_python.client import (
-                NebulaAsyncClient,
-                SessionConfig,
-                SessionPoolConfig,
-            )
+            with requires_extra("nebula", f"NebulaGraph database '{name}'"):
+                from nebulagraph_python.client import (
+                    NebulaAsyncClient,
+                    SessionConfig,
+                    SessionPoolConfig,
+                )
 
             # Create session config
             session_config = SessionConfig(
@@ -548,10 +558,11 @@ class DatabaseManager:
 
             # Create and store VectorGraphStore
             # Import here to avoid circular dependency
-            from memmachine_server.common.vector_graph_store.nebula_graph_vector_graph_store import (
-                NebulaGraphVectorGraphStore,
-                NebulaGraphVectorGraphStoreParams,
-            )
+            with requires_extra("nebula", f"NebulaGraph database '{name}'"):
+                from memmachine_server.common.vector_graph_store.nebula_graph_vector_graph_store import (
+                    NebulaGraphVectorGraphStore,
+                    NebulaGraphVectorGraphStoreParams,
+                )
 
             params_kwargs: dict[str, Any] = {
                 "client": client,
@@ -646,7 +657,8 @@ class DatabaseManager:
 
             # Import at use site (not at module level) to make qdrant-client
             # an optional dependency — only required if Qdrant is actually used.
-            from qdrant_client import AsyncQdrantClient
+            with requires_extra("qdrant", f"Qdrant database '{name}'"):
+                from qdrant_client import AsyncQdrantClient
 
             client_kwargs: dict[str, Any] = {
                 "host": conf.host,
@@ -676,10 +688,11 @@ class DatabaseManager:
     ) -> VectorStore:
         client = await self.async_get_qdrant_client(vector_store_id, validate=True)
 
-        from memmachine_server.common.vector_store.qdrant_vector_store import (
-            QdrantVectorStore,
-            QdrantVectorStoreParams,
-        )
+        with requires_extra("qdrant", f"Qdrant vector store '{vector_store_id}'"):
+            from memmachine_server.common.vector_store.qdrant_vector_store import (
+                QdrantVectorStore,
+                QdrantVectorStoreParams,
+            )
 
         return QdrantVectorStore(
             QdrantVectorStoreParams(
@@ -733,7 +746,8 @@ class DatabaseManager:
             if not conf:
                 raise ValueError(f"Milvus config '{name}' not found.")
 
-            from pymilvus import AsyncMilvusClient
+            with requires_extra("milvus", f"Milvus database '{name}'"):
+                from pymilvus import AsyncMilvusClient
 
             # The constructor's timeout bounds connecting and reconnecting;
             # the store passes the same bound to every request it makes.
@@ -768,10 +782,11 @@ class DatabaseManager:
     ) -> VectorStore:
         client = await self.async_get_milvus_client(vector_store_id, validate=True)
 
-        from memmachine_server.common.vector_store.milvus_vector_store import (
-            MilvusVectorStore,
-            MilvusVectorStoreParams,
-        )
+        with requires_extra("milvus", f"Milvus vector store '{vector_store_id}'"):
+            from memmachine_server.common.vector_store.milvus_vector_store import (
+                MilvusVectorStore,
+                MilvusVectorStoreParams,
+            )
 
         return MilvusVectorStore(
             MilvusVectorStoreParams(
@@ -845,9 +860,10 @@ class DatabaseManager:
 
                 return usearch_factory
             case SQLiteVectorStoreEngine.HNSWLIB:
-                from memmachine_server.common.vector_store.vector_search_engine.hnswlib_engine import (
-                    HnswlibVectorSearchEngine,
-                )
+                with requires_extra("hnswlib", "the hnswlib vector search engine"):
+                    from memmachine_server.common.vector_store.vector_search_engine.hnswlib_engine import (
+                        HnswlibVectorSearchEngine,
+                    )
 
                 def hnswlib_factory(
                     num_dimensions: int, similarity_metric: SimilarityMetric
@@ -891,10 +907,13 @@ class DatabaseManager:
         vector_store_name: str,
         store_schema: VectorStoreSchema,
     ) -> VectorStore:
-        from memmachine_server.common.vector_store.sqlite_vec_vector_store import (
-            SQLiteVecVectorStore,
-            SQLiteVecVectorStoreParams,
-        )
+        with requires_extra(
+            "sqlite-vec", f"sqlite-vec vector store '{vector_store_id}'"
+        ):
+            from memmachine_server.common.vector_store.sqlite_vec_vector_store import (
+                SQLiteVecVectorStore,
+                SQLiteVecVectorStoreParams,
+            )
 
         return SQLiteVecVectorStore(
             SQLiteVecVectorStoreParams(

@@ -25,6 +25,7 @@ from memmachine_server.common.errors import (
     QdrantConfigurationError,
     VectorStoreConfigurationError,
 )
+from memmachine_server.common.optional_dependencies import MissingExtraError
 from memmachine_server.common.resource_manager.database_manager import DatabaseManager
 from memmachine_server.common.sql import write_connection, write_session
 from memmachine_server.common.vector_graph_store import VectorGraphStore
@@ -89,6 +90,36 @@ def mock_conf():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "driver_module", "names_the_extra"),
+    [("pg1", "asyncpg", True), ("sqlite1", "aiosqlite", False)],
+)
+async def test_a_missing_sql_driver_names_the_postgres_extra_only_for_asyncpg(
+    mock_conf, name, driver_module, names_the_extra
+):
+    builder = DatabaseManager(mock_conf)
+    missing = ModuleNotFoundError(
+        f"No module named '{driver_module}'", name=driver_module
+    )
+    with (
+        patch(
+            "memmachine_server.common.resource_manager.database_manager.create_async_engine",
+            side_effect=missing,
+        ),
+        patch(
+            "memmachine_server.common.optional_dependencies.missing_distributions",
+            return_value=["asyncpg", "pgvector"],
+        ),
+        pytest.raises(ImportError) as exc_info,
+    ):
+        await builder.async_get_sql_engine(name)
+
+    assert isinstance(exc_info.value, MissingExtraError) is names_the_extra
+    if not names_the_extra:
+        assert exc_info.value is missing
+
+
+@pytest.mark.asyncio
 async def test_build_neo4j(mock_conf):
     builder = DatabaseManager(mock_conf)
     await builder._build_neo4j()
@@ -122,6 +153,7 @@ async def test_validate_neo4j(mock_conf):
 
 @pytest.mark.asyncio
 async def test_build_sqlite(mock_conf):
+    pytest.importorskip("asyncpg", reason="needs the postgres extra")
     builder = DatabaseManager(mock_conf)
     await builder._build_sql_engines()
 
@@ -152,6 +184,7 @@ async def test_build_and_validate_sqlite(tmp_path):
 
 @pytest.mark.asyncio
 async def test_build_all_without_validation(mock_conf):
+    pytest.importorskip("asyncpg", reason="needs the postgres extra")
     builder = DatabaseManager(mock_conf)
     builder_any = cast(Any, builder)
     builder_any._build_neo4j = AsyncMock()
@@ -911,6 +944,7 @@ async def test_a_sqlite_vector_store_engine_enforces_foreign_keys(tmp_path):
 @pytest.mark.asyncio
 async def test_a_sqlite_vec_vector_store_engine_loads_sqlite_vec(tmp_path):
     """Every connection of a configured sqlite-vec vector store's engine has sqlite-vec loaded."""
+    pytest.importorskip("sqlite_vec", reason="needs the sqlite-vec extra")
     conf = _sqlite_vector_store_only_conf(
         sqlite_vec_vector_store_confs={
             "vec1": SQLiteVecVectorStoreConf(path=str(tmp_path / "vec.db"))
@@ -1089,6 +1123,7 @@ async def test_sqlite_vector_store_startup_failure_keeps_no_store():
 @pytest.mark.asyncio
 async def test_sqlite_vec_vector_store_creates_store_and_engine():
     """get_vector_store builds an engine and a sqlite-vec store of the name."""
+    pytest.importorskip("sqlite_vec", reason="needs the sqlite-vec extra")
     conf = _sqlite_vector_store_only_conf(
         sqlite_vec_vector_store_confs={"vec1": SQLiteVecVectorStoreConf(path="vec.db")}
     )
@@ -1134,6 +1169,7 @@ async def test_sqlite_vec_vector_store_creates_store_and_engine():
 @pytest.mark.asyncio
 async def test_get_vector_store_dispatches_to_sqlite_backends():
     """get_vector_store routes to the right SQLite-backed builder."""
+    pytest.importorskip("sqlite_vec", reason="needs the sqlite-vec extra")
     conf = _sqlite_vector_store_only_conf(
         sqlite_vector_store_confs={"vs1": SQLiteVectorStoreConf(path="vs.db")},
         sqlite_vec_vector_store_confs={"vec1": SQLiteVecVectorStoreConf(path="vec.db")},

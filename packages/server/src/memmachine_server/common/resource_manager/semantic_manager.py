@@ -4,6 +4,7 @@ import asyncio
 from typing import cast
 
 from pydantic import InstanceOf
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from memmachine_server.common.configuration import (
     PromptConf,
@@ -12,9 +13,10 @@ from memmachine_server.common.configuration import (
 )
 from memmachine_server.common.embedder import Embedder
 from memmachine_server.common.episode_store import EpisodeStorage
-from memmachine_server.common.errors import ResourceNotReadyError
+from memmachine_server.common.errors import ConfigurationError, ResourceNotReadyError
 from memmachine_server.common.language_model import LanguageModel
 from memmachine_server.common.metrics_factory import OperationTracker
+from memmachine_server.common.optional_dependencies import requires_extra
 from memmachine_server.common.partition_registry import (
     PartitionAlreadyExistsError,
     PartitionCreateAttemptsExhaustedError,
@@ -51,9 +53,6 @@ from memmachine_server.semantic_memory.semantic_session_manager import (
 from memmachine_server.semantic_memory.storage.neo4j_semantic_storage import (
     Neo4jSemanticStorage,
 )
-from memmachine_server.semantic_memory.storage.sqlalchemy_pgvector_semantic import (
-    SqlAlchemyPgVectorSemanticStorage,
-)
 from memmachine_server.semantic_memory.storage.storage_base import SemanticStorage
 from memmachine_server.semantic_memory.storage.vector_store_semantic_storage import (
     VectorStoreSemanticStorage,
@@ -76,6 +75,33 @@ _TOMBSTONE_RETENTION_SECONDS = 86400
 # that stays pending or a name other processes keep taking.
 _MAX_GET_OR_CREATE_ATTEMPTS = 10
 _GET_OR_CREATE_RETRY_DELAY_SECONDS = 1
+
+
+def _build_pgvector_semantic_storage(
+    sql_engine: AsyncEngine,
+    *,
+    database: str,
+    storage_backend: SemanticMemoryStorageBackend,
+) -> SemanticStorage:
+    """Build pgvector semantic storage, importing pgvector only now."""
+    # Only PostgreSQL can host pgvector storage: its migrations create the
+    # `vector` extension. Checked before the import, so a SQLite database
+    # isn't told to install the postgres extra.
+    if sql_engine.dialect.name != "postgresql":
+        raise ConfigurationError(
+            f"Semantic memory database '{database}' is "
+            f"{sql_engine.dialect.name}, but storage_backend "
+            f"'{storage_backend.value}' stores semantic memory on a SQL database "
+            "with pgvector, which needs PostgreSQL. To store semantic memory "
+            "without PostgreSQL, set semantic_memory.storage_backend to "
+            "'vector_store' and set semantic_memory.feature_store and "
+            "semantic_memory.vector_collection."
+        )
+    with requires_extra("postgres", "pgvector semantic memory storage"):
+        from memmachine_server.semantic_memory.storage.sqlalchemy_pgvector_semantic import (
+            SqlAlchemyPgVectorSemanticStorage,
+        )
+    return SqlAlchemyPgVectorSemanticStorage(sql_engine)
 
 
 class SemanticResourceManager:
@@ -156,7 +182,11 @@ class SemanticResourceManager:
             sql_engine = await self._resource_manager.get_sql_engine(
                 database, validate=True
             )
-            return SqlAlchemyPgVectorSemanticStorage(sql_engine)
+            return _build_pgvector_semantic_storage(
+                sql_engine,
+                database=database,
+                storage_backend=self._conf.storage_backend,
+            )
 
         if self._conf.storage_backend == SemanticMemoryStorageBackend.NEO4J:
             neo4j_engine = await self._resource_manager.get_neo4j_driver(
@@ -168,13 +198,17 @@ class SemanticResourceManager:
             sql_engine = await self._resource_manager.get_sql_engine(
                 database, validate=True
             )
-            return SqlAlchemyPgVectorSemanticStorage(sql_engine)
         except ValueError:
             # try graph store
             neo4j_engine = await self._resource_manager.get_neo4j_driver(
                 database, validate=True
             )
             return Neo4jSemanticStorage(neo4j_engine)
+
+        # 'auto' treats any SQL database as pgvector storage.
+        return _build_pgvector_semantic_storage(
+            sql_engine, database=database, storage_backend=self._conf.storage_backend
+        )
 
     async def _prepare_vector_store_semantic_storage(self) -> None:
         (

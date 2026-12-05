@@ -13,6 +13,7 @@ from memmachine_server.common.configuration.language_model_conf import (
 )
 from memmachine_server.common.errors import InvalidLanguageModelError
 from memmachine_server.common.language_model.language_model import LanguageModel
+from memmachine_server.common.optional_dependencies import requires_extra
 from memmachine_server.common.resource_manager.base_manager import BaseResourceManager
 
 
@@ -222,13 +223,14 @@ class LanguageModelManager(BaseResourceManager[LanguageModel]):
         )
 
     def _build_amazon_bedrock_language_model(self, name: str) -> LanguageModel:
-        import boto3
-        from botocore.config import Config
+        with requires_extra("bedrock", f"Amazon Bedrock language model '{name}'"):
+            import boto3
+            from botocore.config import Config
 
-        from memmachine_server.common.language_model.amazon_bedrock_language_model import (
-            AmazonBedrockLanguageModel,
-            AmazonBedrockLanguageModelParams,
-        )
+            from memmachine_server.common.language_model.amazon_bedrock_language_model import (
+                AmazonBedrockLanguageModel,
+                AmazonBedrockLanguageModelParams,
+            )
 
         conf = self.conf.amazon_bedrock_language_model_confs[name]
 

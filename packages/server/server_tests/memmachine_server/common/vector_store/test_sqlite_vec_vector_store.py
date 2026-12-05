@@ -13,6 +13,8 @@ from pydantic import ValidationError
 from sqlalchemy import inspect, select
 from sqlalchemy.ext.asyncio import create_async_engine
 
+pytest.importorskip("sqlite_vec", reason="needs the sqlite-vec extra")
+
 from memmachine_server.common.data_types import PropertyType, SimilarityMetric
 from memmachine_server.common.filter.filter_parser import (
     And,
