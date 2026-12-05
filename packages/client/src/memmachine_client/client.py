@@ -521,14 +521,7 @@ class MemMachineClient:
                 continue
             org_id = item.get("org_id")
             project_id = item.get("project_id")
-            # A listing without the field comes from a server that lists live
-            # projects only.
-            live = item.get("live", True)
-            if (
-                isinstance(org_id, str)
-                and isinstance(project_id, str)
-                and isinstance(live, bool)
-            ):
+            if isinstance(org_id, str) and isinstance(project_id, str):
                 # Create Project with minimal info (org_id, project_id, live)
                 # Full details can be retrieved via get_project() if needed
                 project = Project(
@@ -537,7 +530,7 @@ class MemMachineClient:
                     project_id=project_id,
                     description="",  # Not available from list endpoint
                     config=None,  # Will default to ProjectConfig()
-                    live=live,
+                    live=item["live"],
                 )
                 projects.append(project)
         return projects
