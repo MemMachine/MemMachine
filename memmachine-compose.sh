@@ -974,6 +974,12 @@ show_service_info() {
 }
 
 build_image() {
+    if [[ "$#" -gt 1 || "${1:-}" == -* ]]; then
+        print_error "Unexpected arguments to build: $*"
+        echo "Use '$0 help' for usage information"
+        exit 1
+    fi
+
     local name="${1:-}"
 
     if [[ -z "$name" ]]; then
