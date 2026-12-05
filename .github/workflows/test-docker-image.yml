@@ -1,0 +1,54 @@
+name: Test Docker Image
+
+permissions:
+  contents: read
+
+# Cancel any preceding run on the pull request after a new commit is pushed.
+concurrency:
+  group: test-docker-image-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+# Build the published image, without pushing it, when a change can affect the
+# build: the Dockerfile, the files it excludes, or the dependencies it installs.
+on:
+  pull_request:
+    paths:
+      - "Dockerfile"
+      - ".dockerignore"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "packages/**/pyproject.toml"
+      - ".github/workflows/test-docker-image.yml"
+    # ready_for_review is not a default type; it runs the checks a draft skipped.
+    types: [opened, synchronize, reopened, ready_for_review]
+
+jobs:
+  test-docker-image:
+    # A draft pull request skips CI until it is marked ready for review.
+    if: ${{ !github.event.pull_request.draft }}
+    name: Test Docker Image (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # A native runner for each platform the image is published for.
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          load: true
+          tags: memmachine-test-image
+
+      - name: Run memmachine-server --help in the image
+        run: docker run --rm memmachine-test-image memmachine-server --help
