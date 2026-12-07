@@ -535,22 +535,31 @@ class MemMachineClient:
 
     def health_check(self, timeout: int | None = None) -> dict[str, Any]:
         """
-        Check the health status of the MemMachine server.
+        Check that the MemMachine server is ready to serve requests.
+
+        Requests `/api/v2/ready`, which checks the databases the server's
+        memory configuration uses. A required database is one a default add
+        or search on a new project reaches; the server answers 503 only when
+        one of those fails, and 200 with status `degraded` when only an
+        optional one does.
 
         Args:
             timeout: Request timeout in seconds (uses client default if not provided)
 
         Returns:
-            Dictionary containing health status information
+            Dictionary containing `status` (`healthy` or `degraded`),
+            `service`, `version`, and `stores`, the outcome of checking each
+            database and whether it is required
 
         Raises:
-            requests.RequestException: If the health check fails
+            requests.RequestException: If the server cannot be reached, or a
+                required database does not answer and the server answers 503
 
         """
         request_timeout = timeout if timeout is not None else self.timeout
         try:
             response = self._session.get(
-                f"{self.base_url}/api/v2/health",
+                f"{self.base_url}/api/v2/ready",
                 timeout=request_timeout,
             )
             response.raise_for_status()
