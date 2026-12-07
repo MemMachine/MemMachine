@@ -255,6 +255,27 @@ class TestMemMachineClient:
         assert exc_info.value is http_error
         assert exc_info.value.response.status_code == 404
 
+    def test_refreshing_a_listed_pending_project_that_became_live_marks_it_live(self):
+        """projects/get returns only a live project, so a refresh that succeeds marks the project live."""
+        client = MemMachineClient(base_url="http://localhost:8080")
+        project = Project(
+            client=client, org_id="test_org", project_id="test_project", live=False
+        )
+        mock_response = Mock()
+        mock_response.raise_for_status = Mock()
+        mock_response.json.return_value = {
+            "org_id": "test_org",
+            "project_id": "test_project",
+            "description": "described",
+            "config": {"embedder": "", "reranker": ""},
+        }
+
+        with patch.object(client, "request", return_value=mock_response):
+            project.refresh()
+
+        assert project.live is True
+        assert project.description == "described"
+
     def test_get_or_create_project_creates_after_get_404(self):
         """Test missing project is created by get_or_create_project."""
         client = MemMachineClient(base_url="http://localhost:8080")

@@ -197,6 +197,8 @@ class Project:
             # Update project attributes
             self.description = project_response.description
             self.config = project_response.config
+            # projects/get returns only a live project.
+            self.live = True
         except requests.RequestException:
             logger.exception(
                 "Failed to refresh project %s/%s", self.org_id, self.project_id

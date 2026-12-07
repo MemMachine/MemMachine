@@ -373,7 +373,7 @@ class MemMachineClient:
         vector_graph_store: str,
         timeout: int | None,
     ) -> Project:
-        """Create project, handling concurrent creation (409) by fetching existing."""
+        """Create the project; on a 409, fetch the project instead, which raises unless it is live."""
         try:
             return self.create_project(
                 org_id=org_id,
@@ -386,11 +386,9 @@ class MemMachineClient:
                 timeout=timeout,
             )
         except requests.HTTPError as create_error:
-            # If project was created between our get and create calls (409),
-            # fetch the existing project
             if create_error.response.status_code == 409:
                 logger.debug(
-                    "Project %s/%s was created concurrently, fetching existing project",
+                    "Creating project %s/%s conflicted with another request, fetching the project",
                     org_id,
                     project_id,
                 )
@@ -415,8 +413,9 @@ class MemMachineClient:
         Get an existing project or create it if it doesn't exist.
 
         This method first attempts to get the project. If it doesn't exist (404),
-        it will create the project with the provided parameters. If the project
-        already exists during creation (409), it will fetch the existing project.
+        it will create the project with the provided parameters. If the creation
+        conflicts with another request (409), it fetches the project, which
+        raises if the project is not live.
 
         Args:
             org_id: Organization identifier (required)

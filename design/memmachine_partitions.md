@@ -111,15 +111,13 @@ episode's `session_key` field.
 MemMachine builds its partition manager over three stores: the session data
 store, the episodes store, and the long-term memory store. Each is a
 `PartitionedStore` that creates, purges, and drops a partition's data in one or
-two components by calling their operations. A store's purge of a partition is
-finished once none of the partition's data remains in storage the store shares
-with other partitions.
+two components by calling their operations.
 
 | Store | Create | Purge | Drop |
 |---|---|---|---|
 | Session data | Writes the partition's record. | Deletes nothing, so the purge is finished at once. | Deletes the record. The summary is deleted with it, by cascade. |
 | Episodes | Does nothing. | Deletes one batch of the episodes stored under the key; the purge is finished once none remain. When the deployment configures semantic storage, it first deletes the history and citations that semantic memory has for those episodes. | Does nothing. |
-| Long-term memory | When the deployment configures event memory, creates the event memory partition for the key. | When the deployment configures event memory, deletes the event memory partition for the key, by name. When the partition's record selects declarative memory, deletes all of the partition's episodes in declarative memory. The purge is finished after that one call, since none of that data remains. | Does nothing. |
+| Long-term memory | When the deployment configures event memory, creates the event memory partition for the key. | When the deployment configures event memory, deletes the event memory partition for the key, by name. When the partition's record selects declarative memory, deletes all of the partition's episodes in declarative memory. The purge is finished after that one call. | Does nothing. |
 
 A purge round claims the tombstone of one deleted partition and calls every
 store's purge once. While the purge is not finished in every store, the round
