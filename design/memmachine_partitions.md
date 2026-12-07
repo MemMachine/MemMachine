@@ -525,5 +525,5 @@ That data is therefore deleted after the two retentions, one after the other.
 - No migration is provided. Data that a component stores under a partition's
   name is not found under the partition's key, and a name that the `memmachine`
   namespace's registry does not have is not a partition. Semantic ingestion
-  treats an episode stored under a name as one whose partition was deleted, and
-  deletes its history.
+  fails on every pass for a set that holds history of an episode stored under a
+  name, and leaves that history in place.

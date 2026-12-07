@@ -1595,16 +1595,6 @@ async def test_an_episode_is_live_until_its_session_is_deleted(
 
 
 @pytest.mark.asyncio
-async def test_an_episode_whose_key_is_not_a_partition_key_is_not_live(
-    minimal_conf, patched_resource_manager, partition_registry
-):
-    machine, _ = _session_machine(minimal_conf, patched_resource_manager)
-    await _create_partition(partition_registry, "alpha")
-
-    assert not await machine._is_episode_live(_make_episode("e1", "alpha"))
-
-
-@pytest.mark.asyncio
 async def test_start_starts_the_registry_of_memmachines_partition_namespace(
     minimal_conf, patched_resource_manager, partitioned_store
 ):

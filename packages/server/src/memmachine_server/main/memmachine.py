@@ -602,12 +602,10 @@ class MemMachine:
         Raises:
             PartitionPendingError:
                 If the partition with the episode's partition key is pending.
+            ValueError:
+                If the episode's session key is not the string of a UUID.
         """
-        try:
-            partition_uuid = UUID(episode.session_key)
-        except ValueError:
-            # A key that is not a UUID's string is no partition's key.
-            return False
+        partition_uuid = UUID(episode.session_key)
         partition_manager = await self._partition_manager()
         return (
             await partition_manager.resolve_partition_uuid(partition_uuid) is not None
