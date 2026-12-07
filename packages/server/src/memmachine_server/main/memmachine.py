@@ -903,8 +903,6 @@ class MemMachine:
             str(partition_uuid),
             status=SessionDataManager.SessionStatus.Active,
         )
-        if live and info is None:
-            return None
         return FoundSession(live=live, info=info)
 
     async def delete_session(self, session_data: SessionData) -> None:

@@ -1967,15 +1967,13 @@ async def test_finding_a_session_without_a_record(
     minimal_conf, patched_resource_manager, partition_registry
 ):
     """A pending session whose creation has written no record is found
-    without info; a live one without a record, a missing one, and an
-    invalid session key are not found."""
+    without info; a missing session and an invalid session key are not
+    found."""
     machine, session_manager = _session_machine(minimal_conf, patched_resource_manager)
     session_manager.get_session_info.return_value = None
-    await _create_partition(partition_registry, "live")
     await partition_registry.reserve("pending")
 
     assert await machine.find_session("pending") == FoundSession(live=False, info=None)
-    assert await machine.find_session("live") is None
     assert await machine.find_session("missing") is None
     assert await machine.find_session("") is None
 
