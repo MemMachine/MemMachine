@@ -157,6 +157,7 @@ def _minimal_conf(
     )
     ret.default_long_term_memory_embedder = "default-embedder"
     ret.default_long_term_memory_reranker = "default-reranker"
+    ret.event_memory_ids.side_effect = lambda: Configuration.event_memory_ids(ret)
     ret.retrieval_agent = RetrievalAgentConf()
     semantic_conf = MagicMock()
     semantic_conf.llm_model = None

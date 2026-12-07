@@ -119,6 +119,9 @@ def _deployment_resource_manager(
     resource_manager.config.episodic_memory = EpisodicMemoryConfPartial(
         long_term_memory=deployment
     )
+    resource_manager.config.event_memory_ids.side_effect = lambda: (
+        Configuration.event_memory_ids(resource_manager.config)
+    )
     vector_store.get_partition.return_value = create_autospec(
         VectorStorePartition, instance=True
     )

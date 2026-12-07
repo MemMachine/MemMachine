@@ -7,7 +7,7 @@ import os
 from datetime import timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Literal, TypeGuard, cast
+from typing import Any, Literal, NamedTuple, TypeGuard, cast
 
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -428,6 +428,15 @@ class ServerConf(YamlSerializableMixin):
         return data
 
 
+class EventMemoryIds(NamedTuple):
+    """The ids of the stores and the embedder that every project's event memory uses."""
+
+    vector_store: str
+    segment_store: str
+    partition_registry: str
+    embedder: str
+
+
 class Configuration(BaseModel):
     """Aggregate configuration for MemMachine services."""
 
@@ -649,8 +658,11 @@ class Configuration(BaseModel):
         A default request is an add or a search that names no memory types.
         It reaches the session and episode store databases; the stores of the
         deployment's long-term memory backend while episodic memory and
-        long-term memory are enabled; and semantic memory's storage and
-        config database while semantic memory is enabled. Every replica
+        long-term memory are enabled; event memory's stores whenever the
+        deployment configures event memory, because the add creates the
+        project, even when it then refuses the request, and creating a
+        project creates its event memory partition; and semantic memory's
+        storage and config database while semantic memory is enabled. Every replica
         shares these stores, so an outage of one fails such requests on every
         replica alike.
 
@@ -674,6 +686,15 @@ class Configuration(BaseModel):
                     long_term_memory, self._default_long_term_memory_backend()
                 )
             )
+        event_memory_ids = self.event_memory_ids()
+        if event_memory_ids is not None:
+            ids.update(
+                (
+                    event_memory_ids.vector_store,
+                    event_memory_ids.segment_store,
+                    event_memory_ids.partition_registry,
+                )
+            )
         semantic_memory = self.semantic_memory
         if semantic_memory.enabled:
             ids.update(self._semantic_storage_ids())
@@ -688,7 +709,9 @@ class Configuration(BaseModel):
         deployment's, which a project that selects it uses; the default
         backend's stores while episodic memory or long-term memory is
         disabled; and semantic memory's storage and config database while
-        semantic memory is disabled. Only some requests reach them, so their
+        semantic memory is disabled. Event memory's stores are never among
+        them while the deployment configures event memory, since every new
+        project then reaches them. Only some requests reach them, so their
         outage fails only those requests. They are still checked and reported;
         deleting a project still uses semantic memory's storage while semantic
         memory is disabled, though not its `config_database`.
@@ -703,18 +726,42 @@ class Configuration(BaseModel):
             other_backend: Literal["declarative", "event"] = (
                 "event" if default_backend == "declarative" else "declarative"
             )
-            ids.update(
-                self._long_term_memory_store_ids(long_term_memory, other_backend)
-            )
+            backends = {other_backend}
             if not self._default_long_term_memory_runs():
-                ids.update(
-                    self._long_term_memory_store_ids(long_term_memory, default_backend)
-                )
+                backends.add(default_backend)
+            if self.event_memory_ids() is not None:
+                backends.discard("event")
+            for backend in backends:
+                ids.update(self._long_term_memory_store_ids(long_term_memory, backend))
         semantic_memory = self.semantic_memory
         if not semantic_memory.enabled:
             ids.update(self._semantic_storage_ids())
             ids.add(semantic_memory.config_database)
         return {database_id for database_id in ids if database_id}
+
+    def event_memory_ids(self) -> EventMemoryIds | None:
+        """
+        Return the ids every project's event memory uses, or None if the deployment configures no event memory.
+
+        The deployment configures event memory when its long-term memory
+        section sets the vector store, segment store, partition registry, and
+        embedder.
+        """
+        deployment = self.episodic_memory.long_term_memory
+        if (
+            deployment is None
+            or deployment.vector_store is None
+            or deployment.segment_store is None
+            or deployment.partition_registry is None
+            or deployment.embedder is None
+        ):
+            return None
+        return EventMemoryIds(
+            vector_store=deployment.vector_store,
+            segment_store=deployment.segment_store,
+            partition_registry=deployment.partition_registry,
+            embedder=deployment.embedder,
+        )
 
     def _default_long_term_memory_backend(self) -> Literal["declarative", "event"]:
         """The backend a new project's long-term memory uses: the deployment's, `declarative` when unset."""

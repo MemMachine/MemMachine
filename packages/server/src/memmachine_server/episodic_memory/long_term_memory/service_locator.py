@@ -212,7 +212,7 @@ async def create_event_memory_storage(
             Whatever one of event memory's stores raised while creating the
             partition.
     """
-    if not _deployment_configures_event_memory(resource_manager.config):
+    if resource_manager.config.event_memory_ids() is None:
         return
     # Creating a partition uses no reranker, segmenter, or deriver.
     event_memory = await _event_memory(
@@ -226,19 +226,11 @@ async def delete_event_memory_storage(
     resource_manager: InstanceOf[CommonResourceManager],
 ) -> None:
     """Delete a session's event memory partition by name, on a deployment that configures event memory."""
-    if not _deployment_configures_event_memory(resource_manager.config):
+    if resource_manager.config.event_memory_ids() is None:
         return
     await delete_long_term_memory_storage(
         EventLongTermMemoryConf(session_id=session_id), resource_manager
     )
-
-
-def _deployment_configures_event_memory(configuration: Configuration) -> bool:
-    try:
-        deployment_event_memory_ids(configuration)
-    except ConfigurationError:
-        return False
-    return True
 
 
 async def _declarative_memory(
@@ -358,16 +350,14 @@ def deployment_event_memory_ids(configuration: Configuration) -> tuple[str, str,
             embedder unset.
 
     """
-    deployment = configuration.episodic_memory.long_term_memory
-    if (
-        deployment is None
-        or deployment.vector_store is None
-        or deployment.segment_store is None
-        or deployment.partition_registry is None
-        or deployment.embedder is None
-    ):
+    event_memory_ids = configuration.event_memory_ids()
+    if event_memory_ids is None:
         raise ConfigurationError("The deployment configures no event memory")
-    return deployment.vector_store, deployment.segment_store, deployment.embedder
+    return (
+        event_memory_ids.vector_store,
+        event_memory_ids.segment_store,
+        event_memory_ids.embedder,
+    )
 
 
 async def event_backend_vector_store(

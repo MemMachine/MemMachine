@@ -358,6 +358,30 @@ That data is therefore deleted after the two retentions, one after the other.
   event memory, MemMachine creates one event memory partition for each
   MemMachine partition and deletes it by name. Event memory's own registry and
   purge rounds then delete that partition's data.
+- **Readiness counts event memory's stores as required whenever the deployment
+  configures event memory.** Creating a project creates its event memory
+  partition whatever the project's backend and whether its long-term memory is
+  on, and a default add on a new project creates the project, even when it then
+  refuses the request. Readiness counts as required the stores that a default
+  request on a new project reaches (see [Required and optional
+  stores](health_probes.md#required-and-optional-stores)), so it counts event
+  memory's vector store, segment store, and partition registry.
+
+  The alternative was to create the event memory partition only for a project
+  whose long-term memory uses event memory, so that readiness and creating any
+  other project would not depend on event memory's stores. It was not taken:
+
+  - It adds a branch on each project's configuration to creation.
+  - A resource of a project is either tied to the project, created and deleted
+    with it, or separate from it, created on its own and still deleted with the
+    project. An event memory partition created with some projects and at first
+    use for others is neither.
+  - A separate resource needs its own layer of lifecycle, as an AWS account's
+    EC2 instances have: they are not created with the account, an account can
+    have any number of them, and a pending instance does not keep the account
+    from being used. MemMachine partitions have no such layer. Without one, a
+    creation at first use that is abandoned leaves a live project with a
+    pending event memory partition (see [Creation](#creation)).
 - **A delete request unregisters the partition it resolved, by its UUID.** The
   request resolves the name first, to answer `SessionNotFoundError` and to run
   the semantic step for a live partition. Unregistering by name afterward would
