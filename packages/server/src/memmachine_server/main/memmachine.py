@@ -1013,15 +1013,12 @@ class MemMachine:
         if registration is None:
             raise SessionNotFoundError(session_key)
         session_data_manager = await self._resources.get_session_data_manager()
-        try:
-            await session_data_manager.update_session_episodic_config(
-                session_key=str(registration.partition_uuid),
-                enabled=enabled,
-                long_term_memory_enabled=long_term_memory_enabled,
-                short_term_memory_enabled=short_term_memory_enabled,
-            )
-        except SessionNotFoundError as err:
-            raise SessionNotFoundError(session_key) from err
+        await session_data_manager.update_session_episodic_config(
+            session_key=str(registration.partition_uuid),
+            enabled=enabled,
+            long_term_memory_enabled=long_term_memory_enabled,
+            short_term_memory_enabled=short_term_memory_enabled,
+        )
         await self._require_live_partition(registration, session_key)
 
     @staticmethod
