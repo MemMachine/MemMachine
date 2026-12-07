@@ -700,12 +700,12 @@ let an earlier claim's end take effect after it.
 
 ### Event memory on the registry
 
-- Event memory takes the registry of its namespace and two stores, the
-  segment store and the vector store, and builds its partition manager over
-  both. Each store holds a tenant's records under the partition's UUID. The
-  segment store keeps one row per partition in `segment_store_pt`, with its
-  payload codec configuration and, during its purge, its cursor, and no
-  name.
+- Event memory takes a partition registry and two stores, the segment store
+  and the vector store, and builds its partition manager over both. Every
+  session's event memory partition is in that registry's namespace. Each store
+  holds a tenant's records under the partition's UUID. The segment store keeps
+  one row per partition in `segment_store_pt`, with its payload codec
+  configuration and, during its purge, its cursor, and no name.
 - Event memory's `create_partition`, `get_partition`, and
   `delete_partition` address its partitions by name through its manager.
   `get_partition` resolves the name and gets each store's handle on the
@@ -730,9 +730,6 @@ let an earlier claim's end take effect after it.
   storage (`prepare_event_memory_storage`) builds the namespace's registry
   with `build_partition_registry` and calls its `prepare`; that registry is
   not started and runs no purge rounds.
-- The server fixes each namespace in its wiring, beside its vector stores'
-  names. Event memory's is `event_memory`, one namespace for every session's
-  event memory partition.
 - Event memory's deployment configuration
   (`episodic_memory.long_term_memory`) names the registry's database
   (`partition_registry`, required for the event backend) and the retention
