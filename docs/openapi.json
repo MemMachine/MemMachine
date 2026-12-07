@@ -4280,7 +4280,7 @@
           "live": {
             "type": "boolean",
             "title": "Live",
-            "description": "\n    Whether the project's creation had completed when the project was read.\n\n    A project that is not live is pending: its creation has not completed, and\n    `projects/delete` deletes it.\n    "
+            "description": "\n    Whether the project's creation had completed when the project was read.\n\n    A project that is not live is pending, and `projects/delete` deletes it.\n    "
           }
         },
         "type": "object",
@@ -4585,7 +4585,7 @@
           "live": {
             "type": "boolean",
             "title": "Live",
-            "description": "\n    Whether the project's creation had completed when the project was read.\n\n    A project that is not live is pending: its creation has not completed, and\n    `projects/delete` deletes it.\n    "
+            "description": "\n    Whether the project's creation had completed when the project was read.\n\n    A project that is not live is pending, and `projects/delete` deletes it.\n    "
           }
         },
         "type": "object",

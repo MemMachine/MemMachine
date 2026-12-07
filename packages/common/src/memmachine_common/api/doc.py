@@ -52,8 +52,7 @@ class SpecDoc:
     PROJECT_LIVE = """
     Whether the project's creation had completed when the project was read.
 
-    A project that is not live is pending: its creation has not completed, and
-    `projects/delete` deletes it.
+    A project that is not live is pending, and `projects/delete` deletes it.
     """
 
     PROJECT_CONFIG = """
