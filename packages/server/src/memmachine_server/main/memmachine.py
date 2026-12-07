@@ -1535,6 +1535,7 @@ class MemMachine:
             Number of episodes matching the filter.
 
         """
+        search_filter_expr = parse_filter(search_filter) if search_filter else None
         episode_storage = await self._resources.get_episode_storage()
         registration = await self._live_partition(session_data.session_key)
         if registration is None:
@@ -1545,8 +1546,6 @@ class MemMachine:
             op="=",
             value=str(registration.partition_uuid),
         )
-
-        search_filter_expr = parse_filter(search_filter) if search_filter else None
         combined_filter = self._merge_filter_exprs(session_filter, search_filter_expr)
 
         return await episode_storage.get_episode_messages_count(

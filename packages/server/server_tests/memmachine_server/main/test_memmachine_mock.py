@@ -2208,6 +2208,18 @@ async def test_listing_and_counting_episodes_of_a_missing_session_find_no_episod
 
 
 @pytest.mark.asyncio
+async def test_counting_episodes_of_a_missing_session_refuses_a_malformed_filter(
+    minimal_conf, patched_resource_manager
+):
+    """A malformed filter is refused whether or not the session exists."""
+    patched_resource_manager.get_episode_storage = AsyncMock(return_value=AsyncMock())
+    machine = MemMachine(minimal_conf, patched_resource_manager)
+
+    with pytest.raises(ValueError, match="Expected operator"):
+        await machine.episodes_count(DummySessionData("alpha"), search_filter="m.(")
+
+
+@pytest.mark.asyncio
 async def test_add_episodes_skips_semantic_memory_when_disabled(
     minimal_conf, patched_resource_manager, monkeypatch, partition_registry
 ):
