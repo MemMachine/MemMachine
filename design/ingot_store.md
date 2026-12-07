@@ -218,7 +218,8 @@ writes nothing, and its error says what to change: `RequestTooLargeError`
 
 A consumer's add job is due once written. A claim takes up to its limit of a
 consumer's claimable add jobs, all of one partition: the partition of the
-claimable job that came due first. Every job is stamped with the time its
+claimable job that came due first. The claim takes that job and others of
+the partition, in no order. Every job is stamped with the time its
 add was accepted, so the partitions of concurrent requests interleave in
 the order they were accepted. The runner hands the consumer the batch's
 records and a renewal, then completes the jobs the consumer processed and
@@ -368,9 +369,9 @@ locks in one order:
   in the shared mode, in UUID order, then the batch's ingot rows in the order
   deletions lock them. A deletion running at once either deletes an ingot
   first, and the backfill passes over it, or waits for the backfill.
-- **Claims** lock the oldest claimable job row and up to their limit of its
-  partition's claimable job rows, each with `SKIP LOCKED`, and read the
-  jobs' ingots without locking them. Renewals and ends lock their batch's
+- **Claims** lock the oldest claimable job row and up to their limit less
+  one of its partition's other claimable job rows, each with `SKIP LOCKED`,
+  and read the jobs' ingots without locking them. Renewals and ends lock their batch's
   job rows alone.
 
 On SQLite every write transaction takes the database's write lock at
@@ -414,6 +415,16 @@ are all the store's.
 - **A claim takes the partition of the oldest claimable job.** A bulk import
   arrives as many requests, each stamped when it was accepted, so other
   partitions' jobs interleave with it in the order they were accepted.
+- **No claim or batch statement's cost rests on the planner's estimates.**
+  The planner estimates a partition's rows from the average partition, while
+  a bulk import's partition holds far more, and a prepared statement's
+  generic plan cannot see which partition it serves. A job table, often
+  empty when analyzed, can look empty while it holds a backlog. So a lookup
+  of keys in a partition looks each key up alone, a claim takes its
+  partition's other jobs in no order, and the writes of a claim and its
+  batch find their rows by row identifier, which a batch keeps from its
+  claim and its renewals. A list of keys, an order, or a join on keys would
+  let a plan read every row of the partition or of the table.
 - **Consumers are registered in the store.** Every process writes jobs for
   the same consumers, whatever its configuration, and a registration is the
   boundary between the ingots a backfill covers and those whose adds wrote

@@ -31,6 +31,7 @@ from sqlalchemy import (
     Index,
     Integer,
     Interval,
+    Label,
     LargeBinary,
     Row,
     Select,
@@ -39,7 +40,9 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     and_,
+    any_,
     case,
+    cast,
     delete,
     false,
     func,
@@ -48,6 +51,7 @@ from sqlalchemy import (
     literal_column,
     select,
     true,
+    union_all,
     update,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
@@ -59,6 +63,7 @@ from sqlalchemy.orm import (
     MappedColumn,
     mapped_column,
 )
+from sqlalchemy.types import UserDefinedType
 
 from memmachine_server.common.metrics_factory import MetricsFactory, OperationTracker
 from memmachine_server.common.properties_json import (
@@ -878,11 +883,13 @@ class SQLAlchemyIngotStore(IngotStore):
             # a deletion of an ingot deletes by cascade.
             ingot_rows = (
                 await connection.execute(
-                    select(*_RECORD_COLUMNS).where(
-                        IngotRow.partition_uuid == partition_uuid,
-                        IngotRow.incarnation_uuid.in_(
-                            [row.incarnation_uuid for row in claimed]
+                    _restrict_to_keys(
+                        select(*_RECORD_COLUMNS).where(
+                            IngotRow.partition_uuid == partition_uuid
                         ),
+                        IngotRow.incarnation_uuid,
+                        {row.incarnation_uuid for row in claimed},
+                        is_sqlite=self._engine.dialect.name == "sqlite",
                     )
                 )
             ).all()
@@ -893,6 +900,7 @@ class SQLAlchemyIngotStore(IngotStore):
             consumer_name=consumer_name,
             claim_uuid=claim_uuid,
             settings=self._claim_settings,
+            row_ids={row.incarnation_uuid: row.row_id for row in claimed},
         )
 
     @override
@@ -929,6 +937,7 @@ class SQLAlchemyIngotStore(IngotStore):
             consumer_name=consumer_name,
             claim_uuid=claim_uuid,
             settings=self._claim_settings,
+            row_ids={row.incarnation_uuid: row.row_id for row in claimed},
         )
 
     async def _claim_batch(
@@ -959,9 +968,14 @@ class SQLAlchemyIngotStore(IngotStore):
         # Materialized CTEs are evaluated once per statement, so the update
         # takes exactly the jobs they locked, and the claim holds no other
         # lock. SQLite drops the locking clauses; there the write transaction
-        # serializes claims.
+        # serializes claims. Rows are named by their row identifiers, which
+        # the update finds without a join that statistics could turn into a
+        # scan of the table.
+        row_id = literal_column(
+            f"{table.__tablename__}.{'ctid' if dialect_name == 'postgresql' else 'rowid'}"
+        )
         oldest = (
-            select(table.partition_uuid)
+            select(row_id.label("row_id"), table.partition_uuid)
             .where(claimable)
             .order_by(table.claimable_at)
             .limit(1)
@@ -969,28 +983,37 @@ class SQLAlchemyIngotStore(IngotStore):
             .cte("oldest")
             .prefix_with("MATERIALIZED")
         )
-        batch = (
-            select(table.partition_uuid, table.incarnation_uuid)
+        # The rest of the batch is any of the partition's other claimable
+        # jobs, in no order, so a claim stops at its limit however many jobs
+        # the partition has due, where an order would read and sort them all.
+        others = (
+            select(row_id.label("row_id"))
+            .select_from(table)
             .where(
                 claimable,
                 table.partition_uuid
                 == select(oldest.c.partition_uuid).scalar_subquery(),
+                row_id != select(oldest.c.row_id).scalar_subquery(),
             )
-            .order_by(table.claimable_at)
-            .limit(limit)
+            .limit(limit - 1)
             .with_for_update(skip_locked=True)
-            .cte("batch")
+            .cte("others")
             .prefix_with("MATERIALIZED")
         )
+        batch = union_all(select(oldest.c.row_id), select(others.c.row_id))
+        if dialect_name == "postgresql":
+            # ARRAY(SELECT ...) makes ANY take one array, which PostgreSQL
+            # matches with a TID scan. A job changed after the statement
+            # began is locked but not taken, since its row identifier names a
+            # version the statement does not see; it stays claimable.
+            taken = row_id == any_(func.array(batch.scalar_subquery()))
+        else:
+            taken = row_id.in_(batch)
         claim_uuid = uuid4()
         claimed = (
             await connection.execute(
                 update(table)
-                .where(
-                    table.consumer_name == consumer_name,
-                    table.partition_uuid == batch.c.partition_uuid,
-                    table.incarnation_uuid == batch.c.incarnation_uuid,
-                )
+                .where(taken)
                 .values(
                     {
                         attempts: attempts + 1,
@@ -1007,7 +1030,10 @@ class SQLAlchemyIngotStore(IngotStore):
                         table.claim_uuid: claim_uuid,
                     }
                 )
-                .returning(*table.__table__.columns)
+                .returning(
+                    *table.__table__.columns,
+                    _returned_row_id(table, is_sqlite=dialect_name == "sqlite"),
+                )
             )
         ).all()
         last_attempts = [
@@ -1159,6 +1185,9 @@ class _SQLAlchemyAddJobBatch(AddJobBatch):
     consumer_name: str
     claim_uuid: UUID
     settings: _ClaimSettings = field(repr=False, compare=False)
+    # The row identifier of each job the batch holds, by incarnation, as the
+    # claim or the batch's last renewal left the row.
+    row_ids: dict[UUID, str | int] = field(repr=False, compare=False)
 
     # Each statement matches the batch's claim UUID, so it acts only on the
     # jobs the batch still holds.
@@ -1176,9 +1205,7 @@ class _SQLAlchemyAddJobBatch(AddJobBatch):
             renewed = (
                 await connection.execute(
                     update(AddJobRow)
-                    .where(
-                        self._held(record.incarnation_uuid for record in self.records)
-                    )
+                    .where(self._held(self.row_ids))
                     .values(
                         claimable_at=_seconds_from_now(
                             dialect_name,
@@ -1191,10 +1218,15 @@ class _SQLAlchemyAddJobBatch(AddJobBatch):
                             ),
                         )
                     )
-                    .returning(AddJobRow.incarnation_uuid)
+                    .returning(
+                        AddJobRow.incarnation_uuid,
+                        _returned_row_id(AddJobRow, is_sqlite=dialect_name == "sqlite"),
+                    )
                 )
-            ).scalars()
-            return set(renewed)
+            ).all()
+        self.row_ids.clear()
+        self.row_ids.update({row.incarnation_uuid: row.row_id for row in renewed})
+        return set(self.row_ids)
 
     @override
     async def complete(self, incarnation_uuids: Iterable[UUID]) -> None:
@@ -1264,11 +1296,11 @@ class _SQLAlchemyAddJobBatch(AddJobBatch):
 
     def _held(self, incarnation_uuids: Iterable[UUID]) -> ColumnElement[bool]:
         """The jobs of the incarnations that the batch still holds."""
-        return and_(
-            AddJobRow.consumer_name == self.consumer_name,
-            AddJobRow.partition_uuid == self.partition_uuid,
-            AddJobRow.incarnation_uuid.in_(list(incarnation_uuids)),
-            AddJobRow.claim_uuid == self.claim_uuid,
+        return _held_jobs(
+            AddJobRow,
+            [self.row_ids[i] for i in incarnation_uuids if i in self.row_ids],
+            self.claim_uuid,
+            is_sqlite=self.settings.engine.dialect.name == "sqlite",
         )
 
     def _raise_if_stale(self, stale: set[UUID]) -> None:
@@ -1284,6 +1316,9 @@ class _SQLAlchemyDeleteJobBatch(DeleteJobBatch):
     consumer_name: str
     claim_uuid: UUID
     settings: _ClaimSettings = field(repr=False, compare=False)
+    # The row identifier of each job the batch holds, by incarnation, as the
+    # claim or the batch's last renewal left the row.
+    row_ids: dict[UUID, str | int] = field(repr=False, compare=False)
 
     # Each statement matches the batch's claim UUID, and clears it or deletes
     # the job, so it acts only on the jobs the batch still holds, and once.
@@ -1392,17 +1427,62 @@ class _SQLAlchemyDeleteJobBatch(DeleteJobBatch):
 
     def _held(self, incarnation_uuids: Iterable[UUID]) -> ColumnElement[bool]:
         """The jobs of the incarnations that the batch still holds."""
-        return and_(
-            DeleteJobRow.consumer_name == self.consumer_name,
-            DeleteJobRow.partition_uuid == self.partition_uuid,
-            DeleteJobRow.incarnation_uuid.in_(list(incarnation_uuids)),
-            DeleteJobRow.claim_uuid == self.claim_uuid,
+        return _held_jobs(
+            DeleteJobRow,
+            [self.row_ids[i] for i in incarnation_uuids if i in self.row_ids],
+            self.claim_uuid,
+            is_sqlite=self.settings.engine.dialect.name == "sqlite",
         )
 
     def _raise_if_stale(self, stale: set[UUID]) -> None:
         """Raise for the jobs the batch no longer held."""
         if stale:
             raise JobClaimStaleError(self.consumer_name, self.partition_uuid, stale)
+
+
+class _Tid(UserDefinedType):
+    """PostgreSQL's row identifier type, for casts to it."""
+
+    cache_ok = True
+
+    def get_col_spec(self, **_kw: object) -> str:
+        return "tid"
+
+
+def _returned_row_id(
+    table: type[AddJobRow] | type[DeleteJobRow], *, is_sqlite: bool
+) -> Label[str] | Label[int]:
+    """A job row's identifier, to return from a write: its location on PostgreSQL as text, its rowid on SQLite."""
+    if is_sqlite:
+        return literal_column(f"{table.__tablename__}.rowid").label("row_id")
+    return cast(literal_column(f"{table.__tablename__}.ctid"), String).label("row_id")
+
+
+def _held_jobs(
+    table: type[AddJobRow] | type[DeleteJobRow],
+    row_ids: list[str | int],
+    claim_uuid: UUID,
+    *,
+    is_sqlite: bool,
+) -> ColumnElement[bool]:
+    """
+    Match the job rows of `row_ids` that the claim of `claim_uuid` still holds, in a statement that writes `table`.
+
+    The rows are found by their identifiers, with a TID scan on PostgreSQL
+    and by rowid on SQLite, so no plan depends on the table's statistics,
+    which a queue's table, often empty when analyzed, leaves misleading. The
+    claim UUID, which no index covers, fences the jobs: it names one
+    consumer's jobs of one partition, and a condition on an indexed column
+    would give the planner a path other than the row identifiers. On
+    PostgreSQL a row another transaction changed has another identifier.
+    """
+    if is_sqlite:
+        matched = literal_column(f"{table.__tablename__}.rowid").in_(row_ids)
+    else:
+        matched = literal_column(f"{table.__tablename__}.ctid") == any_(
+            cast(literal(row_ids, ARRAY(String)), ARRAY(_Tid()))
+        )
+    return and_(matched, table.claim_uuid == claim_uuid)
 
 
 # The columns a record is built from.
