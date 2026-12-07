@@ -174,8 +174,8 @@ MemMachine treats a pending partition as follows:
   when the name was reserved.
 - An add, or a search of episodic memory, under its name waits for the creation,
   as described below.
-- Listing, counting, and deleting episodes, and updating the configuration,
-  treat it as absent (see [Requests and the check after a
+- Reading and updating the memory configuration, and listing, counting, and
+  deleting episodes, treat it as absent (see [Requests and the check after a
   write](#requests-and-the-check-after-a-write)).
 - A list of the organization's partitions includes it, marked as not live (see
   [Listing](#listing)).
@@ -380,7 +380,7 @@ That data is therefore deleted after the two retentions, one after the other.
   a resource a long-running operation is creating: it is included in List and
   Get calls and indicates that it is not usable, generally with a state enum;
   DynamoDB's `DescribeTable` returns a table being created with the status
-  `CREATING`. A successful get therefore no longer means the project is usable:
+  `CREATING`. A successful get therefore does not mean the project is usable:
   a caller reads `live`.
 - **The stores work on every configured memory, whether or not it is enabled.**
   A disabled memory can have data that was written while it was enabled, and the
@@ -463,10 +463,9 @@ That data is therefore deleted after the two retentions, one after the other.
   memory's summary moves out of the session data manager, whether the instance
   cache is shared across processes, and whether MemMachine stops writing an
   episode to each memory itself.
-- **Whether the requests that treat a pending partition as absent report it as
-  pending**: reading and updating the memory configuration, and listing and
-  counting episodes. Also whether the server deletes a pending partition that no
-  caller deletes.
+- **Whether the requests that treat a pending partition as absent (see
+  [Creation](#creation)) report it as pending.** Also whether the server deletes
+  a pending partition that no caller deletes.
 - **Renaming a partition.** The registry has no rename operation, and semantic
   sets are named by organization and project.
 - **Paging the API's list of partitions, or limiting how many one request
