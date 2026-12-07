@@ -418,7 +418,8 @@ class MemMachineClient:
         This method first attempts to get the project. If it doesn't exist (404),
         it will create the project with the provided parameters. If the creation
         conflicts with another request (409), it fetches the project, which may
-        be pending: its `live` is False until its creation completes.
+        be pending: its `live` is False if its creation had not completed when
+        it was fetched.
 
         Args:
             org_id: Organization identifier (required)
