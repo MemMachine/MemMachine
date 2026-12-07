@@ -59,7 +59,10 @@ from memmachine_server.common.resource_manager.resource_manager import (
     ResourceManagerImpl,
 )
 from memmachine_server.common.vector_graph_store import VectorGraphStore
-from memmachine_server.main.memmachine import MemMachine
+from memmachine_server.main.memmachine import (
+    MemMachine,
+    prepare_memmachine_partition_registry,
+)
 from server_tests.memmachine_server.common.reranker.fake_embedder import FakeEmbedder
 from server_tests.memmachine_server.semantic_memory.storage.in_memory_semantic_storage import (
     InMemorySemanticStorage,
@@ -371,6 +374,7 @@ async def _prepare(configuration: Configuration) -> None:
     preparing = _resource_manager(configuration)
     try:
         await preparing.prepare()
+        await prepare_memmachine_partition_registry(preparing)
     finally:
         await preparing.close()
 
