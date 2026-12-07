@@ -399,8 +399,8 @@ def local_semantic_storage(monkeypatch: pytest.MonkeyPatch) -> None:
     """Serve the pgvector and Neo4j semantic storages from memory, as no local backend runs them."""
     monkeypatch.setattr(
         semantic_manager,
-        "SqlAlchemyPgVectorSemanticStorage",
-        lambda engine: InMemorySemanticStorage(),
+        "_build_pgvector_semantic_storage",
+        lambda engine, *, database, storage_backend: InMemorySemanticStorage(),
     )
     monkeypatch.setattr(
         semantic_manager,
