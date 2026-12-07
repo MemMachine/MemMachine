@@ -730,9 +730,9 @@ let an earlier claim's end take effect after it.
   storage (`prepare_event_memory_storage`) builds the namespace's registry
   with `build_partition_registry` and calls its `prepare`; that registry is
   not started and runs no purge rounds.
-- The server fixes its namespaces in its wiring, beside its vector stores'
-  names: `event_memory` for every session's event memory partition, and
-  `semantic_memory` for semantic memory's one partition.
+- The server fixes each namespace in its wiring, beside its vector stores'
+  names. Event memory's is `event_memory`, one namespace for every session's
+  event memory partition.
 - Event memory's deployment configuration
   (`episodic_memory.long_term_memory`) names the registry's database
   (`partition_registry`, required for the event backend) and the retention
