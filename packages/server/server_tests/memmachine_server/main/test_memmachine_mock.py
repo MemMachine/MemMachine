@@ -11,6 +11,7 @@ from unittest.mock import (
     MagicMock,
     NonCallableMagicMock,
     create_autospec,
+    sentinel,
 )
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -63,7 +64,7 @@ from memmachine_server.common.session_manager.session_data_manager_sql_impl impo
 from memmachine_server.common.sql import enable_sqlite_explicit_begin
 from memmachine_server.episodic_memory import EpisodicMemory
 from memmachine_server.main import memmachine as memmachine_module
-from memmachine_server.main.memmachine import MemMachine, MemoryType
+from memmachine_server.main.memmachine import FoundSession, MemMachine, MemoryType
 from memmachine_server.main.partitioned_stores import SessionDataPartitionedStore
 from memmachine_server.retrieval_agent.common.agent_api import AgentToolBase
 from memmachine_server.semantic_memory.semantic_memory import with_has_set_ids
@@ -1939,6 +1940,44 @@ async def test_a_pending_session_created_again_after_a_delete_resolved_it_stays_
     await machine.delete_session(DummySessionData("alpha"))
 
     assert await _partition_key(partition_registry, "alpha") == created_again[0]
+
+
+@pytest.mark.asyncio
+async def test_finding_a_session_returns_it_live_or_pending_with_its_record(
+    minimal_conf, patched_resource_manager, partition_registry
+):
+    machine, session_manager = _session_machine(minimal_conf, patched_resource_manager)
+    session_manager.get_session_info.return_value = sentinel.info
+    live_key = await _create_partition(partition_registry, "live")
+    pending = await partition_registry.reserve("pending")
+
+    assert await machine.find_session("live") == FoundSession(
+        live=True, info=sentinel.info
+    )
+    assert await machine.find_session("pending") == FoundSession(
+        live=False, info=sentinel.info
+    )
+    assert [
+        call.args[0] for call in session_manager.get_session_info.await_args_list
+    ] == [live_key, str(pending.partition_uuid)]
+
+
+@pytest.mark.asyncio
+async def test_finding_a_session_without_a_record(
+    minimal_conf, patched_resource_manager, partition_registry
+):
+    """A pending session whose creation has written no record is found
+    without info; a live one without a record, a missing one, and an
+    invalid session key are not found."""
+    machine, session_manager = _session_machine(minimal_conf, patched_resource_manager)
+    session_manager.get_session_info.return_value = None
+    await _create_partition(partition_registry, "live")
+    await partition_registry.reserve("pending")
+
+    assert await machine.find_session("pending") == FoundSession(live=False, info=None)
+    assert await machine.find_session("live") is None
+    assert await machine.find_session("missing") is None
+    assert await machine.find_session("") is None
 
 
 @pytest.mark.asyncio

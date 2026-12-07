@@ -304,6 +304,11 @@ class ProjectResponse(BaseModel):
         ),
     ]
 
+    live: Annotated[
+        bool,
+        Field(description=SpecDoc.PROJECT_LIVE),
+    ]
+
 
 class ListProjectsSpec(BaseModel):
     """Organization whose projects should be listed."""

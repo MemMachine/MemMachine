@@ -944,7 +944,7 @@
           "Projects"
         ],
         "summary": "Get Project",
-        "description": "Retrieve a project.\n\n    Returns the project identified by `org_id` and `project_id`, following\n    the same rules as project creation.\n\n    Each project acts as an isolated memory namespace. Queries and operations\n    only access memories (episodes) stored within this project. No data from\n    other projects is visible or included in any background processing, such as\n    memory summarization or knowledge extraction.\n\n    The response includes the project's description and effective configuration.\n    If the project does not exist, a not-found error is returned.",
+        "description": "Retrieve a project.\n\n    Returns the project identified by `org_id` and `project_id`, following\n    the same rules as project creation.\n\n    Each project acts as an isolated memory namespace. Queries and operations\n    only access memories (episodes) stored within this project. No data from\n    other projects is visible or included in any background processing, such as\n    memory summarization or knowledge extraction.\n\n    The response includes the project's description and effective configuration,\n    and whether the project is live. A project whose creation has not completed\n    is returned with `live` false, with the description and configuration its\n    creation has recorded, or empty ones if it has recorded none yet. If the\n    project does not exist, a not-found error is returned.",
         "operationId": "get_project",
         "requestBody": {
           "content": {
@@ -4280,7 +4280,7 @@
           "live": {
             "type": "boolean",
             "title": "Live",
-            "description": "\n    Whether the project's creation had completed when the project was listed.\n\n    A project that is not live is pending: `projects/get` returns 404 for it,\n    and `projects/delete` deletes it.\n    "
+            "description": "\n    Whether the project's creation had completed when the project was read.\n\n    A project that is not live is pending: its creation has not completed, and\n    `projects/delete` deletes it.\n    "
           }
         },
         "type": "object",
@@ -4581,12 +4581,18 @@
           "config": {
             "$ref": "#/components/schemas/ProjectConfig",
             "description": "\n    Configuration settings associated with this project.\n\n    Defines which models (reranker, embedder) to use. If any values within\n    `ProjectConfig` are empty, global defaults are applied.\n    "
+          },
+          "live": {
+            "type": "boolean",
+            "title": "Live",
+            "description": "\n    Whether the project's creation had completed when the project was read.\n\n    A project that is not live is pending: its creation has not completed, and\n    `projects/delete` deletes it.\n    "
           }
         },
         "type": "object",
         "required": [
           "org_id",
-          "project_id"
+          "project_id",
+          "live"
         ],
         "title": "ProjectResponse",
         "description": "Response model returned after project operations (e.g., creation, update, fetch).\n\nContains the resolved identifiers and configuration of the project as stored\nin the system. Field formats follow the same validation rules as in\n`CreateProjectSpec`."

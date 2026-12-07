@@ -12,6 +12,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final, Protocol
 from uuid import UUID, uuid4
@@ -141,6 +142,24 @@ def _raise_add_episode_errors(
                 first_error = result
     if first_error is not None:
         raise first_error
+
+
+@dataclass(frozen=True)
+class FoundSession:
+    """
+    A session found under a session key, as it was when it was found.
+
+    Attributes:
+        live (bool):
+            Whether the session's creation had completed. A session that is
+            not live is pending.
+        info (SessionDataManager.SessionInfo | None):
+            The session's stored info. None for a pending session whose
+            creation has not written it yet.
+    """
+
+    live: bool
+    info: SessionDataManager.SessionInfo | None
 
 
 class MemMachine:
@@ -855,6 +874,38 @@ class MemMachine:
             str(registration.partition_uuid),
             status=SessionDataManager.SessionStatus.Active,
         )
+
+    async def find_session(self, session_key: str) -> FoundSession | None:
+        """
+        Find the session registered under a session key, live or pending.
+
+        Args:
+            session_key: Unique identifier for the session.
+
+        Returns:
+            The session, or `None` if no session has the session key. A live
+            session always has its info.
+
+        """
+        partition_manager = await self._partition_manager()
+        try:
+            registration = await partition_manager.resolve_partition(session_key)
+        except ValueError:
+            return None
+        except PartitionPendingError as err:
+            partition_uuid, live = err.partition_uuid, False
+        else:
+            if registration is None:
+                return None
+            partition_uuid, live = registration.partition_uuid, True
+        session_data_manager = await self._resources.get_session_data_manager()
+        info = await session_data_manager.get_session_info(
+            str(partition_uuid),
+            status=SessionDataManager.SessionStatus.Active,
+        )
+        if live and info is None:
+            return None
+        return FoundSession(live=live, info=info)
 
     async def delete_session(self, session_data: SessionData) -> None:
         """

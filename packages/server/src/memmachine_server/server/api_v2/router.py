@@ -209,6 +209,7 @@ async def create_project(
         project_id=spec.project_id,
         description=spec.description,
         config=_project_config_from_ltm(long_term),
+        live=True,
     )
 
 
@@ -223,19 +224,23 @@ async def get_project(
         project_id=spec.project_id,
     )
     try:
-        session_info = await memmachine.get_session(
-            session_key=session_data.session_key
-        )
+        found = await memmachine.find_session(session_key=session_data.session_key)
     except Exception as e:
         raise RestError(code=500, message="Internal server error", ex=e) from e
-    if session_info is None:
+    if found is None:
         raise RestError(code=404, message="Project does not exist")
-    long_term = session_info.episode_memory_conf.long_term_memory
+    if found.info is None:
+        # A pending project whose creation has not written its record yet.
+        return ProjectResponse(
+            org_id=spec.org_id, project_id=spec.project_id, live=found.live
+        )
+    long_term = found.info.episode_memory_conf.long_term_memory
     return ProjectResponse(
         org_id=spec.org_id,
         project_id=spec.project_id,
-        description=session_info.description,
+        description=found.info.description,
         config=_project_config_from_ltm(long_term),
+        live=found.live,
     )
 
 

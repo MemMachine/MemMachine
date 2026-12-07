@@ -50,10 +50,10 @@ class SpecDoc:
     """
 
     PROJECT_LIVE = """
-    Whether the project's creation had completed when the project was listed.
+    Whether the project's creation had completed when the project was read.
 
-    A project that is not live is pending: `projects/get` returns 404 for it,
-    and `projects/delete` deletes it.
+    A project that is not live is pending: its creation has not completed, and
+    `projects/delete` deletes it.
     """
 
     PROJECT_CONFIG = """
@@ -726,8 +726,11 @@ class RouterDoc:
     other projects is visible or included in any background processing, such as
     memory summarization or knowledge extraction.
 
-    The response includes the project's description and effective configuration.
-    If the project does not exist, a not-found error is returned.
+    The response includes the project's description and effective configuration,
+    and whether the project is live. A project whose creation has not completed
+    is returned with `live` false, with the description and configuration its
+    creation has recorded, or empty ones if it has recorded none yet. If the
+    project does not exist, a not-found error is returned.
     """
 
     GET_EPISODE_COUNT = """

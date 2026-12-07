@@ -167,7 +167,9 @@ partition is live.
 
 MemMachine treats a pending partition as follows:
 
-- Getting it by name returns no partition.
+- A get request returns it, marked as not live, with the description and
+  configuration that its creation has recorded, or empty ones if it has recorded
+  none yet.
 - A create request under its name raises `PartitionPendingError`, which reports
   when the name was reserved.
 - An add, or a search of episodic memory, under its name waits for the creation,
@@ -367,11 +369,19 @@ That data is therefore deleted after the two retentions, one after the other.
   caller and is reused, so the delete request cannot rely on fresh names. The
   registry's design records why deletion by UUID sits on the registry and the
   manager beside deletion by name.
-- **A create request and a list report a pending partition as pending, and the
-  server sets no time limit on a creation.** A create request under a pending
-  partition's name raises `PartitionPendingError`, and the list marks the
-  partition as not live. Deciding that a creation was abandoned is left to the
-  caller, who deletes the pending partition.
+- **A create request, a get request, and a list report a pending partition as
+  pending, and the server sets no time limit on a creation.** A create request
+  under a pending partition's name raises `PartitionPendingError`, and a get
+  request and the list return the partition marked as not live. Deciding that a
+  creation was abandoned is left to the caller, who deletes the pending
+  partition. A get request that answered "does not exist" for a partition that
+  the list includes, that a create request refuses as pending, and that a delete
+  request deletes would contradict all three. Google's AIP-151 asks the same of
+  a resource a long-running operation is creating: it is included in List and
+  Get calls and indicates that it is not usable, generally with a state enum;
+  DynamoDB's `DescribeTable` returns a table being created with the status
+  `CREATING`. A successful get therefore no longer means the project is usable:
+  a caller reads `live`.
 - **The stores work on every configured memory, whether or not it is enabled.**
   A disabled memory can have data that was written while it was enabled, and the
   purge rounds delete that data.
@@ -453,9 +463,10 @@ That data is therefore deleted after the two retentions, one after the other.
   memory's summary moves out of the session data manager, whether the instance
   cache is shared across processes, and whether MemMachine stops writing an
   episode to each memory itself.
-- **Whether a request reports a pending partition as something other than
-  absent**, and whether the server deletes a pending partition that no caller
-  deletes.
+- **Whether the requests that treat a pending partition as absent report it as
+  pending**: reading and updating the memory configuration, and listing and
+  counting episodes. Also whether the server deletes a pending partition that no
+  caller deletes.
 - **Renaming a partition.** The registry has no rename operation, and semantic
   sets are named by organization and project.
 - **Paging the API's list of partitions, or limiting how many one request
@@ -474,8 +485,8 @@ That data is therefore deleted after the two retentions, one after the other.
   partition's configuration, and a creation read the registry again after their
   writes. Semantic ingestion reads the registry once for each episode it loads.
 - Listing an organization's partitions reads the registry and no component.
-- A list of partitions includes pending partitions, and getting a pending
-  partition by name returns no partition.
+- A list of partitions and a get request include pending partitions, marked as
+  not live.
 - A request that starts after a partition's unregistration commits reads none of
   the data under the partition's key. Purge rounds delete that data after the
   namespace's retention, and event memory deletes the partition's event memory

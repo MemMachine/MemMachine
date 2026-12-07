@@ -33,7 +33,11 @@ from memmachine_server.common.partition_registry import (
     PartitionPendingError,
 )
 from memmachine_server.common.resource_manager.database_manager import DatabaseManager
-from memmachine_server.main.memmachine import ALL_MEMORY_TYPES, MemoryType
+from memmachine_server.main.memmachine import (
+    ALL_MEMORY_TYPES,
+    FoundSession,
+    MemoryType,
+)
 from memmachine_server.server.api_v2.health import (
     StoreHealthChecker,
     get_store_health_checker,
@@ -92,6 +96,7 @@ def test_create_project(client, mock_memmachine):
     assert response.json()["description"] == "A test project"
     assert response.json()["config"]["embedder"] == "openai"
     assert response.json()["config"]["reranker"] == "cohere"
+    assert response.json()["live"] is True
 
     mock_memmachine.create_session.assert_awaited_once()
     call_args = mock_memmachine.create_session.call_args[1]
@@ -241,7 +246,9 @@ def test_get_project(client, mock_memmachine):
             vector_graph_store="store",
         )
     )
-    mock_memmachine.get_session.return_value = mock_session_info
+    mock_memmachine.find_session.return_value = FoundSession(
+        live=True, info=mock_session_info
+    )
 
     response = client.post("/api/v2/projects/get", json=payload)
     assert response.status_code == 200
@@ -250,23 +257,45 @@ def test_get_project(client, mock_memmachine):
     assert response.json()["description"] == "A test project"
     assert response.json()["config"]["embedder"] == "openai"
     assert response.json()["config"]["reranker"] == "cohere"
+    assert response.json()["live"] is True
 
-    mock_memmachine.get_session.assert_awaited_once()
-    call_args = mock_memmachine.get_session.call_args[1]
+    mock_memmachine.find_session.assert_awaited_once()
+    call_args = mock_memmachine.find_session.call_args[1]
     assert call_args["session_key"] == "test_org/test_proj"
 
-    mock_memmachine.get_session.reset_mock()
-    mock_memmachine.get_session.side_effect = Exception("Some other error")
+    mock_memmachine.find_session.reset_mock()
+    mock_memmachine.find_session.side_effect = Exception("Some other error")
     response = client.post("/api/v2/projects/get", json=payload)
     assert response.status_code == 500
     assert response.json()["detail"]["message"] == "Internal server error"
 
-    mock_memmachine.get_session.reset_mock()
-    mock_memmachine.get_session.side_effect = None
-    mock_memmachine.get_session.return_value = None
+    mock_memmachine.find_session.reset_mock()
+    mock_memmachine.find_session.side_effect = None
+    mock_memmachine.find_session.return_value = None
     response = client.post("/api/v2/projects/get", json=payload)
     assert response.status_code == 404
     assert response.json()["detail"] == "Project does not exist"
+
+
+def test_get_project_returns_a_pending_project_as_not_live(client, mock_memmachine):
+    payload = {"org_id": "test_org", "project_id": "test_proj"}
+    mock_session_info = MagicMock()
+    mock_session_info.description = "A test project"
+    mock_session_info.episode_memory_conf.long_term_memory = None
+
+    mock_memmachine.find_session.return_value = FoundSession(
+        live=False, info=mock_session_info
+    )
+    recorded = client.post("/api/v2/projects/get", json=payload)
+    mock_memmachine.find_session.return_value = FoundSession(live=False, info=None)
+    unrecorded = client.post("/api/v2/projects/get", json=payload)
+
+    assert recorded.status_code == 200
+    assert recorded.json()["live"] is False
+    assert recorded.json()["description"] == "A test project"
+    assert unrecorded.status_code == 200
+    assert unrecorded.json()["live"] is False
+    assert unrecorded.json()["description"] == ""
 
 
 def test_create_project_with_explicit_event_backend(client, mock_memmachine):
