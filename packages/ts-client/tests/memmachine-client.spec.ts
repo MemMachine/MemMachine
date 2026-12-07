@@ -1,6 +1,52 @@
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+
 import { MemMachineClient } from '@/client'
+import { MemMachineAPIError } from '@/errors'
 
 const PROXY_ENV_VARS = ['HTTPS_PROXY', 'HTTP_PROXY', 'https_proxy', 'http_proxy'] as const
+
+const READINESS_BODY = {
+  status: 'unhealthy',
+  service: 'memmachine',
+  version: 'test',
+  stores: [{ name: 'qdrant', kind: 'qdrant', status: 'unreachable', required: true }]
+}
+
+/**
+ * Starts an HTTP server on localhost that answers each path from a script, the
+ * last answer repeating once the earlier ones are used up. The client's real
+ * axios instance and retry setup handle the requests, so a test can count them.
+ */
+async function startServer(answers: Record<string, [number, unknown][]>) {
+  const paths: string[] = []
+  const server = createServer((request, response) => {
+    const path = request.url ?? ''
+    paths.push(path)
+    const queue = answers[path] ?? []
+    const [status, body] = (queue.length > 1 ? queue.shift() : queue[0]) ?? [404, { detail: 'Not Found' }]
+    response.writeHead(status, { 'Content-Type': 'application/json' })
+    response.end(JSON.stringify(body))
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address() as AddressInfo
+  return {
+    paths,
+    client(max_retries: number) {
+      const client = new MemMachineClient({
+        base_url: `http://127.0.0.1:${port}`,
+        max_retries,
+        adapter: 'http'
+      })
+      client.client.defaults.proxy = false
+      return client
+    },
+    close() {
+      server.closeAllConnections()
+      return new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  }
+}
 
 describe('MemMachine Client', () => {
   afterEach(() => {
@@ -61,7 +107,7 @@ describe('MemMachine Client', () => {
     })
     const result = await client.healthCheck()
     expect(result).toEqual({ status: 'healthy' })
-    expect(get).toHaveBeenCalledWith('/ready')
+    expect(get).toHaveBeenCalledWith('/ready', expect.anything())
   })
 
   it('should handle error when performing health check', async () => {
@@ -69,6 +115,77 @@ describe('MemMachine Client', () => {
     jest.spyOn(client.client, 'get').mockRejectedValue(new Error('Network Error'))
 
     await expect(client.healthCheck()).rejects.toThrow('Failed to check health status')
+  })
+
+  describe('Retries against a local server', () => {
+    // A retry waits about 2 s, so each test allows one retry at most.
+    const RETRY_TEST_TIMEOUT = 10000
+
+    it(
+      'should not retry a 503 from /ready and should expose its body on the error',
+      async () => {
+        const server = await startServer({ '/ready': [[503, READINESS_BODY]] })
+        try {
+          const error = await server
+            .client(1)
+            .healthCheck()
+            .catch((thrown: unknown) => thrown)
+          expect(error).toBeInstanceOf(MemMachineAPIError)
+          expect(error).toMatchObject({ status: 503, body: READINESS_BODY })
+          expect(server.paths).toEqual(['/ready'])
+        } finally {
+          await server.close()
+        }
+      },
+      RETRY_TEST_TIMEOUT
+    )
+
+    it(
+      'should keep retrying other error statuses from /ready',
+      async () => {
+        const server = await startServer({
+          '/ready': [
+            [502, { detail: 'Bad Gateway' }],
+            [200, { status: 'healthy' }]
+          ]
+        })
+        try {
+          await expect(server.client(1).healthCheck()).resolves.toEqual({ status: 'healthy' })
+          expect(server.paths).toEqual(['/ready', '/ready'])
+        } finally {
+          await server.close()
+        }
+      },
+      RETRY_TEST_TIMEOUT
+    )
+
+    it(
+      'should retry /ready no more than max_retries times',
+      async () => {
+        const server = await startServer({ '/ready': [[500, { detail: 'Internal Server Error' }]] })
+        try {
+          await expect(server.client(1).healthCheck()).rejects.toMatchObject({ status: 500 })
+          expect(server.paths).toEqual(['/ready', '/ready'])
+        } finally {
+          await server.close()
+        }
+      },
+      RETRY_TEST_TIMEOUT
+    )
+
+    it(
+      'should keep retrying a 503 on other calls',
+      async () => {
+        const server = await startServer({ '/metrics': [[503, { detail: 'Service Unavailable' }]] })
+        try {
+          await expect(server.client(1).getMetrics()).rejects.toMatchObject({ status: 503 })
+          expect(server.paths).toEqual(['/metrics', '/metrics'])
+        } finally {
+          await server.close()
+        }
+      },
+      RETRY_TEST_TIMEOUT
+    )
   })
 
   describe('HTTP adapter configuration', () => {

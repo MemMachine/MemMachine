@@ -1,10 +1,12 @@
 """Tests for the MemMachine command line client."""
 
+import io
 import sys
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
+import requests
 from pydantic import BaseModel
 
 if sys.version_info >= (3, 11):
@@ -104,7 +106,66 @@ def test_health_command_prints_json(capsys):
 
     assert result == 0
     client.health_check.assert_called_once_with(timeout=None)
-    assert capsys.readouterr().out == '{\n  "status": "healthy"\n}\n'
+    assert capsys.readouterr() == ('{\n  "status": "healthy"\n}\n', "")
+
+
+def _http_error(status_code: int, body: bytes) -> requests.HTTPError:
+    response = requests.Response()
+    response.status_code = status_code
+    response.raw = io.BytesIO(body)
+    return requests.HTTPError(f"{status_code} Server Error", response=response)
+
+
+def test_health_command_prints_503_body_on_stdout(capsys):
+    """A 503 readiness body is the command's answer, with a failing exit code."""
+    client = Mock()
+    client.health_check.side_effect = _http_error(
+        503, b'{"status": "unhealthy", "stores": []}'
+    )
+
+    result = cli.run_command(client, cli.build_parser().parse_args(["health"]))
+
+    assert result == 1
+    assert capsys.readouterr() == (
+        '{\n  "status": "unhealthy",\n  "stores": []\n}\n',
+        "",
+    )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        requests.ConnectionError("Connection refused"),
+        _http_error(500, b'{"detail": "boom"}'),
+        _http_error(503, b"<html>Service Unavailable</html>"),
+        _http_error(503, b'{"message": "Service Unavailable"}'),
+    ],
+    ids=["unreachable", "other-status", "503-not-json", "503-not-readiness"],
+)
+def test_health_command_reports_failure_without_body_on_stderr(error, capsys):
+    """A failure with no readiness body is one line on stderr, not a traceback."""
+    client = Mock()
+    client.health_check.side_effect = error
+
+    result = cli.run_command(client, cli.build_parser().parse_args(["health"]))
+
+    assert result == 1
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err == f"mem-cli: error: health check failed: {error}\n"
+
+
+@patch("memmachine_client.cli.MemMachineClient")
+def test_main_returns_1_and_closes_client_when_health_check_fails(
+    mock_client_class, monkeypatch
+):
+    monkeypatch.setenv("MEMORY_BACKEND_URL", "http://localhost:8080")
+    client = Mock()
+    client.health_check.side_effect = _http_error(503, b'{"status": "unhealthy"}')
+    mock_client_class.return_value = client
+
+    assert cli.main(["health"]) == 1
+    client.close.assert_called_once_with()
 
 
 def test_memory_add_uses_env_project_context(monkeypatch, capsys):

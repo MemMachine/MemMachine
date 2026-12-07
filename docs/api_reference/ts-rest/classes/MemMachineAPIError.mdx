@@ -15,13 +15,14 @@ The `MemMachineAPIError` class is a custom error implementation used to represen
 
 ## Constructor
 
-### `new MemMachineAPIError(message)`
+### `new MemMachineAPIError(message, response?)`
 
 Initializes a new instance of the error with a specific descriptive message.
 
 | Parameter | Type | Description |
 | :--- | :--- | :--- |
 | `message`  | `string`  | Error message describing the failure. |
+| `response`  | `{ status: number; body: unknown }`  | (Optional) The status and parsed body of the server's answer, when the server answered. |
 
 ---
 
@@ -31,6 +32,8 @@ Initializes a new instance of the error with a specific descriptive message.
 | :--- | :--- | :--- |
 | `message`  | `string`  | The error message inherited from the base `Error` class. |
 | `name`  | `string`  | The name identifier for the error class. |
+| `status`  | `number`  | (Optional) The HTTP status code the server answered with. Unset when no answer arrived, such as when the server could not be reached. |
+| `body`  | `unknown`  | (Optional) The server's response body, parsed from JSON when it is JSON. Unset when no answer arrived. When `healthCheck()` gets a 503 from the MemMachine server, it is a [`HealthStatus`](../interfaces/HealthStatus); a 503 from a proxy in front of the server carries another body. |
 | `stack`  | `string`  | (Optional) A string representing the location in the code at which the error was thrown. |
 | `stackTraceLimit`  | `number`  | **Static.** Specifies the number of stack frames collected by a stack trace. Default is `10`. |
 

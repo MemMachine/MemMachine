@@ -11,6 +11,7 @@ from enum import Enum
 from pathlib import Path
 from typing import NoReturn, cast
 
+import requests
 from pydantic import BaseModel, JsonValue
 
 if __package__ in {None, ""}:
@@ -184,7 +185,25 @@ def _project(client: MemMachineClient, args: argparse.Namespace) -> Project:
 def run_command(client: MemMachineClient, args: argparse.Namespace) -> int:
     """Run the parsed CLI command."""
     if args.command == "health":
-        print_json(client.health_check(timeout=args.request_timeout))
+        try:
+            print_json(client.health_check(timeout=args.request_timeout))
+        except requests.RequestException as err:
+            # A 503 from /ready names each store and its status. That body is
+            # the command's answer, so it goes to stdout like a healthy one,
+            # for scripts that read it; the exit code carries the failure. A
+            # 503 from a proxy in front of the server carries some other body,
+            # so only a body with `stores` takes this path.
+            response = err.response
+            if response is not None and response.status_code == 503:
+                try:
+                    body = response.json()
+                except requests.JSONDecodeError:
+                    body = None
+                if isinstance(body, dict) and "stores" in body:
+                    print_json(body)
+                    return 1
+            sys.stderr.write(f"{args.prog}: error: health check failed: {err}\n")
+            return 1
         return 0
 
     if args.command == "metrics":

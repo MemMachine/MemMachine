@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
+from contextlib import suppress
 from types import TracebackType
 from typing import IO, TYPE_CHECKING, Any, Literal, NoReturn, TypedDict
 
@@ -125,6 +126,32 @@ class MemMachineClient:
         adapter = HTTPAdapter(max_retries=retry_strategy)
         self._session.mount("http://", adapter)
         self._session.mount("https://", adapter)
+        # /ready answers 503 with a body naming each store and its status;
+        # retrying it would discard the body behind a RetryError. A session
+        # sends each URL through the adapter on its longest matching prefix,
+        # so the health check keeps the session's headers and every other
+        # retry, and close() closes this adapter too. urllib3 retries a 503
+        # that carries Retry-After, as a proxy may add, whatever the forcelist
+        # says, so this adapter ignores that header; a retried 429 then waits
+        # the backoff instead.
+        # requests matches adapters against the prepared URL, so the prefix is
+        # that form. A base URL that cannot be prepared fails every request,
+        # so that error is left to surface when a request is made.
+        self._ready_url = f"{self.base_url}/api/v2/ready"
+        with suppress(requests.RequestException):
+            self._ready_url = (
+                requests.Request("GET", self._ready_url).prepare().url
+                or self._ready_url
+            )
+        self._session.mount(
+            self._ready_url,
+            HTTPAdapter(
+                max_retries=retry_strategy.new(
+                    status_forcelist=[429, 500, 502, 504],
+                    respect_retry_after_header=False,
+                )
+            ),
+        )
 
         # Set default headers
         self._session.headers.update(
@@ -552,20 +579,28 @@ class MemMachineClient:
             database and whether it is required
 
         Raises:
-            requests.RequestException: If the server cannot be reached, or a
-                required database does not answer and the server answers 503
+            requests.HTTPError: If the server answers an error status. A 503
+                is not retried. When the MemMachine server answered it, a
+                required database does not answer, and `err.response.json()`
+                gives the same dictionary as a success, with status
+                `unhealthy` and the `stores` list naming the database that
+                failed. A proxy in front of the server can answer 503 with
+                another body, which may not be JSON.
+            requests.RequestException: If the server cannot be reached, or
+                keeps answering a status the client retries.
 
         """
         request_timeout = timeout if timeout is not None else self.timeout
         try:
-            response = self._session.get(
-                f"{self.base_url}/api/v2/ready",
-                timeout=request_timeout,
-            )
+            response = self._session.get(self._ready_url, timeout=request_timeout)
             response.raise_for_status()
             return response.json()
         except requests.RequestException:
-            logger.exception("Health check failed")
+            # A failed check is the answer the caller asked for, and the
+            # exception carries it. Logged at error level, it would print a
+            # traceback in a program that configures no logging, such as the
+            # command line client.
+            logger.debug("Health check failed", exc_info=True)
             raise
 
     def get_metrics(self, timeout: int | None = None) -> str:

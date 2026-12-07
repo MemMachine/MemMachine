@@ -69,7 +69,11 @@ MemMachineClient(
 #### Methods
 
 - `memory(group_id, agent_id, user_id, session_id)` - Create a Memory instance
-- `health_check()` - Check that the server is ready to serve requests (`/api/v2/ready`)
+- `health_check()` - Check that the server is ready to serve requests (`/api/v2/ready`).
+  When a required database does not answer, the server answers 503 and the call raises
+  `requests.HTTPError` without retrying. When that 503 came from the MemMachine server,
+  `err.response.json()` lists each database and its status; a proxy in front of the server can
+  answer 503 with another body, which may not be JSON.
 
 ### Memory
 

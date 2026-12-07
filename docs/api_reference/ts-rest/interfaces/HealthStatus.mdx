@@ -7,7 +7,7 @@ description: "The data model for server connectivity and component status."
 
 The `HealthStatus` interface is returned by the `client.healthCheck()` method, which requests the server's readiness check (`/ready` under the client's base URL) and reports whether the databases the server's memory configuration uses answer.
 
-A database is required when a default add or search, one that names no memory types, on a new project reaches it. The server answers 503 only when a required database fails, and `healthCheck()` then throws. When only optional databases fail, the server answers 200 and `healthCheck()` resolves with status `"degraded"`. Act on whether the call resolves or throws; `stores` says which database failed.
+A database is required when a default add or search, one that names no memory types, on a new project reaches it. The server answers 503 only when a required database fails, and `healthCheck()` then throws a `MemMachineAPIError` whose `status` is `503` and whose `body` is this interface. A proxy in front of the server can also answer 503, with another body, so check for `stores` before reading it. When only optional databases fail, the server answers 200 and `healthCheck()` resolves with status `"degraded"`. Act on whether the call resolves or throws; `stores` says which database failed.
 
 ---
 
@@ -35,7 +35,15 @@ try {
     console.warn('Optional databases not answering:', failing.map((store) => store.name));
   }
 } catch (error) {
-  // The server cannot be reached, or a required database does not answer (503).
-  console.error(error);
+  const body = error instanceof MemMachineAPIError && error.status === 503
+    ? (error.body as Partial<HealthStatus> | undefined)
+    : undefined;
+  if (Array.isArray(body?.stores)) {
+    // The server answered 503: a required database does not answer.
+    console.error('Not ready:', body.stores.filter((store) => store.status !== 'ok'));
+  } else {
+    // The server cannot be reached, or something else answered with an error.
+    console.error(error);
+  }
 }
 ```
