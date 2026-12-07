@@ -5,7 +5,7 @@
  * @property project_id - The unique identifier for the project.
  * @property description - A brief description of the project.
  * @property config - Project configuration, including reranker and embedder models.
- * @property live - In a listing, whether the project's creation had completed when it was listed; false for a pending project.
+ * @property live - Whether the project's creation had completed when it was read; false for a pending project.
  */
 export interface Project {
   org_id: string

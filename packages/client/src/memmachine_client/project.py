@@ -86,7 +86,7 @@ class Project:
             description: Project description
             config: Project configuration (from server)
             live: Whether the project's creation had completed; False for a
-                pending project in a listing
+                pending project
 
         """
         self.client = client
@@ -197,8 +197,7 @@ class Project:
             # Update project attributes
             self.description = project_response.description
             self.config = project_response.config
-            # projects/get returns only a live project.
-            self.live = True
+            self.live = project_response.live
         except requests.RequestException:
             logger.exception(
                 "Failed to refresh project %s/%s", self.org_id, self.project_id

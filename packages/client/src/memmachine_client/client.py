@@ -269,6 +269,7 @@ class MemMachineClient:
                 project_id=project_response.project_id,
                 description=project_response.description,
                 config=project_response.config,
+                live=project_response.live,
             )
 
     def get_project(
@@ -286,7 +287,8 @@ class MemMachineClient:
             timeout: Request timeout in seconds (uses client default if not provided)
 
         Returns:
-            Project instance representing the project
+            Project instance representing the project. Its `live` is False
+            when the project's creation has not completed.
 
         Raises:
             requests.RequestException: If the request fails
@@ -315,6 +317,7 @@ class MemMachineClient:
                 project_id=project_response.project_id,
                 description=project_response.description,
                 config=project_response.config,
+                live=project_response.live,
             )
         except requests.HTTPError as e:
             self._handle_get_project_http_error(e, org_id, project_id)
@@ -373,7 +376,7 @@ class MemMachineClient:
         vector_graph_store: str,
         timeout: int | None,
     ) -> Project:
-        """Create the project; on a 409, fetch the project instead, which raises unless it is live."""
+        """Create the project; on a 409, fetch the project instead, which may be pending."""
         try:
             return self.create_project(
                 org_id=org_id,
@@ -414,8 +417,8 @@ class MemMachineClient:
 
         This method first attempts to get the project. If it doesn't exist (404),
         it will create the project with the provided parameters. If the creation
-        conflicts with another request (409), it fetches the project, which
-        raises if the project is not live.
+        conflicts with another request (409), it fetches the project, which may
+        be pending: its `live` is False until its creation completes.
 
         Args:
             org_id: Organization identifier (required)

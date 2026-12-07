@@ -64,6 +64,7 @@ class TestMemMachineClient:
                 "project_id": "test_project",
                 "description": "",
                 "config": {"embedder": "", "reranker": ""},
+                "live": True,
             }
             mock_session.post.return_value = mock_response
 
@@ -103,6 +104,7 @@ class TestMemMachineClient:
                 "project_id": "test_project",
                 "description": "",
                 "config": {"embedder": "", "reranker": ""},
+                "live": True,
             }
             mock_session.post.return_value = mock_response
 
@@ -137,6 +139,7 @@ class TestMemMachineClient:
                 "project_id": "test_project",
                 "description": "",
                 "config": {"embedder": "", "reranker": ""},
+                "live": True,
             }
             mock_session.post.return_value = mock_response
 
@@ -168,6 +171,7 @@ class TestMemMachineClient:
                 "embedder": "default",
                 "reranker": "default",
             },
+            "live": True,
         }
         with patch.object(
             client._session, "post", return_value=mock_response
@@ -224,6 +228,7 @@ class TestMemMachineClient:
                 "embedder": "",
                 "reranker": "default",
             },
+            "live": True,
         }
         with patch.object(
             client._session, "post", return_value=mock_response
@@ -256,7 +261,7 @@ class TestMemMachineClient:
         assert exc_info.value.response.status_code == 404
 
     def test_refreshing_a_listed_pending_project_that_became_live_marks_it_live(self):
-        """projects/get returns only a live project, so a refresh that succeeds marks the project live."""
+        """A refresh reads live from projects/get."""
         client = MemMachineClient(base_url="http://localhost:8080")
         project = Project(
             client=client, org_id="test_org", project_id="test_project", live=False
@@ -268,6 +273,7 @@ class TestMemMachineClient:
             "project_id": "test_project",
             "description": "described",
             "config": {"embedder": "", "reranker": ""},
+            "live": True,
         }
 
         with patch.object(client, "request", return_value=mock_response):
@@ -275,6 +281,27 @@ class TestMemMachineClient:
 
         assert project.live is True
         assert project.description == "described"
+
+    def test_get_project_returns_a_pending_project_as_not_live(self):
+        """projects/get returns a pending project, and refresh reads its live."""
+        client = MemMachineClient(base_url="http://localhost:8080")
+        mock_response = Mock()
+        mock_response.raise_for_status = Mock()
+        mock_response.json.return_value = {
+            "org_id": "test_org",
+            "project_id": "test_project",
+            "description": "",
+            "config": {"embedder": "", "reranker": ""},
+            "live": False,
+        }
+
+        with patch.object(client, "request", return_value=mock_response):
+            project = client.get_project(org_id="test_org", project_id="test_project")
+            assert project.live is False
+            project.live = True
+            project.refresh()
+
+        assert project.live is False
 
     def test_get_or_create_project_creates_after_get_404(self):
         """Test missing project is created by get_or_create_project."""
@@ -293,6 +320,7 @@ class TestMemMachineClient:
             "project_id": "new_project",
             "description": "Created project",
             "config": {"embedder": "", "reranker": ""},
+            "live": True,
         }
 
         with (
