@@ -47,6 +47,10 @@ from memmachine_server.server.prompt.default_prompts import (
 
 YamlValue = dict[str, "YamlValue"] | list["YamlValue"] | str | int | float | bool | None
 
+# The loader lowercases every key, except the keys inside these mappings: they
+# are sent to an external API as written, where their case can matter.
+_CASE_PRESERVING_KEYS = frozenset({"additional_body_parameters"})
+
 
 logger = logging.getLogger(__name__)
 
@@ -823,9 +827,17 @@ class Configuration(BaseModel):
             raise RuntimeError(f"Failed to load config file {config_file}") from err
 
         def config_to_lowercase(data: YamlValue) -> YamlValue:
-            """Recursively convert dictionary keys in a nested structure to lowercase."""
+            """Recursively lowercase dictionary keys, except inside _CASE_PRESERVING_KEYS."""
             if isinstance(data, dict):
-                return {k.lower(): config_to_lowercase(v) for k, v in data.items()}
+                lowered: dict[str, YamlValue] = {}
+                for key, value in data.items():
+                    lowered_key = key.lower()
+                    lowered[lowered_key] = (
+                        value
+                        if lowered_key in _CASE_PRESERVING_KEYS
+                        else config_to_lowercase(value)
+                    )
+                return lowered
             if isinstance(data, list):
                 return [config_to_lowercase(i) for i in data]
             return data
