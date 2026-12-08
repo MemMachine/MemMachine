@@ -40,6 +40,7 @@ nebula = ["memmachine-server[nebula]"]
 postgres = ["memmachine-server[postgres]"]
 qdrant = ["memmachine-server[qdrant]"]
 sqlite-vec = ["memmachine-server[sqlite-vec]"]
+turbovec = ["memmachine-server[turbovec]"]
 
 [project.urls]
 Homepage = "https://github.com/memmachine/memmachine"
