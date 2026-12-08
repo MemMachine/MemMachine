@@ -248,6 +248,12 @@ async def test_document_template_renders_each_document():
             False,
             "<part1>document<part2>query<part3>",
         ),
+        (
+            "Question: {query}\nMemory: ",
+            "{document}\nAnswer:",
+            True,
+            "Question: query\nMemory: document\nAnswer:",
+        ),
     ],
 )
 async def test_query_and_document_templates_fill_a_template_that_joins_them(

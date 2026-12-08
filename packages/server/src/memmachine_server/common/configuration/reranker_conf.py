@@ -1,5 +1,6 @@
 """Reranker configuration models."""
 
+import json
 from typing import ClassVar, Self
 from urllib.parse import urlparse
 
@@ -123,12 +124,19 @@ class CohereRerankerConf(YamlSerializableMixin):
     def validate_additional_body_parameters(
         cls, v: dict[str, JsonValue]
     ) -> dict[str, JsonValue]:
-        """Reject fields that the reranker sends itself."""
+        """Reject fields that the reranker sends itself, and values JSON can't carry."""
         for key, reason in _COHERE_RESERVED_BODY_PARAMETERS.items():
             if key in v:
                 raise ValueError(
                     f"additional_body_parameters must not contain {key!r}: {reason}"
                 )
+        # JsonValue accepts NaN and infinity, but a request body can't carry them.
+        try:
+            json.dumps(v, allow_nan=False)
+        except ValueError as e:
+            raise ValueError(
+                f"additional_body_parameters must be valid JSON: {e}"
+            ) from e
         return v
 
     @field_validator("query_template")

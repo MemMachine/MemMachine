@@ -223,9 +223,9 @@ resources:
       config:
         cohere_key: <COHERE_API_KEY>
         model: "rerank-english-v3.0"
-      # Optional for self-hosted Cohere-compatible rerank APIs.
-      # Examples:
-      # base_url: "http://localhost:8000"
+        # Optional for self-hosted Cohere-compatible rerank APIs.
+        # Examples:
+        # base_url: "http://localhost:8000"
         # Optional fields merged into every rerank request, and templates for
         # the query and document texts, for servers that read an instruction,
         # such as vLLM:

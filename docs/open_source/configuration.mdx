@@ -707,7 +707,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
       reranker: agent_search
     ```
 
-    `config.query_template` and `config.document_template` add text around the query and around each document. The server's template decides how it joins the two: their order, and any text between them. With a server template that only joins them, query first, the two templates set the whole text the model reads, such as `query_template: "Question: {query}\nMemory: "` with `document_template: "{document}\nAnswer:"`.
+    `config.query_template` and `config.document_template` add text around the query and around each document. The server's template decides how it joins the two: their order, and any text between them. With a server template that only joins them, query first, the two templates set the whole text the model reads, such as `query_template: "Question: {query}\nMemory: "` with `document_template: "{document}\nAnswer:"`. A server can cut a long document short, as Cohere's API does at `max_tokens_per_doc`, and text after `{document}` is then cut with it. Put text that must always reach the model in `config.query_template` or in the server's template.
 
     When you run the server, its template can take that text as variables instead. For a model that vLLM serves with a score template, which you set with `--chat-template`, vLLM passes a rerank request's `chat_template_kwargs` to the template. A score template such as this one:
 
@@ -725,7 +725,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
         part3: "<text after the document>"
     ```
 
-    A score template that places the document first gives the other order.
+    A score template that places the document first gives the other order. The configuration loader lowercases every key, including the keys inside `config.additional_body_parameters`, so give a score template's variables lowercase names, as `part1` to `part3` are.
 
   </Accordion>
 </AccordionGroup>

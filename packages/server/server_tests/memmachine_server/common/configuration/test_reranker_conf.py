@@ -1,3 +1,4 @@
+import re
 from typing import Any
 
 import pytest
@@ -260,20 +261,42 @@ rerankers:
     assert RerankersConf.parse(yaml.safe_load(conf.to_yaml())) == conf
 
 
-@pytest.mark.parametrize("key", ["model", "query", "documents", "top_n"])
-def test_cohere_additional_body_parameters_reject_fields_the_reranker_sends(key):
-    with pytest.raises(ValidationError, match=f"must not contain '{key}'"):
+@pytest.mark.parametrize(
+    ("key", "remedy"),
+    [
+        ("model", "set model instead"),
+        ("query", "set query_template to change it"),
+        ("documents", "set document_template to change them"),
+        ("top_n", "every candidate needs a score"),
+    ],
+)
+def test_cohere_additional_body_parameters_reject_fields_the_reranker_sends(
+    key, remedy
+):
+    with pytest.raises(
+        ValidationError, match=rf"must not contain '{key}': .*{re.escape(remedy)}"
+    ):
         CohereRerankerConf(
             cohere_key=SecretStr("test-cohere-key"),
             additional_body_parameters={key: "value"},
         )
 
 
-def test_cohere_additional_body_parameters_reject_non_json_values():
+@pytest.mark.parametrize(
+    "parameters_yaml",
+    [
+        "since: 2026-12-07",
+        "weight: .nan",
+        "weight: .inf",
+        "weight: -.inf",
+        "chat_template_kwargs: {weights: [1, .nan]}",
+    ],
+)
+def test_cohere_additional_body_parameters_reject_non_json_values(parameters_yaml):
     with pytest.raises(ValidationError, match="additional_body_parameters"):
         CohereRerankerConf(
             cohere_key=SecretStr("test-cohere-key"),
-            additional_body_parameters=yaml.safe_load("since: 2026-12-07"),
+            additional_body_parameters=yaml.safe_load(parameters_yaml),
         )
 
 
