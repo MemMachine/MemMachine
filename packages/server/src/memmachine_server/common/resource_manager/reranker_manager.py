@@ -170,6 +170,9 @@ class RerankerManager(BaseResourceManager[Reranker]):
         params = CohereRerankerParams(
             client=client,
             model=conf.model,
+            additional_body_parameters=conf.additional_body_parameters,
+            query_template=conf.query_template,
+            document_template=conf.document_template,
         )
         self._rerankers[name] = CohereReranker(params)
         return self._rerankers[name]

@@ -3,7 +3,7 @@
 import logging
 
 import cohere
-from pydantic import BaseModel, Field, InstanceOf
+from pydantic import BaseModel, Field, InstanceOf, JsonValue
 
 from memmachine_server.common.data_types import ExternalServiceAPIError
 
@@ -23,6 +23,28 @@ class CohereRerankerParams(BaseModel):
         "rerank-english-v3.0",
         description="Cohere rerank model",
     )
+    additional_body_parameters: dict[str, JsonValue] = Field(
+        default_factory=dict,
+        description=(
+            "Fields to merge into the body of every rerank request. "
+            "A key that the request already has, such as query, "
+            "replaces that field."
+        ),
+    )
+    query_template: str | None = Field(
+        None,
+        description=(
+            "Template for the query text sent to the rerank API, "
+            "in which each {query} is replaced with the query."
+        ),
+    )
+    document_template: str | None = Field(
+        None,
+        description=(
+            "Template for the text of each document sent to the rerank API, "
+            "in which each {document} is replaced with the document."
+        ),
+    )
 
 
 class CohereReranker(Reranker):
@@ -34,6 +56,9 @@ class CohereReranker(Reranker):
 
         self._client = params.client
         self._model = params.model
+        self._additional_body_parameters = params.additional_body_parameters
+        self._query_template = params.query_template
+        self._document_template = params.document_template
 
     async def score(self, query: str, candidates: list[str]) -> list[float]:
         """Score candidates using Cohere's rerank API."""
@@ -44,11 +69,29 @@ class CohereReranker(Reranker):
         if all(not candidate.strip() for candidate in candidates):
             return [0.0] * len(candidates)
 
+        # Plain replacement, not str.format, so other braces in a template
+        # need no escaping and the query and documents are inserted verbatim.
+        if self._query_template is not None:
+            query = self._query_template.replace("{query}", query)
+        documents = (
+            [
+                self._document_template.replace("{document}", candidate)
+                for candidate in candidates
+            ]
+            if self._document_template is not None
+            else candidates
+        )
+
         try:
             response = await self._client.rerank(
                 model=self._model,
                 query=query,
-                documents=candidates,
+                documents=documents,
+                request_options=(
+                    {"additional_body_parameters": self._additional_body_parameters}
+                    if self._additional_body_parameters
+                    else None
+                ),
             )
         except Exception as e:
             error_message = (

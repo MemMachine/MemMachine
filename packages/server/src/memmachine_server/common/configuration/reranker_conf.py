@@ -4,12 +4,28 @@ from typing import ClassVar, Self
 from urllib.parse import urlparse
 
 import yaml
-from pydantic import BaseModel, Field, PrivateAttr, SecretStr, field_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    JsonValue,
+    PrivateAttr,
+    SecretStr,
+    field_validator,
+)
 
 from memmachine_server.common.configuration.mixin_confs import (
     MetricsFactoryIdMixin,
     YamlSerializableMixin,
 )
+
+# The Cohere SDK merges additional_body_parameters over the fields that
+# CohereReranker sends, so these keys would replace them.
+_COHERE_RESERVED_BODY_PARAMETERS = {
+    "model": "it would replace the model field; set model instead",
+    "query": "it would replace the query; set query_template to change it",
+    "documents": "it would replace the documents; set document_template to change them",
+    "top_n": "it would drop candidates, but every candidate needs a score",
+}
 
 
 class BM25RerankerConf(YamlSerializableMixin):
@@ -69,6 +85,28 @@ class CohereRerankerConf(YamlSerializableMixin):
         default=None,
         description="Cohere-compatible Rerank API base URL",
     )
+    additional_body_parameters: dict[str, JsonValue] = Field(
+        default_factory=dict,
+        description=(
+            "Fields to merge into the body of every rerank request, "
+            "such as the instruction or chat_template_kwargs "
+            "that vLLM's rerank API accepts"
+        ),
+    )
+    query_template: str | None = Field(
+        default=None,
+        description=(
+            "Template for the query text sent to the rerank API, "
+            "in which each {query} is replaced with the query"
+        ),
+    )
+    document_template: str | None = Field(
+        default=None,
+        description=(
+            "Template for the text of each document sent to the rerank API, "
+            "in which each {document} is replaced with the document"
+        ),
+    )
 
     @field_validator("base_url")
     @classmethod
@@ -78,6 +116,39 @@ class CohereRerankerConf(YamlSerializableMixin):
             parsed_url = urlparse(v)
             if not parsed_url.scheme or not parsed_url.netloc:
                 raise ValueError(f"Invalid base URL: base_url={v}")
+        return v
+
+    @field_validator("additional_body_parameters")
+    @classmethod
+    def validate_additional_body_parameters(
+        cls, v: dict[str, JsonValue]
+    ) -> dict[str, JsonValue]:
+        """Reject fields that the reranker sends itself."""
+        for key, reason in _COHERE_RESERVED_BODY_PARAMETERS.items():
+            if key in v:
+                raise ValueError(
+                    f"additional_body_parameters must not contain {key!r}: {reason}"
+                )
+        return v
+
+    @field_validator("query_template")
+    @classmethod
+    def validate_query_template(cls, v: str | None) -> str | None:
+        """Ensure the template includes the query."""
+        if v is not None and "{query}" not in v:
+            raise ValueError(
+                f"query_template must contain {{query}}: query_template={v!r}"
+            )
+        return v
+
+    @field_validator("document_template")
+    @classmethod
+    def validate_document_template(cls, v: str | None) -> str | None:
+        """Ensure the template includes the document."""
+        if v is not None and "{document}" not in v:
+            raise ValueError(
+                f"document_template must contain {{document}}: document_template={v!r}"
+            )
         return v
 
 

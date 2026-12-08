@@ -226,6 +226,13 @@ resources:
       # Optional for self-hosted Cohere-compatible rerank APIs.
       # Examples:
       # base_url: "http://localhost:8000"
+        # Optional fields merged into every rerank request, and templates for
+        # the query and document texts, for servers that read an instruction,
+        # such as vLLM:
+        # additional_body_parameters:
+        #   instruction: "Given a question, retrieve the memories that answer it"
+        # query_template: "Question: {query}"
+        # document_template: "Memory: {document}"
     aws_reranker_id:
       provider: "amazon-bedrock"
       config:

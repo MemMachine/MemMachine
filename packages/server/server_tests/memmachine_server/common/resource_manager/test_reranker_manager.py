@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock
 
@@ -203,6 +204,46 @@ async def test_build_cohere_reranker_omits_base_url_when_not_configured(monkeypa
 
     assert isinstance(reranker, CohereReranker)
     assert captured_kwargs == {"api_key": "test-cohere-key"}
+
+
+@pytest.mark.asyncio
+async def test_build_cohere_reranker_passes_prompt(monkeypatch):
+    cohere = pytest.importorskip("cohere", reason="needs the cohere extra")
+
+    fake_client = AsyncMock(spec=cohere.AsyncClientV2)
+    fake_client.rerank.return_value = SimpleNamespace(
+        results=[SimpleNamespace(index=0, relevance_score=0.5)]
+    )
+    monkeypatch.setattr("cohere.AsyncClientV2", lambda **kwargs: fake_client)
+
+    conf = RerankersConf(
+        cohere={
+            "cohere_reranker_id": CohereRerankerConf(
+                cohere_key=SecretStr("test-cohere-key"),
+                model="Qwen/Qwen3-Reranker-8B",
+                base_url="http://localhost:8000",
+                additional_body_parameters={"instruction": "Find memories."},
+                query_template="Question: {query}",
+                document_template="Memory: {document}",
+            ),
+        },
+    )
+    reranker_manager = RerankerManager(
+        conf=conf,
+        embedder_factory=cast(EmbedderFactory, FakeEmbedderFactory()),
+    )
+
+    reranker = await reranker_manager.get_reranker("cohere_reranker_id")
+    await reranker.score("Where does Alice live?", ["Alice lives in Paris."])
+
+    fake_client.rerank.assert_awaited_once_with(
+        model="Qwen/Qwen3-Reranker-8B",
+        query="Question: Where does Alice live?",
+        documents=["Memory: Alice lives in Paris."],
+        request_options={
+            "additional_body_parameters": {"instruction": "Find memories."}
+        },
+    )
 
 
 @requires_sentence_transformers
