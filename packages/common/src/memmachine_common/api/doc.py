@@ -49,6 +49,12 @@ class SpecDoc:
     Optional; defaults to an empty string.
     """
 
+    PROJECT_LIVE = """
+    Whether the project's creation had completed when the project was read.
+
+    A project that is not live is pending, and `projects/delete` deletes it.
+    """
+
     PROJECT_CONFIG = """
     Configuration settings associated with this project.
 
@@ -300,6 +306,38 @@ class SpecDoc:
 
     CLIENT_VERSION = """
     The version of the MemMachine client."""
+
+    SERVICE_NAME = """
+    The name of the service, always `memmachine`."""
+
+    HEALTH_STATUS = """
+    `healthy` (200) when every checked store answered, `degraded` (200) when
+    only optional stores failed, and `unhealthy` (503) when a required store
+    failed. Branch on the HTTP status code; the entries in `stores` say which
+    store failed."""
+
+    HEALTH_STORES = """
+    The outcome of checking each database the memory configuration names and
+    each store the server holds a connection to."""
+
+    LIVENESS_STATUS = """
+    Always `alive`: the server answers requests."""
+
+    STORE_NAME = """
+    The name the store is configured under."""
+
+    STORE_KIND = """
+    The kind of database. `sqlite_vector_store` is the SQLite database behind a
+    SQLite vector store."""
+
+    STORE_STATUS = """
+    `ok` when the store answered, `unreachable` when connecting to it or
+    checking it failed, and `timeout` when it did not answer in time."""
+
+    STORE_REQUIRED = """
+    Whether a default add or search, one that names no memory types, on a new
+    project reaches this store. Only a required store that fails turns the
+    answer to 503; an optional one is reported and the answer stays 200."""
 
     RESOURCE_NAME = """
     The unique name/identifier of the resource."""
@@ -687,8 +725,11 @@ class RouterDoc:
     other projects is visible or included in any background processing, such as
     memory summarization or knowledge extraction.
 
-    The response includes the project's description and effective configuration.
-    If the project does not exist, a not-found error is returned.
+    The response includes the project's description and effective configuration,
+    and whether the project is live. A project whose creation has not completed
+    is returned with `live` false, with the description and configuration its
+    creation has recorded, or empty ones if it has recorded none yet. If the
+    project does not exist, a not-found error is returned.
     """
 
     GET_EPISODE_COUNT = """
@@ -708,9 +749,9 @@ class RouterDoc:
     List projects in the specified organization.
 
     Requires `org_id` in the request body. Returns only projects belonging to
-    that organization. Each entry contains the project's organization ID and
-    project ID. Identifiers follow the standard rules: no slashes; only letters,
-    numbers, underscores, hyphens, colon, and Unicode characters.
+    that organization, each with its `org_id`, `project_id`, and `live`.
+    Identifiers follow the standard rules: no slashes; only letters, numbers,
+    underscores, hyphens, colon, and Unicode characters.
 
     Projects are isolated memory namespaces. Memories (episodes) belong
     exclusively to their project. All project operations, including queries and
@@ -806,8 +847,49 @@ class RouterDoc:
     METRICS_PROMETHEUS = """
     Expose Prometheus metrics."""
 
-    HEALTH_CHECK = """
-    Health check endpoint to verify server is running."""
+    READINESS_CHECK = """
+    Check that the databases the memory configuration uses answer.
+
+    The server checks each SQL database, Neo4j, NebulaGraph, Qdrant, and
+    Milvus instance that the session, episode store, episodic memory, or
+    semantic memory configuration names, connecting to one it has not used
+    yet. A database that is only listed under `resources.databases` is not
+    checked. A project can select a store other than the deployment's; that
+    store is checked once the server has connected to it, as is any other
+    store the server holds a connection to. A SQLite database, including one
+    behind a SQLite vector store, is checked once the server has opened it,
+    because connecting creates its file. Embedders, language models, and
+    rerankers are not checked.
+
+    A store fails when its check fails or it does not answer within 5
+    seconds. Each store is required or optional. A required store is one a
+    default add or search, which names no memory types, on a new project
+    reaches: the session and episode store databases, the stores of the
+    deployment's long-term memory backend while episodic memory and
+    long-term memory are enabled, and semantic memory's storage and config
+    database while semantic memory is enabled. Every other checked store is
+    optional: the other backend's stores, the stores of a disabled section,
+    and a store the server holds a connection to that the configuration does
+    not name. Every replica shares these stores, so failing readiness on a
+    store only some requests use would refuse every request; such a store is
+    reported instead.
+
+    Answers 200 with status `healthy` when every store answers, 200 with
+    status `degraded` when only optional stores fail, and 503 with status
+    `unhealthy` when a required store fails. Branch on the status code; the
+    `stores` entries say which store failed and whether it is required.
+    Concurrent requests share one round of checks, and a finished round's
+    result is reused for about 2 seconds.
+
+    Use this endpoint as a readiness check. For a liveness check, use
+    `/api/v2/live`, which does not depend on the stores."""
+
+    LIVENESS_CHECK = """
+    Check that the server answers requests.
+
+    Always answers 200 while the server runs, without checking any store, so
+    a store outage does not make an orchestrator restart the server. Use
+    `/api/v2/ready` to check the stores."""
 
     # --- Configuration API Router Docs ---
 

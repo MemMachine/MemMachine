@@ -22,7 +22,9 @@ from memmachine_server.common.configuration.database_conf import (
 from memmachine_server.common.data_types import SimilarityMetric
 from memmachine_server.common.errors import (
     MilvusConfigurationError,
+    Neo4JConfigurationError,
     QdrantConfigurationError,
+    SQLConfigurationError,
     VectorStoreConfigurationError,
 )
 from memmachine_server.common.optional_dependencies import MissingExtraError
@@ -149,6 +151,97 @@ async def test_validate_neo4j(mock_conf):
 
     await builder._validate_neo4j_drivers()
     mock_session.run.assert_awaited_once_with("RETURN 1 AS ok")
+
+
+@pytest.mark.asyncio
+async def test_neo4j_validation_failure():
+    """validate_neo4j_driver closes the driver and raises on failure."""
+    mock_driver = MagicMock()
+    mock_driver.close = AsyncMock()
+    mock_session = AsyncMock()
+    mock_session.run = AsyncMock(side_effect=ConnectionError("refused"))
+    mock_driver.session.return_value.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_driver.session.return_value.__aexit__ = AsyncMock(return_value=None)
+
+    with pytest.raises(Neo4JConfigurationError, match="failed verification"):
+        await DatabaseManager.validate_neo4j_driver("neo1", mock_driver)
+
+    mock_driver.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_nebula_validation_failure():
+    """validate_nebula_client closes the client and raises on failure."""
+    mock_client = AsyncMock()
+    mock_client.execute = AsyncMock(side_effect=ConnectionError("refused"))
+
+    with pytest.raises(ValueError, match="failed verification"):
+        await DatabaseManager.validate_nebula_client("nebula1", mock_client)
+
+    mock_client.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_sql_ping_refuses_an_answer_other_than_1():
+    row_result = MagicMock()
+    row_result.fetchone.return_value = (2,)
+    connection = AsyncMock()
+    connection.execute = AsyncMock(return_value=row_result)
+    engine = MagicMock()
+    engine.connect.return_value.__aenter__ = AsyncMock(return_value=connection)
+    engine.connect.return_value.__aexit__ = AsyncMock(return_value=None)
+
+    with pytest.raises(ValueError, match="answered"):
+        await DatabaseManager.ping_sql_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_a_neo4j_ping_refuses_an_answer_other_than_1():
+    record_result = AsyncMock()
+    record_result.single.return_value = {"ok": 2}
+    session = AsyncMock()
+    session.run = AsyncMock(return_value=record_result)
+    driver = MagicMock()
+    driver.session.return_value.__aenter__ = AsyncMock(return_value=session)
+    driver.session.return_value.__aexit__ = AsyncMock(return_value=None)
+
+    with pytest.raises(ValueError, match="answered"):
+        await DatabaseManager.ping_neo4j_driver(driver)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rows", [[{"ok": 2}], []])
+async def test_a_nebula_ping_refuses_an_answer_other_than_1(rows):
+    client = AsyncMock()
+    client.execute = AsyncMock(return_value=rows)
+
+    with pytest.raises(ValueError, match=r"answered|no results"):
+        await DatabaseManager.ping_nebula_client(client)
+
+
+@pytest.mark.asyncio
+async def test_a_sql_engine_that_fails_validation_is_disposed(tmp_path):
+    conf = MagicMock(spec=DatabasesConf)
+    conf.neo4j_confs = {}
+    conf.nebula_graph_confs = {}
+    _empty_vector_store_confs(conf)
+    conf.relational_db_confs = {
+        "sqlite1": SqlAlchemyConf(
+            dialect="sqlite",
+            driver="aiosqlite",
+            path=str(tmp_path / "missing_directory" / "sqlite1.db"),
+        )
+    }
+    builder = DatabaseManager(conf)
+
+    with (
+        patch.object(AsyncEngine, "dispose", new=AsyncMock()) as dispose,
+        pytest.raises(SQLConfigurationError, match="failed verification"),
+    ):
+        await builder.async_get_sql_engine("sqlite1", validate=True)
+
+    dispose.assert_awaited_once()
+    assert "sqlite1" not in builder.sql_engines
 
 
 @pytest.mark.asyncio

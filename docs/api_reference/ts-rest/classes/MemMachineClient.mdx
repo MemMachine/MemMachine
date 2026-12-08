@@ -57,7 +57,7 @@ Retrieves projects belonging to the specified organization.
 
 ### `healthCheck()`
 
-Checks the current health status of the MemMachine server.
+Checks that the MemMachine server is ready to serve requests. Requests `/ready` under the base URL, which checks the databases the server's memory configuration uses. Throws when a required database, one a default add or search on a new project reaches, does not answer, because the server then answers 503; resolves with status `degraded` when only an optional database fails.
 
 - **Returns:** `Promise<HealthStatus>` 
 - **Throws:** [`MemMachineAPIError`](./MemMachineAPIError) 

@@ -2,7 +2,7 @@ import random
 
 from memmachine_server.common.data_types import SimilarityMetric
 from memmachine_server.common.embedder import Embedder
-from memmachine_server.common.episode_store import EpisodeEntry, EpisodeStorage
+from memmachine_server.common.episode_store import Episode, EpisodeEntry, EpisodeStorage
 
 
 class SpyEmbedder(Embedder):
@@ -94,3 +94,8 @@ async def add_history(history_storage: EpisodeStorage, content: str):
         ],
     )
     return episodes[0].uid
+
+
+async def every_episode_is_live(episode: Episode) -> bool:
+    """An ingestion liveness check under which every episode is live."""
+    return True

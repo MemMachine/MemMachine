@@ -1,5 +1,7 @@
 """Tests for the EpisodicMemoryManager class."""
 
+import asyncio
+import gc
 from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
 
 import pytest
@@ -391,6 +393,57 @@ async def test_open_episodic_memory_new_instance(
         assert await manager._instance_cache.get_ref_count(session_key) == 1
 
     assert await manager._instance_cache.get_ref_count(session_key) == 0
+
+
+@pytest.mark.asyncio
+@patch(
+    "memmachine_server.episodic_memory.episodic_memory_manager.episodic_memory_params_from_config",
+    new_callable=AsyncMock,
+)
+@patch("memmachine_server.episodic_memory.episodic_memory_manager.EpisodicMemory")
+async def test_concurrent_first_opens_of_a_session_build_one_instance_and_free_its_lock(
+    mock_episodic_memory_cls,
+    mock_params_from_config,
+    manager: EpisodicMemoryManager,
+    mock_episodic_memory_conf,
+    mock_episodic_memory_instance,
+):
+    """Two opens of a session that no request holds share the session's lock,
+    so one builds the instance and the other gets it from the cache; once
+    both end, the manager keeps no lock for the session."""
+    session_key = "session_to_open"
+    mock_episodic_memory_cls.return_value = mock_episodic_memory_instance
+    async with manager.create_episodic_memory(
+        session_key, mock_episodic_memory_conf, "", {}
+    ):
+        pass
+    await manager.close_session(session_key)
+    mock_episodic_memory_cls.reset_mock()
+    building = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_params(*args, **kwargs) -> MagicMock:
+        building.set()
+        await release.wait()
+        return MagicMock(spec=EpisodicMemoryParams)
+
+    mock_params_from_config.side_effect = slow_params
+
+    async def open_once() -> object:
+        async with manager.open_episodic_memory(session_key) as instance:
+            return instance
+
+    first = asyncio.create_task(open_once())
+    await building.wait()
+    second = asyncio.create_task(open_once())
+    await asyncio.sleep(0)
+    release.set()
+
+    assert await first is mock_episodic_memory_instance
+    assert await second is mock_episodic_memory_instance
+    mock_episodic_memory_cls.assert_called_once()
+    gc.collect()
+    assert session_key not in manager._session_locks
 
 
 @pytest.mark.asyncio

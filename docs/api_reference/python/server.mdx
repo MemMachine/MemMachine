@@ -45,7 +45,8 @@ Focuses on structured knowledge organization. The server implementation handles:
 
 ### Health & Monitoring
 The server includes built-in endpoints for container orchestration (Kubernetes/Docker):
-- `/health`: Returns service status and semantic versioning.
+- `/api/v2/ready`: Returns service status and semantic versioning, and the outcome of checking each database the memory configuration uses. Answers 503 when a required database, one a default add or search on a new project reaches, does not answer, and 200 with status `degraded` when only an optional one fails; use it as the readiness check.
+- `/api/v2/live`: Answers 200 whenever the server is running, without checking the databases; use it as the liveness check.
 - `/metrics`: Exposes Prometheus-formatted metrics for request latency and memory ingestion counts.
 
 ### Dependency Injection

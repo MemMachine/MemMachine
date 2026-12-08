@@ -5,7 +5,9 @@ description: "The data model for server connectivity and component status."
 
 ## Overview
 
-The `HealthStatus` interface is returned by the `client.health()` method, allowing you to monitor the availability of the MemMachine server and its sub-services.
+The `HealthStatus` interface is returned by the `client.healthCheck()` method, which requests the server's readiness check (`/ready` under the client's base URL) and reports whether the databases the server's memory configuration uses answer.
+
+A database is required when a default add or search, one that names no memory types, on a new project reaches it. The server answers 503 only when a required database fails, and `healthCheck()` then throws. When only optional databases fail, the server answers 200 and `healthCheck()` resolves with status `"degraded"`. Act on whether the call resolves or throws; `stores` says which database failed.
 
 ---
 
@@ -13,19 +15,27 @@ The `HealthStatus` interface is returned by the `client.health()` method, allowi
 
 | Property | Type | Description |
 | :--- | :--- | :--- |
-| `status` | `string` | The overall health indicator (e.g., `"healthy"`). |
+| `status` | `string` | `"healthy"` when every checked database answered, `"degraded"` when only optional databases failed. When a required database fails, the server answers 503 with `"unhealthy"` and `healthCheck()` throws. |
 | `service` | `string` | The name of the MemMachine service instance. |
 | `version` | `string` | The current version of the server software. |
-| `memory_managers` | `boolean` | Indicates if the internal memory subsystems are operational. |
+| `stores` | `{ name: string; kind: string; status: string; required: boolean }[]` | The outcome of checking each database: its configured name, its kind (such as `sql`, `neo4j`, or `qdrant`), `ok`, `unreachable`, or `timeout`, and whether it is required. |
 
 ---
 
 ## Usage Example
 
 ```typescript
-const health = await client.health();
-
-if (health.status === 'healthy') {
+try {
+  // Resolves while every required database answers.
+  const health = await client.healthCheck();
   console.log(`Connected to MemMachine v${health.version}`);
+
+  const failing = health.stores.filter((store) => store.status !== 'ok');
+  if (failing.length > 0) {
+    console.warn('Optional databases not answering:', failing.map((store) => store.name));
+  }
+} catch (error) {
+  // The server cannot be reached, or a required database does not answer (503).
+  console.error(error);
 }
 ```

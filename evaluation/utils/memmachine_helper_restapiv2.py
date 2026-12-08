@@ -51,7 +51,7 @@ class MemmachineHelperRestapiv2(MemmachineHelperBase):
             self.origin += f":{self.port}"
         self.api_v2 = f"{self.origin}/api/v2"
         self.metric_url = f"{self.api_v2}/metrics"
-        self.health_url = f"{self.api_v2}/health"
+        self.health_url = f"{self.api_v2}/ready"
         self.mem_list_url = f"{self.api_v2}/memories/list"
         self.mem_add_url = f"{self.api_v2}/memories"
         self.mem_add_episodic_url = f"{self.api_v2}/memories/episodic/add"

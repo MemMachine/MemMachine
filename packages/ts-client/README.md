@@ -73,7 +73,7 @@ The core client for interacting with MemMachine RESTful APIs.
 - `project()` — Create a MemMachineProject instance
 - `getProjects(orgId)` — List projects in an organization
 - `getMetrics()` — Retrieve Prometheus metrics from MemMachine server
-- `healthCheck()` — Check MemMachine server health
+- `healthCheck()` — Check that the MemMachine server is ready to serve requests (`/ready` under the base URL)
 
 ---
 
@@ -122,7 +122,7 @@ Provides methods to manage and interact with the memory in MemMachine.
 - `SemanticMemory` — Represents a semantic memory in MemMachine
 - `AddMemoryResult` — Result of adding a memory
 - `SearchMemoriesResult` — Result of searching memories
-- `HealthStatus` — Server health status response
+- `HealthStatus` — Server readiness response, with the outcome of checking each database
 
 **Value Types**
 

@@ -426,8 +426,35 @@ kubectl logs -n memmachine deployment/memmachine -f
 
 Access the API from outside the cluster:
 ```bash
-curl http://<node-ip>:31001/api/v2/health
+curl http://<node-ip>:31001/api/v2/ready
 ```
+
+### Health probes
+
+The readiness probe uses `/api/v2/ready`, which answers 503 while a required
+database does not answer, so Kubernetes stops routing requests to the pod
+until it recovers. A required database is one a default add or search on a
+new project reaches: the session and episode databases, the chosen long-term
+memory backend's store, and semantic memory's databases while semantic memory
+is enabled. With this chart's default configuration, every database it names
+is required. Any other database the configuration names, such as the other
+backend's store or the store of a disabled section, is checked and reported
+with `required: false`; while one of those fails the endpoint answers 200
+with status `degraded`, because every replica shares it and taking them all
+out of service would refuse requests that do not use it. A database that is
+only listed under `resources.databases` is not checked. Probes and scripts
+should act on the status code; the body says which database failed.
+
+The liveness probe uses `/api/v2/live`, which answers whenever the server
+runs, so a database outage does not restart the pod.
+
+> **Keeping chart 0.2.0 or earlier, or your own manifests, with a newer
+> image:** those probe liveness and readiness on `/api/v2/health`, a path
+> that image does not serve, so the pod never becomes ready and Kubernetes
+> keeps restarting it. Point the liveness probe at `/api/v2/live` and the
+> readiness probe at `/api/v2/ready`. Both paths need an image that serves
+> them, which an older image does not. The chart at this version is meant for
+> the image released with it.
 
 ---
 
