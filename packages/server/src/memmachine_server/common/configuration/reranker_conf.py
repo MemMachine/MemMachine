@@ -19,8 +19,9 @@ from memmachine_server.common.configuration.mixin_confs import (
     YamlSerializableMixin,
 )
 
-# The Cohere SDK merges additional_body_parameters over the fields that
-# CohereReranker sends, so these keys would replace them.
+# The Cohere SDK merges additional_body_parameters over the request body, so
+# model, query and documents would replace what CohereReranker sends, and
+# top_n would drop candidates.
 _COHERE_RESERVED_BODY_PARAMETERS = {
     "model": "it would replace the model field; set model instead",
     "query": "it would replace the query; set query_template to change it",

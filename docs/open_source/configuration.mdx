@@ -677,7 +677,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
 
     The `amazon-bedrock` provider needs the `bedrock` extra of `memmachine-server`, `cohere` needs the `cohere` extra, and `cross-encoder` needs the `gpu` extra.
 
-    **Reranker prompts:** some rerankers, such as Qwen3-Reranker, also read an instruction that says what kind of search they rank for. A `cohere` reranker sends one through `config.additional_body_parameters` to a server that reads it, such as vLLM, or puts it in the query text with `config.query_template`. Cohere's own rerank API has no instruction field. A reranker's prompt is fixed by its configuration, so to rank with different prompts, configure a reranker for each and select it by ID. This example runs two rerankers on one vLLM server:
+    **Reranker prompts:** some rerankers, such as Qwen3-Reranker, also read an instruction that says what kind of search they rank for. A `cohere` reranker sends one through `config.additional_body_parameters` to a server that reads it, such as vLLM, or puts it in the query text with `config.query_template`. vLLM's rerank API accepts `instruction` and `chat_template_kwargs` from version 0.22.0. Cohere's own rerank API has no instruction field. A reranker's prompt is fixed by its configuration, so to rank with different prompts, configure a reranker for each and select it by ID. This example runs two rerankers on one vLLM server:
 
     ```yaml
     resources:
