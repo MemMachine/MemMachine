@@ -1,7 +1,6 @@
 """Unit tests for service_locator helpers."""
 
-from datetime import UTC, datetime
-from unittest.mock import NonCallableMagicMock, create_autospec, sentinel
+from unittest.mock import NonCallableMagicMock, create_autospec
 from uuid import uuid4
 
 import pytest
@@ -18,10 +17,6 @@ from memmachine_server.common.embedder import Embedder
 from memmachine_server.common.episode_store import EpisodeStorage
 from memmachine_server.common.errors import ConfigurationError
 from memmachine_server.common.partition_registry import (
-    PartitionAlreadyExistsError,
-    PartitionCreateAttemptsExhaustedError,
-    PartitionDeletedError,
-    PartitionPendingError,
     PartitionRegistry,
     Registration,
     validate_partition_name,
@@ -38,7 +33,6 @@ from memmachine_server.episodic_memory.declarative_memory.data_types import (
     Episode as DeclarativeMemoryEpisode,
 )
 from memmachine_server.episodic_memory.event_memory.event_memory import (
-    EventMemory,
     EventMemoryPartition,
 )
 from memmachine_server.episodic_memory.event_memory.segment_store import (
@@ -47,6 +41,7 @@ from memmachine_server.episodic_memory.event_memory.segment_store import (
 )
 from memmachine_server.episodic_memory.long_term_memory import service_locator
 from memmachine_server.episodic_memory.long_term_memory.service_locator import (
+    EventMemoryPartitionMissingError,
     create_event_memory_storage,
     delete_event_memory_storage,
     delete_long_term_memory_storage,
@@ -193,6 +188,20 @@ async def test_event_params_get_the_session_partition_from_the_event_store():
             indexed_properties=event_backend_indexed_properties(),
         ),
     )
+
+
+@pytest.mark.asyncio
+async def test_a_session_whose_event_memory_partition_is_missing_is_refused():
+    """A session's event memory partition is created with the session, so a request that finds none raises."""
+    resource_manager = _deployment_resource_manager(_DEPLOYMENT)
+    resource_manager.get_partition_registry.return_value.resolve.return_value = None
+    config = EventLongTermMemoryConf(session_id="s")
+
+    with pytest.raises(EventMemoryPartitionMissingError) as missing:
+        await long_term_memory_from_config(config, resource_manager)
+
+    assert missing.value.session_id == "s"
+    assert missing.value.partition_name == "s"
 
 
 @pytest.mark.asyncio
@@ -358,183 +367,3 @@ async def test_deleting_a_declarative_sessions_storage_deletes_its_episodes(
     declarative_memory.get_matching_episodes.assert_awaited_once_with()
     (deleted,) = declarative_memory.delete_episodes.await_args.args
     assert list(deleted) == ["a", "b"]
-
-
-@pytest.fixture
-def no_retry_delay(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(service_locator, "_GET_OR_CREATE_RETRY_DELAY_SECONDS", 0)
-
-
-def _event_memory() -> NonCallableMagicMock:
-    """An event memory where no partition holds a name until the first creation, and every creation succeeds."""
-    event_memory = create_autospec(EventMemory, instance=True)
-    created = False
-
-    async def get_partition(partition_name: str) -> object:
-        return sentinel.created if created else None
-
-    async def create_partition(partition_name: str) -> None:
-        nonlocal created
-        created = True
-
-    event_memory.get_partition.side_effect = get_partition
-    event_memory.create_partition.side_effect = create_partition
-    return event_memory
-
-
-def _pending() -> PartitionPendingError:
-    return PartitionPendingError("event_memory", "p", uuid4(), datetime.now(UTC))
-
-
-@pytest.mark.asyncio
-async def test_get_or_create_answers_a_live_partition_without_creating():
-    event_memory = _event_memory()
-    event_memory.get_partition.side_effect = [sentinel.live]
-
-    partition = await service_locator._get_or_create_event_memory_partition(
-        event_memory, "p"
-    )
-
-    assert partition is sentinel.live
-    event_memory.create_partition.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_get_or_create_creates_the_partition_when_no_partition_holds_the_name():
-    event_memory = _event_memory()
-
-    partition = await service_locator._get_or_create_event_memory_partition(
-        event_memory, "p"
-    )
-
-    assert partition is sentinel.created
-    event_memory.create_partition.assert_awaited_once_with("p")
-    assert event_memory.get_partition.await_count == 2
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("no_retry_delay")
-async def test_get_or_create_waits_for_a_pending_partition():
-    event_memory = _event_memory()
-    event_memory.get_partition.side_effect = [_pending(), _pending(), sentinel.live]
-
-    partition = await service_locator._get_or_create_event_memory_partition(
-        event_memory, "p"
-    )
-
-    assert partition is sentinel.live
-    assert event_memory.get_partition.await_count == 3
-    event_memory.create_partition.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("no_retry_delay")
-async def test_get_or_create_reports_a_partition_that_stays_pending():
-    event_memory = _event_memory()
-    pending = _pending()
-    event_memory.get_partition.side_effect = pending
-
-    with pytest.raises(PartitionPendingError) as still_pending:
-        await service_locator._get_or_create_event_memory_partition(event_memory, "p")
-
-    assert still_pending.value is pending
-    assert (
-        event_memory.get_partition.await_count
-        == service_locator._MAX_GET_OR_CREATE_ATTEMPTS
-    )
-    event_memory.create_partition.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("no_retry_delay")
-async def test_get_or_create_creates_again_after_a_deletion_during_creation():
-    event_memory = _event_memory()
-    create_partition = event_memory.create_partition.side_effect
-    attempts = 0
-
-    async def deleted_once(partition_name: str) -> None:
-        nonlocal attempts
-        attempts += 1
-        if attempts == 1:
-            raise PartitionDeletedError("event_memory", "p", uuid4())
-        await create_partition(partition_name)
-
-    event_memory.create_partition.side_effect = deleted_once
-
-    partition = await service_locator._get_or_create_event_memory_partition(
-        event_memory, "p"
-    )
-
-    assert partition is sentinel.created
-    assert event_memory.create_partition.await_count == 2
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("no_retry_delay")
-async def test_get_or_create_gives_up_from_the_race_it_last_lost():
-    event_memory = _event_memory()
-    lost = PartitionAlreadyExistsError("event_memory", "p")
-    event_memory.create_partition.side_effect = lost
-
-    with pytest.raises(
-        PartitionCreateAttemptsExhaustedError, match="no progress"
-    ) as gave_up:
-        await service_locator._get_or_create_event_memory_partition(event_memory, "p")
-
-    assert gave_up.value.__cause__ is lost
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("no_retry_delay")
-async def test_get_or_create_answers_the_partition_of_the_creator_that_took_the_name():
-    event_memory = _event_memory()
-    event_memory.get_partition.side_effect = [None, sentinel.winner]
-    event_memory.create_partition.side_effect = PartitionAlreadyExistsError(
-        "event_memory", "p"
-    )
-
-    partition = await service_locator._get_or_create_event_memory_partition(
-        event_memory, "p"
-    )
-
-    assert partition is sentinel.winner
-    event_memory.create_partition.assert_awaited_once_with("p")
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("no_retry_delay")
-@pytest.mark.parametrize(
-    "creation_error",
-    [
-        ConnectionError("the store is down"),
-        PartitionCreateAttemptsExhaustedError("the registry gave up on the name"),
-    ],
-    ids=["store_error", "registry_gave_up"],
-)
-async def test_get_or_create_raises_a_store_or_registry_failure_of_the_creation_without_retrying(
-    creation_error: Exception,
-):
-    """A creation that fails other than by finding the name taken or the partition deleted raises its error at once."""
-    event_memory = _event_memory()
-    event_memory.create_partition.side_effect = creation_error
-
-    with pytest.raises(type(creation_error)) as raised:
-        await service_locator._get_or_create_event_memory_partition(event_memory, "p")
-
-    assert raised.value is creation_error
-    event_memory.create_partition.assert_awaited_once_with("p")
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("no_retry_delay")
-async def test_get_or_create_creates_again_when_its_partition_is_gone_before_it_is_read():
-    """A partition deleted and dropped between its creation and the read after it."""
-    event_memory = _event_memory()
-    event_memory.get_partition.side_effect = [None, None, None, sentinel.created]
-
-    partition = await service_locator._get_or_create_event_memory_partition(
-        event_memory, "p"
-    )
-
-    assert partition is sentinel.created
-    assert event_memory.create_partition.await_count == 2
