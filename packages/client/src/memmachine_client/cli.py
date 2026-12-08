@@ -216,6 +216,7 @@ def run_projects_command(client: MemMachineClient, args: argparse.Namespace) -> 
                 "org_id": project.org_id,
                 "project_id": project.project_id,
                 "description": project.description,
+                "live": project.live,
             }
             for project in client.list_projects(org_id, timeout=args.request_timeout)
         ]

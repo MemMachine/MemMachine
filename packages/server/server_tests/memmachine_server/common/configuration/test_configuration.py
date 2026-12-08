@@ -712,10 +712,12 @@ def _configuration(
 
 def _both_backends(
     backend: Literal["declarative", "event"] | None,
+    embedder: str | None = None,
 ) -> LongTermMemoryConfPartial:
-    """A long-term memory section that names both backends' stores."""
+    """A long-term memory section that names both backends' stores; without an embedder, the deployment configures no event memory."""
     return LongTermMemoryConfPartial(
         backend=backend,
+        embedder=embedder,
         vector_graph_store="db_graph",
         vector_store="db_vectors",
         segment_store="db_segments",
@@ -788,6 +790,34 @@ def test_long_term_stores_are_optional_while_episodic_or_long_term_memory_is_off
 
     assert configuration.required_database_ids() == {"db_sessions", "db_episodes"}
     assert configuration.optional_database_ids() == {"db_graph", *_EVENT_STORES}
+
+
+@pytest.mark.parametrize(
+    ("backend", "enabled", "long_term_memory_enabled", "backend_stores"),
+    [
+        ("event", True, None, _EVENT_STORES),
+        ("declarative", True, None, {"db_graph"}),
+        ("declarative", True, False, set()),
+        ("event", True, False, set()),
+        ("event", False, None, set()),
+        ("event", None, None, set()),
+    ],
+)
+def test_event_stores_are_required_whenever_the_deployment_configures_event_memory(
+    backend, enabled, long_term_memory_enabled, backend_stores
+):
+    """A default add creates the project, even one it refuses, and creating a project creates its event memory partition."""
+    configuration = _configuration(
+        episodic_memory=EpisodicMemoryConfPartial(
+            enabled=enabled,
+            long_term_memory_enabled=long_term_memory_enabled,
+            long_term_memory=_both_backends(backend, embedder="embedder"),
+        )
+    )
+
+    required = {"db_sessions", "db_episodes", *_EVENT_STORES, *backend_stores}
+    assert configuration.required_database_ids() == required
+    assert configuration.optional_database_ids() == {"db_graph"} - required
 
 
 def test_unset_long_term_memory_enabled_counts_as_on():

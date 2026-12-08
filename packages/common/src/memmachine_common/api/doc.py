@@ -49,6 +49,12 @@ class SpecDoc:
     Optional; defaults to an empty string.
     """
 
+    PROJECT_LIVE = """
+    Whether the project's creation had completed when the project was read.
+
+    A project that is not live is pending, and `projects/delete` deletes it.
+    """
+
     PROJECT_CONFIG = """
     Configuration settings associated with this project.
 
@@ -719,8 +725,11 @@ class RouterDoc:
     other projects is visible or included in any background processing, such as
     memory summarization or knowledge extraction.
 
-    The response includes the project's description and effective configuration.
-    If the project does not exist, a not-found error is returned.
+    The response includes the project's description and effective configuration,
+    and whether the project is live. A project whose creation has not completed
+    is returned with `live` false, with the description and configuration its
+    creation has recorded, or empty ones if it has recorded none yet. If the
+    project does not exist, a not-found error is returned.
     """
 
     GET_EPISODE_COUNT = """
@@ -740,9 +749,9 @@ class RouterDoc:
     List projects in the specified organization.
 
     Requires `org_id` in the request body. Returns only projects belonging to
-    that organization. Each entry contains the project's organization ID and
-    project ID. Identifiers follow the standard rules: no slashes; only letters,
-    numbers, underscores, hyphens, colon, and Unicode characters.
+    that organization, each with its `org_id`, `project_id`, and `live`.
+    Identifiers follow the standard rules: no slashes; only letters, numbers,
+    underscores, hyphens, colon, and Unicode characters.
 
     Projects are isolated memory namespaces. Memories (episodes) belong
     exclusively to their project. All project operations, including queries and

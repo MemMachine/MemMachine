@@ -76,13 +76,19 @@ resolved it at startup, that is:
    `vector_graph_store` for declarative; `vector_store`, `segment_store`, and
    `partition_registry` for event; only while `episodic_memory.enabled` is
    true and `long_term_memory_enabled` is not false;
-3. semantic memory's storage (`database`, or `feature_store` and
+3. event memory's `vector_store`, `segment_store`, and `partition_registry`
+   whenever the deployment configures event memory (sets those three and
+   `embedder`), whatever the backend and whether episodic or long-term memory
+   is enabled: a default add creates the project, even when it then refuses
+   the request, and creating a project creates its event memory partition (see
+   [MemMachine partitions](memmachine_partitions.md#creation));
+4. semantic memory's storage (`database`, or `feature_store` and
    `vector_collection` when `storage_backend` is `vector_store`) and its
    `config_database`, only while `semantic_memory.enabled` is true.
 
-Every other checked store is optional: the other backend's stores, a
-disabled section's stores, and any held client the configuration does not
-name. `Configuration.required_database_ids` and
+Every other checked store is optional: the other backend's stores and a
+disabled section's stores, apart from those item 3 makes required, and any
+held client the configuration does not name. `Configuration.required_database_ids` and
 `Configuration.optional_database_ids` write the two sets out. A round reads
 them once, when it starts, so all of one round's flags come from one reading
 of the configuration, even if it changes while the round waits on its checks.
