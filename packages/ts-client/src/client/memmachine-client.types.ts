@@ -26,7 +26,10 @@ export interface ClientOptions {
  * The server answers 200 with status `healthy` when every checked database
  * answered, 200 with `degraded` when only optional databases failed, and 503
  * with `unhealthy` when a required one failed. Branch on the HTTP outcome;
- * `stores` says which database failed.
+ * `stores` says which database failed. On a 503 from the server,
+ * `healthCheck()` throws a `MemMachineAPIError` whose `status` is 503 and
+ * whose `body` has this shape; check for `stores` first, since a proxy in
+ * front of the server can answer 503 with another body.
  *
  * @property status - `healthy`, `degraded`, or `unhealthy`.
  * @property service - Service name or identifier.

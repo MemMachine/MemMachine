@@ -1,5 +1,10 @@
 """Unit tests for MemMachineClient class (v2 API)."""
 
+import json
+import logging
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import Mock, patch
 from uuid import UUID
 
@@ -10,6 +15,68 @@ from memmachine_common.api import MemoryType
 from memmachine_client import MemMachineClient, Memory, Project
 
 EPISODE_UID = "550e8400-e29b-41d4-a716-446655440001"
+
+READINESS_BODY = {
+    "status": "unhealthy",
+    "service": "memmachine",
+    "version": "test",
+    "stores": [
+        {"name": "qdrant", "kind": "qdrant", "status": "unreachable", "required": True}
+    ],
+}
+
+
+class LocalServer:
+    """An HTTP server on localhost that answers each path from a script.
+
+    The client's real session, adapters, and retry policy handle the
+    requests, so tests can count how many requests a call makes.
+    """
+
+    def __init__(self) -> None:
+        self.answers: dict[str, list[tuple[int, bytes]]] = {}
+        self.headers: dict[str, str] = {}
+        self.requests: list[tuple[str, dict[str, str]]] = []
+        server = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                server.requests.append((self.path, dict(self.headers)))
+                answers = server.answers[self.path]
+                # The last answer repeats once the earlier ones are used up.
+                status, body = answers.pop(0) if len(answers) > 1 else answers[0]
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                for name, value in server.headers.items():
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.http_server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        host, port = self.http_server.server_address[:2]
+        self.url = f"http://{host!s}:{port}"
+
+    def answer(self, path: str, *answers: tuple[int, object]) -> None:
+        self.answers[path] = [
+            (status, json.dumps(body).encode()) for status, body in answers
+        ]
+
+    def paths(self) -> list[str]:
+        return [path for path, _ in self.requests]
+
+
+@pytest.fixture
+def local_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[LocalServer]:
+    # requests would otherwise send these requests through a proxy set in the
+    # environment or, on Windows, the registry; NO_PROXY bypasses both.
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    server = LocalServer()
+    threading.Thread(target=server.http_server.serve_forever, daemon=True).start()
+    yield server
+    server.http_server.shutdown()
+    server.http_server.server_close()
 
 
 class TestMemMachineClient:
@@ -317,6 +384,101 @@ class TestMemMachineClient:
 
         with pytest.raises(requests.RequestException):
             client.health_check()
+
+    def test_health_check_503_raises_with_body_after_one_request(self, local_server):
+        """A 503 from /ready is not retried, and the error carries its body."""
+        local_server.answer("/api/v2/ready", (503, READINESS_BODY))
+        client = MemMachineClient(api_key="test_key", base_url=local_server.url)
+
+        with pytest.raises(requests.HTTPError) as exc_info:
+            client.health_check()
+
+        assert exc_info.value.response.status_code == 503
+        assert exc_info.value.response.json() == READINESS_BODY
+        assert local_server.paths() == ["/api/v2/ready"]
+        assert local_server.requests[0][1]["Authorization"] == "Bearer test_key"
+
+    def test_health_check_does_not_retry_503_with_retry_after(self, local_server):
+        """A Retry-After header, as a proxy may add, does not make 503 retried."""
+        local_server.answer("/api/v2/ready", (503, READINESS_BODY))
+        local_server.headers["Retry-After"] = "1"
+        client = MemMachineClient(base_url=local_server.url)
+
+        with pytest.raises(requests.HTTPError) as exc_info:
+            client.health_check()
+
+        assert exc_info.value.response.json() == READINESS_BODY
+        assert local_server.paths() == ["/api/v2/ready"]
+
+    def test_health_check_does_not_retry_503_under_a_normalized_base_url(
+        self, local_server
+    ):
+        """The health check's adapter matches the URL requests actually sends."""
+        local_server.answer("/mem%20machine/api/v2/ready", (503, READINESS_BODY))
+        client = MemMachineClient(
+            base_url=f"{local_server.url}/mem machine", max_retries=1
+        )
+
+        with pytest.raises(requests.HTTPError) as exc_info:
+            client.health_check()
+
+        assert exc_info.value.response.json() == READINESS_BODY
+        assert local_server.paths() == ["/mem%20machine/api/v2/ready"]
+
+    def test_health_check_honours_max_retries(self, local_server):
+        """The health check retries a retried status max_retries times."""
+        local_server.answer("/api/v2/ready", (500, {"detail": "boom"}))
+        client = MemMachineClient(base_url=local_server.url, max_retries=1)
+
+        with pytest.raises(requests.exceptions.RetryError):
+            client.health_check()
+
+        assert local_server.paths() == ["/api/v2/ready", "/api/v2/ready"]
+
+    def test_health_check_still_retries_other_error_statuses(self, local_server):
+        """Only 503 is exempt from the health check's retries."""
+        local_server.answer(
+            "/api/v2/ready", (500, {"detail": "boom"}), (200, {"status": "healthy"})
+        )
+        client = MemMachineClient(base_url=local_server.url, max_retries=1)
+
+        assert client.health_check() == {"status": "healthy"}
+        assert local_server.paths() == ["/api/v2/ready", "/api/v2/ready"]
+
+    def test_other_methods_still_retry_503(self, local_server):
+        """Other calls keep retrying a 503 up to max_retries."""
+        local_server.answer("/api/v2/metrics", (503, {"detail": "unavailable"}))
+        client = MemMachineClient(base_url=local_server.url, max_retries=1)
+
+        with pytest.raises(requests.exceptions.RetryError):
+            client.get_metrics()
+
+        assert local_server.paths() == ["/api/v2/metrics", "/api/v2/metrics"]
+
+    def test_health_check_failure_is_logged_at_debug_only(self, local_server, caplog):
+        """A failed check is the caller's answer, so it logs no error."""
+        local_server.answer("/api/v2/ready", (503, READINESS_BODY))
+        client = MemMachineClient(base_url=local_server.url)
+        caplog.set_level(logging.DEBUG, logger="memmachine_client")
+
+        with pytest.raises(requests.HTTPError):
+            client.health_check()
+
+        assert caplog.records
+        assert all(record.levelno == logging.DEBUG for record in caplog.records)
+
+    def test_close_releases_health_check_transport(self):
+        """close() closes the adapter the health check uses as well."""
+        client = MemMachineClient(base_url="http://localhost:8080")
+        ready_adapter = client.session.get_adapter("http://localhost:8080/api/v2/ready")
+        assert ready_adapter is not client.session.get_adapter(
+            "http://localhost:8080/api/v2/metrics"
+        )
+
+        with patch.object(ready_adapter, "close") as close:
+            client.close()
+
+        close.assert_called_once_with()
 
     def test_close(self):
         """Test closing the client."""

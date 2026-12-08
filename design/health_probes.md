@@ -206,6 +206,7 @@ A required store failing fails default requests on every replica alike, so
   (TypeScript) of earlier releases request `/api/v2/health`, which this
   server does not serve, so the call fails. Current clients request
   `/api/v2/ready`; of store failures, only a required store's makes them
-  raise.
+  raise. They do not retry that 503, and their error carries the response
+  body.
 - **Compose files and scripts** that curl `/api/v2/health` move to
   `/api/v2/ready`, or to `/api/v2/live` where they only wait for the process.
