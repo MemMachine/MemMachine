@@ -677,7 +677,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
 
     The `amazon-bedrock` provider needs the `bedrock` extra of `memmachine-server`, `cohere` needs the `cohere` extra, and `cross-encoder` needs the `gpu` extra.
 
-    **Reranker prompts:** some rerankers, such as Qwen3-Reranker, also read an instruction that says what kind of search they rank for. A `cohere` reranker sends one through `config.additional_body_parameters` to a server that reads it, such as vLLM, or puts it in the query text with `config.query_template`. vLLM's rerank API accepts `instruction` and `chat_template_kwargs` from version 0.22.0 and passes them to the server's score template, so serve one that reads them with `--chat-template`, such as vLLM's `examples/pooling/score/template/qwen3_reranker.jinja` for Qwen3-Reranker. The template in Qwen3-Reranker's Hugging Face repository sets its own instruction and ignores the request's. Cohere's own rerank API has no instruction field. A reranker's prompt is fixed by its configuration, so to rank with different prompts, configure a reranker for each and select it by ID. This example runs two rerankers on one vLLM server:
+    **Reranker prompts:** some rerankers, such as Qwen3-Reranker, also read an instruction that says what kind of search they rank for. A `cohere` reranker sends one through `config.additional_body_parameters` to a server that reads it, such as vLLM, or puts it in the query text with `config.query_template`. vLLM's rerank API accepts `instruction` and `chat_template_kwargs` from version 0.22.0, and passes them to the score template the server is started with through `--chat-template`, such as vLLM's `examples/pooling/score/template/qwen3_reranker.jinja` for Qwen3-Reranker. A vLLM server started without `--chat-template` ignores them; for that case, see the Qwen3-Reranker templates below. Cohere's own rerank API has no instruction field. A reranker's prompt is fixed by its configuration, so to rank with different prompts, configure a reranker for each and select it by ID. This example runs two rerankers on one vLLM server:
 
     ```yaml
     resources:
@@ -708,6 +708,15 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
     ```
 
     `config.query_template` and `config.document_template` add text around the query and around each document. The server's template decides how it joins the two: their order, and any text between them. With a server template that only joins them, query first, the two templates set the whole text the model reads, such as `query_template: "Question: {query}\nMemory: "` with `document_template: "{document}\nAnswer:"`. A server can cut a long document short, as Cohere's API does at `max_tokens_per_doc`, and text after `{document}` is then cut with it. Put text that must always reach the model in `config.query_template` or in the server's template.
+
+    A vLLM server started without `--chat-template` scores the query and each document joined together as they are. There, the two templates can send Qwen3-Reranker's whole prompt, in the format its model card gives, with the instruction written into the query template:
+
+    ```yaml
+    query_template: "<|im_start|>system\nJudge whether the Document meets the requirements based on the Query and the Instruct provided. Note that the answer can only be \"yes\" or \"no\".<|im_end|>\n<|im_start|>user\n<Instruct>: Given a question, retrieve the memories that answer it\n<Query>: {query}\n"
+    document_template: "<Document>: {document}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+    ```
+
+    The end of this prompt follows the document, so don't set `max_tokens_per_doc` with these templates: it would cut that end off a long document. Don't use them on a server started with `--chat-template` either, since its template would wrap the prompt a second time.
 
     When you run the server, its template can take that text as variables instead. For a model that vLLM serves with a score template, which you set with `--chat-template`, vLLM passes a rerank request's `chat_template_kwargs` to the template. A score template such as this one:
 
