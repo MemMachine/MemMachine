@@ -709,7 +709,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
 
     `config.query_template` and `config.document_template` add text around the query and around each document. The server's template decides how it joins the two: their order, and any text between them. With a server template that only joins them, query first, the two templates set the whole text the model reads, such as `query_template: "Question: {query}\nMemory: "` with `document_template: "{document}\nAnswer:"`. A server can cut a long document short, as Cohere's API does at `max_tokens_per_doc`, and text after `{document}` is then cut with it. Put text that must always reach the model in `config.query_template` or in the server's template.
 
-    A vLLM server started without `--chat-template` scores the query and each document joined together as they are. There, the two templates can send Qwen3-Reranker's whole prompt, in the format its model card gives, with the instruction written into the query template:
+    A vLLM server that serves Qwen3-Reranker without `--chat-template` scores the query and each document joined together as they are. There, the two templates can send the model's whole prompt, in the format its model card gives, with the instruction written into the query template:
 
     ```yaml
     query_template: "<|im_start|>system\nJudge whether the Document meets the requirements based on the Query and the Instruct provided. Note that the answer can only be \"yes\" or \"no\".<|im_end|>\n<|im_start|>user\n<Instruct>: Given a question, retrieve the memories that answer it\n<Query>: {query}\n"
