@@ -226,6 +226,7 @@ def test_load_yml_file_keeps_the_case_of_keys_sent_to_the_rerank_api(tmp_path):
     body_parameters = {
         "instruction": "Find memories that answer the question.",
         "chat_template_kwargs": {"partOne": "Question: ", "partTwo": "\nMemory: "},
+        "serverOption": "kept as written",
     }
     reranker["Config"]["Additional_Body_Parameters"] = body_parameters
     config_path = tmp_path / "config.yml"
