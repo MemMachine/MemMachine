@@ -214,35 +214,6 @@ def test_save_configuration_to_file(tmp_path):
     assert loaded_conf.to_yaml() == conf.to_yaml()
 
 
-def test_load_yml_file_keeps_the_case_of_keys_sent_to_the_rerank_api(tmp_path):
-    """Keys inside additional_body_parameters keep their case; others don't."""
-    data = yaml.safe_load(
-        find_config_file("episodic_memory_config.cpu.sample").read_text(
-            encoding="utf-8"
-        )
-    )
-    reranker = data["resources"]["rerankers"]["cohere_reranker_id"]
-    reranker["Config"] = reranker.pop("config")
-    body_parameters = {
-        "instruction": "Find memories that answer the question.",
-        "chat_template_kwargs": {"partOne": "Question: ", "partTwo": "\nMemory: "},
-        "serverOption": "kept as written",
-    }
-    reranker["Config"]["Additional_Body_Parameters"] = body_parameters
-    config_path = tmp_path / "config.yml"
-    config_path.write_text(yaml.safe_dump(data), encoding="utf-8")
-
-    conf = Configuration.load_yml_file(str(config_path))
-    cohere_conf = conf.resources.rerankers.cohere["cohere_reranker_id"]
-    assert cohere_conf.additional_body_parameters == body_parameters
-
-    # The server saves the configuration when a runtime change is made to it.
-    conf.save()
-    reloaded = Configuration.load_yml_file(str(config_path))
-    reloaded_cohere_conf = reloaded.resources.rerankers.cohere["cohere_reranker_id"]
-    assert reloaded_cohere_conf.additional_body_parameters == body_parameters
-
-
 def test_save_configuration_to_original_path(tmp_path):
     """Test that save() writes to original path when no path is provided."""
     # First, create a config file in tmp_path

@@ -671,7 +671,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
     | `config.cohere_key` | API key for `cohere`: a Cohere API key, or the key of the server at `config.base_url`. | *Required for cohere* |
     | `config.model` | Rerank model for `cohere`. | `rerank-english-v3.0` |
     | `config.base_url` | Base URL of a Cohere-compatible rerank API for `cohere`, such as a vLLM server. | Cohere's API |
-    | `config.additional_body_parameters` | Fields merged into the body of every `cohere` rerank request, such as the `instruction` that vLLM accepts. Its keys are sent as written, while other configuration keys are lowercased. It can't contain `model`, `query`, `documents`, or `top_n`. | Empty |
+    | `config.additional_body_parameters` | Fields merged into the body of every `cohere` rerank request, such as the `instruction` that vLLM accepts. It can't contain `model`, `query`, `documents`, or `top_n`. | Empty |
     | `config.query_template` | Template for the query text that `cohere` sends. It must contain `{query}`, and each `{query}` is replaced with the query. Other braces are sent as they are. | The query as is |
     | `config.document_template` | Template for the text of each document that `cohere` sends. It must contain `{document}`, and each `{document}` is replaced with the document. Other braces are sent as they are. | The document as is |
 
