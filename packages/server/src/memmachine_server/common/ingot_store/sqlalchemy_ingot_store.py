@@ -31,7 +31,6 @@ from sqlalchemy import (
     Index,
     Integer,
     Interval,
-    Label,
     LargeBinary,
     Row,
     Select,
@@ -42,7 +41,6 @@ from sqlalchemy import (
     and_,
     any_,
     case,
-    cast,
     delete,
     false,
     func,
@@ -63,7 +61,6 @@ from sqlalchemy.orm import (
     MappedColumn,
     mapped_column,
 )
-from sqlalchemy.types import UserDefinedType
 
 from memmachine_server.common.metrics_factory import MetricsFactory, OperationTracker
 from memmachine_server.common.properties_json import (
@@ -181,12 +178,13 @@ class IngotRow(BaseIngotStore):
     # ingots in bounded batches, and the drop deletes the row alone.
     __table_args__ = (
         # Refuses a UUID a live ingot of the partition holds, and serves the
-        # purge's walk.
+        # purge's walk. Ingot UUIDs are the caller's, so they are unique
+        # within a partition alone.
         UniqueConstraint("partition_uuid", "ingot_uuid", name="ingot_store_ig__pu_iu"),
-        # Serves reads by incarnation and the add jobs' foreign key.
-        UniqueConstraint(
-            "partition_uuid", "incarnation_uuid", name="ingot_store_ig__pu_in"
-        ),
+        # Incarnation UUIDs are the store's own, so they are unique across
+        # the store: reads by incarnation and the add jobs' foreign key look
+        # them up with no partition-led index to compete.
+        UniqueConstraint("incarnation_uuid", name="ingot_store_ig__in"),
         # SQLite would reuse the largest sequence number once its row is
         # deleted.
         {"sqlite_autoincrement": True},
@@ -202,10 +200,17 @@ class AddJobRow(BaseIngotStore):
 
     __tablename__ = "ingot_store_aj"
 
-    partition_uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
-    incarnation_uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
+    # The job's own key, which claims, renewals, and ends find it by: one
+    # column that no other index serves, and that never changes.
+    job_id: MappedColumn[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+    )
+    partition_uuid: MappedColumn[UUID] = mapped_column(Uuid, nullable=False)
+    incarnation_uuid: MappedColumn[UUID] = mapped_column(Uuid, nullable=False)
     consumer_name: MappedColumn[str] = mapped_column(
-        String(_CONSUMER_NAME_MAX_BYTES), primary_key=True
+        String(_CONSUMER_NAME_MAX_BYTES), nullable=False
     )
     # When a claim may take the job: at once from its write, once an open
     # claim's lease and then the backoff have passed, or once the backoff
@@ -222,14 +227,18 @@ class AddJobRow(BaseIngotStore):
 
     __table_args__ = (
         ForeignKeyConstraint(
-            ["partition_uuid", "incarnation_uuid"],
-            ["ingot_store_ig.partition_uuid", "ingot_store_ig.incarnation_uuid"],
+            ["incarnation_uuid"],
+            ["ingot_store_ig.incarnation_uuid"],
             ondelete="CASCADE",
         ),
         ForeignKeyConstraint(
             ["consumer_name"],
             ["ingot_store_cs.consumer_name"],
             ondelete="CASCADE",
+        ),
+        # One job per ingot and consumer; serves the cascade from an ingot.
+        UniqueConstraint(
+            "incarnation_uuid", "consumer_name", name="ingot_store_aj__in_cn"
         ),
         # Serves the choice of a claim's partition, and the unregistration's
         # cascade.
@@ -253,10 +262,17 @@ class DeleteJobRow(BaseIngotStore):
 
     __tablename__ = "ingot_store_dj"
 
-    partition_uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
-    incarnation_uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
+    # The job's own key, which claims, renewals, and ends find it by: one
+    # column that no other index serves, and that never changes.
+    job_id: MappedColumn[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+    )
+    partition_uuid: MappedColumn[UUID] = mapped_column(Uuid, nullable=False)
+    incarnation_uuid: MappedColumn[UUID] = mapped_column(Uuid, nullable=False)
     consumer_name: MappedColumn[str] = mapped_column(
-        String(_CONSUMER_NAME_MAX_BYTES), primary_key=True
+        String(_CONSUMER_NAME_MAX_BYTES), nullable=False
     )
     ingot_uuid: MappedColumn[UUID] = mapped_column(Uuid, nullable=False)
     # Whether the first pass is done and the job awaits its second.
@@ -282,6 +298,14 @@ class DeleteJobRow(BaseIngotStore):
             ["consumer_name"],
             ["ingot_store_cs.consumer_name"],
             ondelete="CASCADE",
+        ),
+        # One job per deleted incarnation and consumer; serves the purge's
+        # walk of a partition's jobs.
+        UniqueConstraint(
+            "partition_uuid",
+            "incarnation_uuid",
+            "consumer_name",
+            name="ingot_store_dj__pu_in_cn",
         ),
         # Serves the choice of a claim's partition, and the unregistration's
         # cascade.
@@ -681,16 +705,17 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
             self._engine.connect() as connection,
         ):
             rows = await connection.execute(
-                _restrict_to_keys(
-                    select(*_RECORD_COLUMNS).where(
-                        IngotRow.partition_uuid == self._partition_uuid
-                    ),
-                    IngotRow.incarnation_uuid,
-                    incarnation_uuids,
-                    is_sqlite=self._is_sqlite,
+                select(*_RECORD_COLUMNS, IngotRow.partition_uuid).where(
+                    _by_incarnation(incarnation_uuids, is_sqlite=self._is_sqlite)
                 )
             )
-            return {row.incarnation_uuid: _record_from_row(row) for row in rows}
+            # Looked up by incarnation alone, so each key is one probe of
+            # the incarnation index; the partition is checked on the rows.
+            return {
+                row.incarnation_uuid: _record_from_row(row)
+                for row in rows
+                if row.partition_uuid == self._partition_uuid
+            }
 
 
 class SQLAlchemyIngotStore(IngotStore):
@@ -883,13 +908,11 @@ class SQLAlchemyIngotStore(IngotStore):
             # a deletion of an ingot deletes by cascade.
             ingot_rows = (
                 await connection.execute(
-                    _restrict_to_keys(
-                        select(*_RECORD_COLUMNS).where(
-                            IngotRow.partition_uuid == partition_uuid
-                        ),
-                        IngotRow.incarnation_uuid,
-                        {row.incarnation_uuid for row in claimed},
-                        is_sqlite=self._engine.dialect.name == "sqlite",
+                    select(*_RECORD_COLUMNS).where(
+                        _by_incarnation(
+                            {row.incarnation_uuid for row in claimed},
+                            is_sqlite=self._engine.dialect.name == "sqlite",
+                        )
                     )
                 )
             ).all()
@@ -900,7 +923,7 @@ class SQLAlchemyIngotStore(IngotStore):
             consumer_name=consumer_name,
             claim_uuid=claim_uuid,
             settings=self._claim_settings,
-            row_ids={row.incarnation_uuid: row.row_id for row in claimed},
+            job_ids={row.incarnation_uuid: row.job_id for row in claimed},
         )
 
     @override
@@ -937,7 +960,7 @@ class SQLAlchemyIngotStore(IngotStore):
             consumer_name=consumer_name,
             claim_uuid=claim_uuid,
             settings=self._claim_settings,
-            row_ids={row.incarnation_uuid: row.row_id for row in claimed},
+            job_ids={row.incarnation_uuid: row.job_id for row in claimed},
         )
 
     async def _claim_batch(
@@ -968,14 +991,11 @@ class SQLAlchemyIngotStore(IngotStore):
         # Materialized CTEs are evaluated once per statement, so the update
         # takes exactly the jobs they locked, and the claim holds no other
         # lock. SQLite drops the locking clauses; there the write transaction
-        # serializes claims. Rows are named by their row identifiers, which
-        # the update finds without a join that statistics could turn into a
-        # scan of the table.
-        row_id = literal_column(
-            f"{table.__tablename__}.{'ctid' if dialect_name == 'postgresql' else 'rowid'}"
-        )
+        # serializes claims. The update finds the locked jobs by their job
+        # IDs, a key no other index serves, so no plan can scan the table
+        # instead.
         oldest = (
-            select(row_id.label("row_id"), table.partition_uuid)
+            select(table.job_id, table.partition_uuid)
             .where(claimable)
             .order_by(table.claimable_at)
             .limit(1)
@@ -987,28 +1007,25 @@ class SQLAlchemyIngotStore(IngotStore):
         # jobs, in no order, so a claim stops at its limit however many jobs
         # the partition has due, where an order would read and sort them all.
         others = (
-            select(row_id.label("row_id"))
-            .select_from(table)
+            select(table.job_id)
             .where(
                 claimable,
                 table.partition_uuid
                 == select(oldest.c.partition_uuid).scalar_subquery(),
-                row_id != select(oldest.c.row_id).scalar_subquery(),
+                table.job_id != select(oldest.c.job_id).scalar_subquery(),
             )
             .limit(limit - 1)
             .with_for_update(skip_locked=True)
             .cte("others")
             .prefix_with("MATERIALIZED")
         )
-        batch = union_all(select(oldest.c.row_id), select(others.c.row_id))
+        batch = union_all(select(oldest.c.job_id), select(others.c.job_id))
         if dialect_name == "postgresql":
-            # ARRAY(SELECT ...) makes ANY take one array, which PostgreSQL
-            # matches with a TID scan. A job changed after the statement
-            # began is locked but not taken, since its row identifier names a
-            # version the statement does not see; it stays claimable.
-            taken = row_id == any_(func.array(batch.scalar_subquery()))
+            # One array of the locked jobs' IDs, so the update looks each up
+            # in the key's index rather than joining the batch to the table.
+            taken = table.job_id == any_(func.array(batch.scalar_subquery()))
         else:
-            taken = row_id.in_(batch)
+            taken = table.job_id.in_(batch)
         claim_uuid = uuid4()
         claimed = (
             await connection.execute(
@@ -1030,10 +1047,7 @@ class SQLAlchemyIngotStore(IngotStore):
                         table.claim_uuid: claim_uuid,
                     }
                 )
-                .returning(
-                    *table.__table__.columns,
-                    _returned_row_id(table, is_sqlite=dialect_name == "sqlite"),
-                )
+                .returning(*table.__table__.columns)
             )
         ).all()
         last_attempts = [
@@ -1185,9 +1199,8 @@ class _SQLAlchemyAddJobBatch(AddJobBatch):
     consumer_name: str
     claim_uuid: UUID
     settings: _ClaimSettings = field(repr=False, compare=False)
-    # The row identifier of each job the batch holds, by incarnation, as the
-    # claim or the batch's last renewal left the row.
-    row_ids: dict[UUID, str | int] = field(repr=False, compare=False)
+    # The job ID of each job the claim took, by incarnation.
+    job_ids: dict[UUID, int] = field(repr=False, compare=False)
 
     # Each statement matches the batch's claim UUID, so it acts only on the
     # jobs the batch still holds.
@@ -1205,7 +1218,7 @@ class _SQLAlchemyAddJobBatch(AddJobBatch):
             renewed = (
                 await connection.execute(
                     update(AddJobRow)
-                    .where(self._held(self.row_ids))
+                    .where(self._held(self.job_ids))
                     .values(
                         claimable_at=_seconds_from_now(
                             dialect_name,
@@ -1218,15 +1231,10 @@ class _SQLAlchemyAddJobBatch(AddJobBatch):
                             ),
                         )
                     )
-                    .returning(
-                        AddJobRow.incarnation_uuid,
-                        _returned_row_id(AddJobRow, is_sqlite=dialect_name == "sqlite"),
-                    )
+                    .returning(AddJobRow.incarnation_uuid)
                 )
-            ).all()
-        self.row_ids.clear()
-        self.row_ids.update({row.incarnation_uuid: row.row_id for row in renewed})
-        return set(self.row_ids)
+            ).scalars()
+            return set(renewed)
 
     @override
     async def complete(self, incarnation_uuids: Iterable[UUID]) -> None:
@@ -1298,7 +1306,7 @@ class _SQLAlchemyAddJobBatch(AddJobBatch):
         """The jobs of the incarnations that the batch still holds."""
         return _held_jobs(
             AddJobRow,
-            [self.row_ids[i] for i in incarnation_uuids if i in self.row_ids],
+            [self.job_ids[i] for i in incarnation_uuids if i in self.job_ids],
             self.claim_uuid,
             is_sqlite=self.settings.engine.dialect.name == "sqlite",
         )
@@ -1316,9 +1324,8 @@ class _SQLAlchemyDeleteJobBatch(DeleteJobBatch):
     consumer_name: str
     claim_uuid: UUID
     settings: _ClaimSettings = field(repr=False, compare=False)
-    # The row identifier of each job the batch holds, by incarnation, as the
-    # claim or the batch's last renewal left the row.
-    row_ids: dict[UUID, str | int] = field(repr=False, compare=False)
+    # The job ID of each job the claim took, by incarnation.
+    job_ids: dict[UUID, int] = field(repr=False, compare=False)
 
     # Each statement matches the batch's claim UUID, and clears it or deletes
     # the job, so it acts only on the jobs the batch still holds, and once.
@@ -1429,7 +1436,7 @@ class _SQLAlchemyDeleteJobBatch(DeleteJobBatch):
         """The jobs of the incarnations that the batch still holds."""
         return _held_jobs(
             DeleteJobRow,
-            [self.row_ids[i] for i in incarnation_uuids if i in self.row_ids],
+            [self.job_ids[i] for i in incarnation_uuids if i in self.job_ids],
             self.claim_uuid,
             is_sqlite=self.settings.engine.dialect.name == "sqlite",
         )
@@ -1440,49 +1447,44 @@ class _SQLAlchemyDeleteJobBatch(DeleteJobBatch):
             raise JobClaimStaleError(self.consumer_name, self.partition_uuid, stale)
 
 
-class _Tid(UserDefinedType):
-    """PostgreSQL's row identifier type, for casts to it."""
-
-    cache_ok = True
-
-    def get_col_spec(self, **_kw: object) -> str:
-        return "tid"
-
-
-def _returned_row_id(
-    table: type[AddJobRow] | type[DeleteJobRow], *, is_sqlite: bool
-) -> Label[str] | Label[int]:
-    """A job row's identifier, to return from a write: its location on PostgreSQL as text, its rowid on SQLite."""
-    if is_sqlite:
-        return literal_column(f"{table.__tablename__}.rowid").label("row_id")
-    return cast(literal_column(f"{table.__tablename__}.ctid"), String).label("row_id")
-
-
 def _held_jobs(
     table: type[AddJobRow] | type[DeleteJobRow],
-    row_ids: list[str | int],
+    job_ids: list[int],
     claim_uuid: UUID,
     *,
     is_sqlite: bool,
 ) -> ColumnElement[bool]:
     """
-    Match the job rows of `row_ids` that the claim of `claim_uuid` still holds, in a statement that writes `table`.
+    Match the jobs of `job_ids` that the claim of `claim_uuid` still holds, in a statement that writes `table`.
 
-    The rows are found by their identifiers, with a TID scan on PostgreSQL
-    and by rowid on SQLite, so no plan depends on the table's statistics,
-    which a queue's table, often empty when analyzed, leaves misleading. The
-    claim UUID, which no index covers, fences the jobs: it names one
-    consumer's jobs of one partition, and a condition on an indexed column
-    would give the planner a path other than the row identifiers. On
-    PostgreSQL a row another transaction changed has another identifier.
+    The job ID is the one indexed column the condition names, so the jobs
+    are looked up by it whatever the table's statistics say. The claim UUID,
+    which no index covers, fences the jobs: it names one consumer's jobs of
+    one partition.
     """
     if is_sqlite:
-        matched = literal_column(f"{table.__tablename__}.rowid").in_(row_ids)
+        matched = table.job_id.in_(job_ids)
     else:
-        matched = literal_column(f"{table.__tablename__}.ctid") == any_(
-            cast(literal(row_ids, ARRAY(String)), ARRAY(_Tid()))
-        )
+        matched = table.job_id == any_(literal(job_ids, ARRAY(BigInteger)))
     return and_(matched, table.claim_uuid == claim_uuid)
+
+
+def _by_incarnation(
+    incarnation_uuids: set[UUID], *, is_sqlite: bool
+) -> ColumnElement[bool]:
+    """
+    Match the ingots of `incarnation_uuids`, wherever they are.
+
+    The store mints incarnation UUIDs, so they are unique across the store,
+    and the incarnation index is the one index the condition can use: each
+    key is one probe, whatever a partition holds or the statistics say. The
+    keys are one array parameter on PostgreSQL.
+    """
+    if is_sqlite:
+        return IngotRow.incarnation_uuid.in_(incarnation_uuids)
+    return IngotRow.incarnation_uuid == any_(
+        literal(sorted(incarnation_uuids), ARRAY(Uuid))
+    )
 
 
 # The columns a record is built from.

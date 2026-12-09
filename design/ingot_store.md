@@ -337,18 +337,22 @@ them.
 |---|---|---|
 | `seq` | integer, primary key | The order of acceptance, assigned at insert and never reused. |
 | `partition_uuid`, `ingot_uuid` | UUID, unique together | The caller's address. The unique key refuses a UUID a live ingot holds, and serves the purge. |
-| `partition_uuid`, `incarnation_uuid` | UUID, unique together | The incarnation. Serves reads by incarnation and the add jobs' foreign key. |
+| `incarnation_uuid` | UUID, unique | The incarnation, which the store mints, so it is unique across the store. Serves reads by incarnation and the add jobs' foreign key. |
 | `added_at` | timestamp | When the store accepted the ingot, on the database clock. |
 | `content_kind`, `content`, `properties` | string, bytes, JSON | The ingot. |
 
 `ingot_store_aj`, the add jobs, and `ingot_store_dj`, the delete jobs, are
-keyed by (`partition_uuid`, `incarnation_uuid`, `consumer_name`), and hold
-`claimable_at`, an attempt count, and `claim_uuid`, the claim that holds the
-job, null when none does. Index (`consumer_name`, `claimable_at`) serves the
-choice of a claim's partition, and (`consumer_name`, `partition_uuid`,
-`claimable_at`) the claim's jobs of that partition. An add job's partition and
-incarnation reference its ingot and cascade from it. A delete job also holds
-its `ingot_uuid` and `second_pass`, whether its first pass is done.
+keyed by `job_id`, an integer the database assigns, which claims, renewals, and
+ends find a job by. Each holds its `partition_uuid`, `incarnation_uuid`,
+`consumer_name`, `claimable_at`, an attempt count, and `claim_uuid`, the claim
+that holds the job, null when none does. Index (`consumer_name`,
+`claimable_at`) serves the choice of a claim's partition, and
+(`consumer_name`, `partition_uuid`, `claimable_at`) the claim's jobs of that
+partition. An add job's incarnation references its ingot and cascades from it,
+and (`incarnation_uuid`, `consumer_name`) is unique. A delete job also holds
+its `ingot_uuid` and `second_pass`, whether its first pass is done, and
+(`partition_uuid`, `incarnation_uuid`, `consumer_name`) is unique, which serves
+the purge.
 
 ### Locking
 
@@ -419,12 +423,16 @@ are all the store's.
   The planner estimates a partition's rows from the average partition, while
   a bulk import's partition holds far more, and a prepared statement's
   generic plan cannot see which partition it serves. A job table, often
-  empty when analyzed, can look empty while it holds a backlog. So a lookup
-  of keys in a partition looks each key up alone, a claim takes its
-  partition's other jobs in no order, and the writes of a claim and its
-  batch find their rows by row identifier, which a batch keeps from its
-  claim and its renewals. A list of keys, an order, or a join on keys would
-  let a plan read every row of the partition or of the table.
+  empty when analyzed, can look empty while it holds a backlog. So a claim's
+  update and its batch's renewals and ends find jobs by job ID, and reads
+  find ingots by incarnation, which the store mints and so is unique across
+  the store, with the partition checked on the rows returned: each a single
+  column that one index serves and no other competes for. Ingot UUIDs are the
+  caller's, unique within a partition alone, so a lookup of them looks each
+  key up within the partition by itself. A claim takes its partition's other
+  jobs in no order. A list of keys within a partition, an order, or a join on
+  composite keys would let a plan read every row of the partition or of the
+  table.
 - **Consumers are registered in the store.** Every process writes jobs for
   the same consumers, whatever its configuration, and a registration is the
   boundary between the ingots a backfill covers and those whose adds wrote
