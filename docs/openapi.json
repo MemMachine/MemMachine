@@ -944,7 +944,7 @@
           "Projects"
         ],
         "summary": "Get Project",
-        "description": "Retrieve a project.\n\n    Returns the project identified by `org_id` and `project_id`, following\n    the same rules as project creation.\n\n    Each project acts as an isolated memory namespace. Queries and operations\n    only access memories (episodes) stored within this project. No data from\n    other projects is visible or included in any background processing, such as\n    memory summarization or knowledge extraction.\n\n    The response includes the project's description and effective configuration.\n    If the project does not exist, a not-found error is returned.",
+        "description": "Retrieve a project.\n\n    Returns the project identified by `org_id` and `project_id`, following\n    the same rules as project creation.\n\n    Each project acts as an isolated memory namespace. Queries and operations\n    only access memories (episodes) stored within this project. No data from\n    other projects is visible or included in any background processing, such as\n    memory summarization or knowledge extraction.\n\n    The response includes the project's description and effective configuration,\n    and whether the project is live. A project whose creation has not completed\n    is returned with `live` false, with the description and configuration its\n    creation has recorded, or empty ones if it has recorded none yet. If the\n    project does not exist, a not-found error is returned.",
         "operationId": "get_project",
         "requestBody": {
           "content": {
@@ -986,7 +986,7 @@
           "Projects"
         ],
         "summary": "List Projects",
-        "description": "List projects in the specified organization.\n\n    Requires `org_id` in the request body. Returns only projects belonging to\n    that organization. Each entry contains the project's organization ID and\n    project ID. Identifiers follow the standard rules: no slashes; only letters,\n    numbers, underscores, hyphens, colon, and Unicode characters.\n\n    Projects are isolated memory namespaces. Memories (episodes) belong\n    exclusively to their project. All project operations, including queries and\n    any background processes (e.g., memory summarization or knowledge\n    extraction), only operate within the project's own data. No cross-project\n    access is allowed.",
+        "description": "List projects in the specified organization.\n\n    Requires `org_id` in the request body. Returns only projects belonging to\n    that organization, each with its `org_id`, `project_id`, and `live`.\n    Identifiers follow the standard rules: no slashes; only letters, numbers,\n    underscores, hyphens, colon, and Unicode characters.\n\n    Projects are isolated memory namespaces. Memories (episodes) belong\n    exclusively to their project. All project operations, including queries and\n    any background processes (e.g., memory summarization or knowledge\n    extraction), only operate within the project's own data. No cross-project\n    access is allowed.",
         "operationId": "list_projects",
         "requestBody": {
           "content": {
@@ -1005,10 +1005,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "additionalProperties": {
-                      "type": "string"
-                    },
-                    "type": "object"
+                    "$ref": "#/components/schemas/ListedProject"
                   },
                   "type": "array",
                   "title": "Response List Projects Api V2 Projects List Post"
@@ -4268,6 +4265,33 @@
         "title": "ListSemanticSetTypesSpec",
         "description": "Specification model for listing semantic set types."
       },
+      "ListedProject": {
+        "properties": {
+          "org_id": {
+            "type": "string",
+            "title": "Org Id",
+            "description": "\n    The unique identifier of the organization this project belongs to.\n\n    Returned exactly as stored by the system.\n    "
+          },
+          "project_id": {
+            "type": "string",
+            "title": "Project Id",
+            "description": "\n    The identifier of the project.\n\n    This value uniquely identifies the project within the organization.\n    "
+          },
+          "live": {
+            "type": "boolean",
+            "title": "Live",
+            "description": "\n    Whether the project's creation had completed when the project was read.\n\n    A project that is not live is pending, and `projects/delete` deletes it.\n    "
+          }
+        },
+        "type": "object",
+        "required": [
+          "org_id",
+          "project_id",
+          "live"
+        ],
+        "title": "ListedProject",
+        "description": "A project, as it was when it was listed."
+      },
       "LongTermMemoryConfigEntry": {
         "properties": {
           "enabled": {
@@ -4361,21 +4385,6 @@
             "title": "Segment Store",
             "description": "SQL engine resource id backing the segment store (event backend only)"
           },
-          "properties_schema": {
-            "anyOf": [
-              {
-                "additionalProperties": {
-                  "type": "string"
-                },
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Properties Schema",
-            "description": "User-defined filterable properties (event backend only). Maps name to type (\"bool\", \"int\", \"float\", \"str\", \"datetime\")."
-          },
           "enabled": {
             "type": "boolean",
             "title": "Enabled",
@@ -4424,7 +4433,7 @@
             },
             "type": "object",
             "title": "Metadata",
-            "description": "\n    Additional metadata associated with the message, represented as key-value\n    pairs. Optional; defaults to an empty object.\n    Retrieval operations may utilize this metadata for filtering.\n    Use 'metadata.{key}' to filter based on specific metadata keys.\n    "
+            "description": "\n    Additional metadata associated with the message, represented as key-value\n    pairs. Optional; defaults to an empty object.\n    Each key is lowercase letters, digits, and underscores, at most 32 bytes,\n    outside the reserved prefix `memmachine_`; a request with another key is\n    refused with 422.\n    Retrieval operations may utilize this metadata for filtering.\n    Use 'metadata.{key}' to filter based on specific metadata keys.\n    "
           },
           "episode_type": {
             "anyOf": [
@@ -4533,7 +4542,7 @@
           "embedder": {
             "type": "string",
             "title": "Embedder",
-            "description": "\n    The name of the embedder model to use for this project.\n\n    - Must refer to an embedder model defined in the system configuration.\n    - If set to an empty string (default), the globally configured embedder will\n      be used.\n\n    Embedders generate vector embeddings for text to support semantic search and\n    similarity operations.\n    ",
+            "description": "\n    The name of the embedder model to use for this project.\n\n    - Must refer to an embedder model defined in the system configuration.\n    - If set to an empty string (default), the globally configured embedder will\n      be used.\n    - Applies to the declarative backend only: an event-backed project uses the\n      embedder the server configures for event memory.\n\n    Embedders generate vector embeddings for text to support semantic search and\n    similarity operations.\n    ",
             "default": "",
             "examples": [
               "bge-base-en",
@@ -4545,31 +4554,11 @@
             "title": "Vector Graph Store",
             "description": "VectorGraphStore resource id (declarative backend only)",
             "default": ""
-          },
-          "vector_store": {
-            "type": "string",
-            "title": "Vector Store",
-            "description": "VectorStore resource id (event backend only)",
-            "default": ""
-          },
-          "segment_store": {
-            "type": "string",
-            "title": "Segment Store",
-            "description": "SQL engine resource id backing the segment store (event backend only)",
-            "default": ""
-          },
-          "properties_schema": {
-            "additionalProperties": {
-              "type": "string"
-            },
-            "type": "object",
-            "title": "Properties Schema",
-            "description": "User-defined filterable properties (event backend only). Maps name to type (\"bool\", \"int\", \"float\", \"str\", \"datetime\")."
           }
         },
         "type": "object",
         "title": "ProjectConfig",
-        "description": "Project configuration model.\n\nIdentifies the long-term-memory backend and the resource ids it should\nbind to. If any string field is left empty (\"\"), the server falls back to\nits globally-configured defaults.\n\nBackend selection:\n- `backend=\"event\"` (default for new projects): uses VectorStore +\n  SegmentStore. Requires `vector_store` and `segment_store`.\n- `backend=\"declarative\"`: uses VectorGraphStore. Requires\n  `vector_graph_store`.\n- Empty/null `backend`: server falls back to its parse-time default\n  (declarative, for backwards compatibility with pre-discriminator clients)."
+        "description": "Project configuration model.\n\nIdentifies the long-term-memory backend and the resource ids it should\nbind to. If any string field is left empty (\"\"), the server falls back to\nits globally-configured defaults.\n\nBackend selection:\n- `backend=\"event\"` (default for new projects): uses the server's event\n  memory, its vector store, segment store, and embedder.\n- `backend=\"declarative\"`: uses VectorGraphStore. Requires\n  `vector_graph_store`.\n- Empty/null `backend`: server falls back to its parse-time default\n  (declarative, for backwards compatibility with pre-discriminator clients)."
       },
       "ProjectResponse": {
         "properties": {
@@ -4592,12 +4581,18 @@
           "config": {
             "$ref": "#/components/schemas/ProjectConfig",
             "description": "\n    Configuration settings associated with this project.\n\n    Defines which models (reranker, embedder) to use. If any values within\n    `ProjectConfig` are empty, global defaults are applied.\n    "
+          },
+          "live": {
+            "type": "boolean",
+            "title": "Live",
+            "description": "\n    Whether the project's creation had completed when the project was read.\n\n    A project that is not live is pending, and `projects/delete` deletes it.\n    "
           }
         },
         "type": "object",
         "required": [
           "org_id",
-          "project_id"
+          "project_id",
+          "live"
         ],
         "title": "ProjectResponse",
         "description": "Response model returned after project operations (e.g., creation, update, fetch).\n\nContains the resolved identifiers and configuration of the project as stored\nin the system. Field formats follow the same validation rules as in\n`CreateProjectSpec`."
@@ -4714,8 +4709,9 @@
           },
           "top_k": {
             "type": "integer",
+            "minimum": 1.0,
             "title": "Top K",
-            "description": "\n    The maximum number of memories to return in the search results.\n    ",
+            "description": "\n    The maximum number of memories to return in the search results; positive.\n    ",
             "default": 10,
             "examples": [
               5,
@@ -5516,21 +5512,6 @@
             "title": "Segment Store",
             "description": "SQL engine resource id backing the segment store (event backend only)"
           },
-          "properties_schema": {
-            "anyOf": [
-              {
-                "additionalProperties": {
-                  "type": "string"
-                },
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Properties Schema",
-            "description": "User-defined filterable properties (event backend only)"
-          },
           "enabled": {
             "anyOf": [
               {
@@ -5624,21 +5605,6 @@
             ],
             "title": "Segment Store",
             "description": "SQL engine resource id backing the segment store (event backend only)"
-          },
-          "properties_schema": {
-            "anyOf": [
-              {
-                "additionalProperties": {
-                  "type": "string"
-                },
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Properties Schema",
-            "description": "User-defined filterable properties (event backend only)"
           }
         },
         "type": "object",

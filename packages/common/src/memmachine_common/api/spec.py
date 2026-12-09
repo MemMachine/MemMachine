@@ -27,35 +27,6 @@ UTC = timezone.utc
 PropertyValue = bool | int | float | str | datetime
 """Type for stored property values (duplicated here to avoid server dependency)."""
 
-# Canonical type-name set accepted in `properties_schema`. Mirrors
-# `memmachine_server.common.data_types.PROPERTY_TYPE_NAME_TO_PROPERTY_TYPE` but
-# lives here so the API contract validates types at request time rather than
-# deferring failures to service-locator wire-up.
-VALID_PROPERTY_TYPE_NAMES: frozenset[str] = frozenset(
-    {"bool", "int", "float", "str", "datetime"}
-)
-
-
-def validate_properties_schema_types(value: dict[str, str]) -> dict[str, str]:
-    """Reject unknown type names in `properties_schema`.
-
-    Without this check, an unknown type name like `"date"` or `"integer"` is
-    only caught later when service-locator builds the VectorStore collection
-    schema — surfacing as a 500 instead of a 400 at API time.
-    """
-    bad = sorted(
-        f"{name}={type_name!r}"
-        for name, type_name in value.items()
-        if type_name not in VALID_PROPERTY_TYPE_NAMES
-    )
-    if bad:
-        raise ValueError(
-            "properties_schema contains unknown type names "
-            f"(allowed: {sorted(VALID_PROPERTY_TYPE_NAMES)}): {bad}"
-        )
-    return value
-
-
 DEFAULT_ORG_AND_PROJECT_ID = "universal"
 
 logger = logging.getLogger(__name__)
@@ -214,8 +185,8 @@ class ProjectConfig(BaseModel):
     its globally-configured defaults.
 
     Backend selection:
-    - `backend="event"` (default for new projects): uses VectorStore +
-      SegmentStore. Requires `vector_store` and `segment_store`.
+    - `backend="event"` (default for new projects): uses the server's event
+      memory, its vector store, segment store, and embedder.
     - `backend="declarative"`: uses VectorGraphStore. Requires
       `vector_graph_store`.
     - Empty/null `backend`: server falls back to its parse-time default
@@ -256,39 +227,6 @@ class ProjectConfig(BaseModel):
             description="VectorGraphStore resource id (declarative backend only)",
         ),
     ]
-
-    # Event-backend resource ids.
-    vector_store: Annotated[
-        str,
-        Field(
-            default="",
-            description="VectorStore resource id (event backend only)",
-        ),
-    ]
-    segment_store: Annotated[
-        str,
-        Field(
-            default="",
-            description=(
-                "SQL engine resource id backing the segment store (event backend only)"
-            ),
-        ),
-    ]
-    properties_schema: Annotated[
-        dict[str, str],
-        Field(
-            default_factory=dict,
-            description=(
-                "User-defined filterable properties (event backend only). Maps "
-                'name to type ("bool", "int", "float", "str", "datetime").'
-            ),
-        ),
-    ]
-
-    @field_validator("properties_schema")
-    @classmethod
-    def _validate_properties_schema_types(cls, value: dict[str, str]) -> dict[str, str]:
-        return validate_properties_schema_types(value)
 
 
 class CreateProjectSpec(BaseModel):
@@ -366,6 +304,11 @@ class ProjectResponse(BaseModel):
         ),
     ]
 
+    live: Annotated[
+        bool,
+        Field(description=SpecDoc.PROJECT_LIVE),
+    ]
+
 
 class ListProjectsSpec(BaseModel):
     """Organization whose projects should be listed."""
@@ -373,6 +316,23 @@ class ListProjectsSpec(BaseModel):
     org_id: Annotated[
         SafeId,
         Field(description=SpecDoc.ORG_ID, examples=Examples.ORG_ID),
+    ]
+
+
+class ListedProject(BaseModel):
+    """A project, as it was when it was listed."""
+
+    org_id: Annotated[
+        str,
+        Field(description=SpecDoc.ORG_ID_RETURN),
+    ]
+    project_id: Annotated[
+        str,
+        Field(description=SpecDoc.PROJECT_ID_RETURN),
+    ]
+    live: Annotated[
+        bool,
+        Field(description=SpecDoc.PROJECT_LIVE),
     ]
 
 
@@ -1748,3 +1708,114 @@ class Version(BaseModel):
                 f"client: {self.client_version}",
             ]
         )
+
+
+class StoreKind(Enum):
+    """The kind of database a store check reached."""
+
+    SQL = "sql"
+    NEO4J = "neo4j"
+    NEBULA = "nebula"
+    QDRANT = "qdrant"
+    MILVUS = "milvus"
+    SQLITE_VECTOR_STORE = "sqlite_vector_store"
+
+
+class StoreStatus(Enum):
+    """The outcome of checking one store."""
+
+    OK = "ok"
+    UNREACHABLE = "unreachable"
+    TIMEOUT = "timeout"
+
+
+class StoreHealth(BaseModel):
+    """The outcome of checking one configured store."""
+
+    name: Annotated[
+        str,
+        Field(
+            ...,
+            description=SpecDoc.STORE_NAME,
+        ),
+    ]
+    kind: Annotated[
+        StoreKind,
+        Field(
+            ...,
+            description=SpecDoc.STORE_KIND,
+        ),
+    ]
+    status: Annotated[
+        StoreStatus,
+        Field(
+            ...,
+            description=SpecDoc.STORE_STATUS,
+        ),
+    ]
+    required: Annotated[
+        bool,
+        Field(
+            ...,
+            description=SpecDoc.STORE_REQUIRED,
+        ),
+    ]
+
+
+class HealthResponse(BaseModel):
+    """Response model for the readiness check."""
+
+    status: Annotated[
+        Literal["healthy", "degraded", "unhealthy"],
+        Field(
+            ...,
+            description=SpecDoc.HEALTH_STATUS,
+        ),
+    ]
+    service: Annotated[
+        str,
+        Field(
+            ...,
+            description=SpecDoc.SERVICE_NAME,
+        ),
+    ]
+    version: Annotated[
+        str,
+        Field(
+            ...,
+            description=SpecDoc.SERVER_VERSION,
+        ),
+    ]
+    stores: Annotated[
+        list[StoreHealth],
+        Field(
+            ...,
+            description=SpecDoc.HEALTH_STORES,
+        ),
+    ]
+
+
+class LivenessResponse(BaseModel):
+    """Response model for the liveness check."""
+
+    status: Annotated[
+        Literal["alive"],
+        Field(
+            ...,
+            description=SpecDoc.LIVENESS_STATUS,
+        ),
+    ]
+    service: Annotated[
+        str,
+        Field(
+            ...,
+            description=SpecDoc.SERVICE_NAME,
+        ),
+    ]
+    version: Annotated[
+        str,
+        Field(
+            ...,
+            description=SpecDoc.SERVER_VERSION,
+        ),
+    ]

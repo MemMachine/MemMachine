@@ -19,8 +19,8 @@ describe('MemMachine Client', () => {
   it('should get projects successfully', async () => {
     const client = new MemMachineClient({ api_key: 'test-api-key' })
     const mockProjects = [
-      { org_id: 'org-1', project_id: 'project-1' },
-      { org_id: 'org-1', project_id: 'project-2' }
+      { org_id: 'org-1', project_id: 'project-1', live: true },
+      { org_id: 'org-1', project_id: 'project-2', live: false }
     ]
     const post = jest.spyOn(client.client, 'post').mockResolvedValue({
       data: mockProjects
@@ -56,11 +56,12 @@ describe('MemMachine Client', () => {
 
   it('should perform health check successfully', async () => {
     const client = new MemMachineClient({ api_key: 'test-api-key' })
-    jest.spyOn(client.client, 'get').mockResolvedValue({
+    const get = jest.spyOn(client.client, 'get').mockResolvedValue({
       data: { status: 'healthy' }
     })
     const result = await client.healthCheck()
     expect(result).toEqual({ status: 'healthy' })
+    expect(get).toHaveBeenCalledWith('/ready')
   })
 
   it('should handle error when performing health check', async () => {

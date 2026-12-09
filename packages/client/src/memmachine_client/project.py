@@ -74,6 +74,7 @@ class Project:
         project_id: str,
         description: str = "",
         config: ProjectConfig | None = None,
+        live: bool = True,
     ) -> None:
         """
         Initialize Project instance.
@@ -84,12 +85,15 @@ class Project:
             project_id: Project identifier
             description: Project description
             config: Project configuration (from server)
+            live: Whether the project's creation had completed; False for a
+                pending project
 
         """
         self.client = client
         self.org_id = org_id
         self.project_id = project_id
         self.description = description
+        self.live = live
         self.config = (
             config
             if config is not None
@@ -98,9 +102,6 @@ class Project:
                 embedder="",
                 reranker="",
                 vector_graph_store="",
-                vector_store="",
-                segment_store="",
-                properties_schema={},
             )
         )
 
@@ -196,6 +197,7 @@ class Project:
             # Update project attributes
             self.description = project_response.description
             self.config = project_response.config
+            self.live = project_response.live
         except requests.RequestException:
             logger.exception(
                 "Failed to refresh project %s/%s", self.org_id, self.project_id

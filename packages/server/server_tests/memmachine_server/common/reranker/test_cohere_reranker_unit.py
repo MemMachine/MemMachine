@@ -2,8 +2,11 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import cohere
 import pytest
+
+pytest.importorskip("cohere", reason="needs the cohere extra")
+
+import cohere
 
 from memmachine_server.common.data_types import ExternalServiceAPIError
 from memmachine_server.common.reranker.cohere_reranker import (

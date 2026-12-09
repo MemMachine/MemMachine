@@ -7,12 +7,12 @@ from collections.abc import Callable
 from typing import Any, TypeVar
 from uuid import uuid4
 
-import instructor
 import json_repair
 from pydantic import BaseModel, Field, InstanceOf, TypeAdapter
 
 from memmachine_server.common.data_types import ExternalServiceAPIError
 from memmachine_server.common.metrics_factory import MetricsFactory, OperationTracker
+from memmachine_server.common.optional_dependencies import requires_extra
 
 from .language_model import LanguageModel
 
@@ -226,6 +226,9 @@ class AmazonBedrockLanguageModel(LanguageModel):
         max_attempts: int = 1,
     ) -> T:
         """Generate a structured response parsed into the given Pydantic model."""
+        with requires_extra("bedrock", "Amazon Bedrock language model"):
+            import instructor
+
         async with self._tracker("generate_parsed_response"):
             from_bedrock: Callable[..., Any] | None = getattr(
                 instructor, "from_bedrock", None

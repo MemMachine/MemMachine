@@ -199,9 +199,6 @@ class MemMachineClient:
         reranker: str = "",
         backend: Literal["declarative", "event"] | None = None,
         vector_graph_store: str = "",
-        vector_store: str = "",
-        segment_store: str = "",
-        properties_schema: dict[str, str] | None = None,
         timeout: int | None = None,
     ) -> Project:
         """
@@ -213,21 +210,18 @@ class MemMachineClient:
             description: Optional description for the project (default: "")
             embedder: Embedder model name to use (default: "").
                      Use "" to let server use its configured defaults, or specify a model name like "default".
+                     Declarative backend only: an event-backed project uses the
+                     server's event memory embedder.
             reranker: Reranker model name to use (default: "").
                      Use "" to let server use its configured defaults, or specify a model name like "default".
             backend: Long-term-memory backend selector. ``None`` (default)
                 lets the server pick its configured default. Set to ``"event"``
                 for the VectorStore + SegmentStore event backend or
                 ``"declarative"`` for the legacy VectorGraphStore backend.
+                An event-backed project uses the server's event memory: its
+                vector store, segment store, and embedder.
             vector_graph_store: VectorGraphStore resource id (declarative
                 backend only). Use ``""`` to let the server pick its default.
-            vector_store: VectorStore resource id (event backend only). Use
-                ``""`` to let the server pick its default.
-            segment_store: SQL engine resource id backing the segment store
-                (event backend only). Use ``""`` for the server default.
-            properties_schema: User-defined filterable property names mapped
-                to type strings ("bool", "int", "float", "str", "datetime").
-                Event backend only. Defaults to no user-defined properties.
             timeout: Request timeout in seconds (uses client default if not provided)
 
         Returns:
@@ -252,9 +246,6 @@ class MemMachineClient:
                 embedder=embedder,
                 reranker=reranker,
                 vector_graph_store=vector_graph_store,
-                vector_store=vector_store,
-                segment_store=segment_store,
-                properties_schema=properties_schema or {},
             ),
         )
         data = spec.model_dump(exclude_none=True)
@@ -278,6 +269,7 @@ class MemMachineClient:
                 project_id=project_response.project_id,
                 description=project_response.description,
                 config=project_response.config,
+                live=project_response.live,
             )
 
     def get_project(
@@ -295,7 +287,8 @@ class MemMachineClient:
             timeout: Request timeout in seconds (uses client default if not provided)
 
         Returns:
-            Project instance representing the project
+            Project instance representing the project. Its `live` is False
+            when the project's creation has not completed.
 
         Raises:
             requests.RequestException: If the request fails
@@ -324,6 +317,7 @@ class MemMachineClient:
                 project_id=project_response.project_id,
                 description=project_response.description,
                 config=project_response.config,
+                live=project_response.live,
             )
         except requests.HTTPError as e:
             self._handle_get_project_http_error(e, org_id, project_id)
@@ -380,12 +374,9 @@ class MemMachineClient:
         reranker: str,
         backend: Literal["declarative", "event"] | None,
         vector_graph_store: str,
-        vector_store: str,
-        segment_store: str,
-        properties_schema: dict[str, str] | None,
         timeout: int | None,
     ) -> Project:
-        """Create project, handling concurrent creation (409) by fetching existing."""
+        """Create the project; on a 409, fetch the project instead, which may be pending."""
         try:
             return self.create_project(
                 org_id=org_id,
@@ -395,17 +386,12 @@ class MemMachineClient:
                 reranker=reranker,
                 backend=backend,
                 vector_graph_store=vector_graph_store,
-                vector_store=vector_store,
-                segment_store=segment_store,
-                properties_schema=properties_schema,
                 timeout=timeout,
             )
         except requests.HTTPError as create_error:
-            # If project was created between our get and create calls (409),
-            # fetch the existing project
             if create_error.response.status_code == 409:
                 logger.debug(
-                    "Project %s/%s was created concurrently, fetching existing project",
+                    "Creating project %s/%s conflicted with another request, fetching the project",
                     org_id,
                     project_id,
                 )
@@ -424,17 +410,16 @@ class MemMachineClient:
         reranker: str = "",
         backend: Literal["declarative", "event"] | None = None,
         vector_graph_store: str = "",
-        vector_store: str = "",
-        segment_store: str = "",
-        properties_schema: dict[str, str] | None = None,
         timeout: int | None = None,
     ) -> Project:
         """
         Get an existing project or create it if it doesn't exist.
 
         This method first attempts to get the project. If it doesn't exist (404),
-        it will create the project with the provided parameters. If the project
-        already exists during creation (409), it will fetch the existing project.
+        it will create the project with the provided parameters. If the creation
+        conflicts with another request (409), it fetches the project, which may
+        be pending: its `live` is False if its creation had not completed when
+        it was fetched.
 
         Args:
             org_id: Organization identifier (required)
@@ -444,6 +429,8 @@ class MemMachineClient:
             embedder: Embedder model name to use (default: "").
                      Only used if project needs to be created.
                      Use "" to let server use its configured defaults, or specify a model name like "default".
+                     Declarative backend only: an event-backed project uses the
+                     server's event memory embedder.
             reranker: Reranker model name to use (default: "").
                      Only used if project needs to be created.
                      Use "" to let server use its configured defaults, or specify a model name like "default".
@@ -452,13 +439,6 @@ class MemMachineClient:
                 :py:meth:`create_project` for accepted values.
             vector_graph_store: VectorGraphStore resource id (declarative
                 backend only). Only used if project needs to be created.
-            vector_store: VectorStore resource id (event backend only).
-                Only used if project needs to be created.
-            segment_store: SQL engine resource id for the segment store
-                (event backend only). Only used if project needs to be created.
-            properties_schema: User-defined filterable property names mapped
-                to type strings (event backend only). Only used if project
-                needs to be created.
             timeout: Request timeout in seconds (uses client default if not provided)
 
         Returns:
@@ -491,9 +471,6 @@ class MemMachineClient:
                     reranker,
                     backend,
                     vector_graph_store,
-                    vector_store,
-                    segment_store,
-                    properties_schema,
                     timeout,
                 )
             # Re-raise other HTTP errors
@@ -510,9 +487,10 @@ class MemMachineClient:
             timeout: Request timeout in seconds (uses client default if not provided)
 
         Returns:
-            A list of Project instances. Note: These Project objects only contain
-            org_id and project_id from the list endpoint. To get full project details
-            (description, config), call get_project() for each project.
+            A list of Project instances, pending and live. Note: These Project
+            objects only contain org_id, project_id, and live from the list
+            endpoint. To get full project details (description, config), call
+            get_project() for each project.
 
         Raises:
             requests.RequestException: If the request fails
@@ -533,7 +511,7 @@ class MemMachineClient:
             logger.exception("Failed to list projects")
             raise
 
-        # Server returns: list[{"org_id": str, "project_id": str}, ...]
+        # Server returns: list[{"org_id": str, "project_id": str, "live": bool}, ...]
         if not isinstance(data, list):
             raise TypeError(
                 f"Unexpected response for list_projects: expected list, got {type(data).__name__}"
@@ -547,7 +525,7 @@ class MemMachineClient:
             org_id = item.get("org_id")
             project_id = item.get("project_id")
             if isinstance(org_id, str) and isinstance(project_id, str):
-                # Create Project with minimal info (org_id, project_id only)
+                # Create Project with minimal info (org_id, project_id, live)
                 # Full details can be retrieved via get_project() if needed
                 project = Project(
                     client=self,
@@ -555,28 +533,38 @@ class MemMachineClient:
                     project_id=project_id,
                     description="",  # Not available from list endpoint
                     config=None,  # Will default to ProjectConfig()
+                    live=item["live"],
                 )
                 projects.append(project)
         return projects
 
     def health_check(self, timeout: int | None = None) -> dict[str, Any]:
         """
-        Check the health status of the MemMachine server.
+        Check that the MemMachine server is ready to serve requests.
+
+        Requests `/api/v2/ready`, which checks the databases the server's
+        memory configuration uses. A required database is one a default add
+        or search on a new project reaches; the server answers 503 only when
+        one of those fails, and 200 with status `degraded` when only an
+        optional one does.
 
         Args:
             timeout: Request timeout in seconds (uses client default if not provided)
 
         Returns:
-            Dictionary containing health status information
+            Dictionary containing `status` (`healthy` or `degraded`),
+            `service`, `version`, and `stores`, the outcome of checking each
+            database and whether it is required
 
         Raises:
-            requests.RequestException: If the health check fails
+            requests.RequestException: If the server cannot be reached, or a
+                required database does not answer and the server answers 503
 
         """
         request_timeout = timeout if timeout is not None else self.timeout
         try:
             response = self._session.get(
-                f"{self.base_url}/api/v2/health",
+                f"{self.base_url}/api/v2/ready",
                 timeout=request_timeout,
             )
             response.raise_for_status()

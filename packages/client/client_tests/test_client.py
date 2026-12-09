@@ -64,6 +64,7 @@ class TestMemMachineClient:
                 "project_id": "test_project",
                 "description": "",
                 "config": {"embedder": "", "reranker": ""},
+                "live": True,
             }
             mock_session.post.return_value = mock_response
 
@@ -103,6 +104,7 @@ class TestMemMachineClient:
                 "project_id": "test_project",
                 "description": "",
                 "config": {"embedder": "", "reranker": ""},
+                "live": True,
             }
             mock_session.post.return_value = mock_response
 
@@ -137,6 +139,7 @@ class TestMemMachineClient:
                 "project_id": "test_project",
                 "description": "",
                 "config": {"embedder": "", "reranker": ""},
+                "live": True,
             }
             mock_session.post.return_value = mock_response
 
@@ -168,6 +171,7 @@ class TestMemMachineClient:
                 "embedder": "default",
                 "reranker": "default",
             },
+            "live": True,
         }
         with patch.object(
             client._session, "post", return_value=mock_response
@@ -209,9 +213,8 @@ class TestMemMachineClient:
                 project_id="test_project",
             )
 
-    def test_create_project_event_backend_fields_reach_wire(self):
-        """Event-backend fields must reach the wire — without this the SDK
-        has no supported path to event-backed projects."""
+    def test_create_project_event_backend_reaches_wire(self):
+        """The event backend selector reaches the wire, naming no stores."""
         client = MemMachineClient(base_url="http://localhost:8080")
         mock_response = Mock()
         mock_response.status_code = 200
@@ -222,12 +225,10 @@ class TestMemMachineClient:
             "description": "",
             "config": {
                 "backend": "event",
-                "embedder": "default",
+                "embedder": "",
                 "reranker": "default",
-                "vector_store": "qdrant_vs",
-                "segment_store": "sqlite_db",
-                "properties_schema": {"customer_tier": "str"},
             },
+            "live": True,
         }
         with patch.object(
             client._session, "post", return_value=mock_response
@@ -236,15 +237,11 @@ class TestMemMachineClient:
                 org_id="test_org",
                 project_id="test_project",
                 backend="event",
-                vector_store="qdrant_vs",
-                segment_store="sqlite_db",
-                properties_schema={"customer_tier": "str"},
             )
             cfg = mock_post.call_args[1]["json"]["config"]
             assert cfg["backend"] == "event"
-            assert cfg["vector_store"] == "qdrant_vs"
-            assert cfg["segment_store"] == "sqlite_db"
-            assert cfg["properties_schema"] == {"customer_tier": "str"}
+            assert "vector_store" not in cfg
+            assert "segment_store" not in cfg
 
     def test_get_project_404_raises_http_error(self):
         """Test missing project preserves HTTPError semantics."""
@@ -263,6 +260,49 @@ class TestMemMachineClient:
         assert exc_info.value is http_error
         assert exc_info.value.response.status_code == 404
 
+    def test_refreshing_a_listed_pending_project_that_became_live_marks_it_live(self):
+        """A refresh reads live from projects/get."""
+        client = MemMachineClient(base_url="http://localhost:8080")
+        project = Project(
+            client=client, org_id="test_org", project_id="test_project", live=False
+        )
+        mock_response = Mock()
+        mock_response.raise_for_status = Mock()
+        mock_response.json.return_value = {
+            "org_id": "test_org",
+            "project_id": "test_project",
+            "description": "described",
+            "config": {"embedder": "", "reranker": ""},
+            "live": True,
+        }
+
+        with patch.object(client, "request", return_value=mock_response):
+            project.refresh()
+
+        assert project.live is True
+        assert project.description == "described"
+
+    def test_get_project_returns_a_pending_project_as_not_live(self):
+        """projects/get returns a pending project, and refresh reads its live."""
+        client = MemMachineClient(base_url="http://localhost:8080")
+        mock_response = Mock()
+        mock_response.raise_for_status = Mock()
+        mock_response.json.return_value = {
+            "org_id": "test_org",
+            "project_id": "test_project",
+            "description": "",
+            "config": {"embedder": "", "reranker": ""},
+            "live": False,
+        }
+
+        with patch.object(client, "request", return_value=mock_response):
+            project = client.get_project(org_id="test_org", project_id="test_project")
+            assert project.live is False
+            project.live = True
+            project.refresh()
+
+        assert project.live is False
+
     def test_get_or_create_project_creates_after_get_404(self):
         """Test missing project is created by get_or_create_project."""
         client = MemMachineClient(base_url="http://localhost:8080")
@@ -280,6 +320,7 @@ class TestMemMachineClient:
             "project_id": "new_project",
             "description": "Created project",
             "config": {"embedder": "", "reranker": ""},
+            "live": True,
         }
 
         with (
@@ -314,7 +355,7 @@ class TestMemMachineClient:
 
         assert result == {"status": "healthy"}
         mock_get.assert_called_once()
-        assert "/api/v2/health" in mock_get.call_args[0][0]
+        assert mock_get.call_args[0][0] == "http://localhost:8080/api/v2/ready"
 
     @patch("requests.Session.get")
     def test_health_check_failure(self, mock_get):
@@ -388,8 +429,8 @@ class TestMemMachineClient:
         mock_response = Mock()
         mock_response.raise_for_status = Mock()
         mock_response.json.return_value = [
-            {"org_id": "org1", "project_id": "proj1"},
-            {"org_id": "org1", "project_id": "proj2"},
+            {"org_id": "org1", "project_id": "proj1", "live": True},
+            {"org_id": "org1", "project_id": "proj2", "live": True},
         ]
         with patch.object(
             client, "request", return_value=mock_response
@@ -407,6 +448,23 @@ class TestMemMachineClient:
             assert mock_request.call_args[0][0] == "POST"
             assert "/api/v2/projects/list" in mock_request.call_args[0][1]
             assert mock_request.call_args.kwargs["json"] == {"org_id": "org1"}
+
+    def test_list_projects_reports_whether_each_project_is_live(self):
+        """A listed project carries whether it is live; a pending one is not."""
+        client = MemMachineClient(base_url="http://localhost:8080")
+        mock_response = Mock()
+        mock_response.raise_for_status = Mock()
+        mock_response.json.return_value = [
+            {"org_id": "org1", "project_id": "live", "live": True},
+            {"org_id": "org1", "project_id": "pending", "live": False},
+        ]
+        with patch.object(client, "request", return_value=mock_response):
+            result = client.list_projects("org1")
+
+        assert [(p.project_id, p.live) for p in result] == [
+            ("live", True),
+            ("pending", False),
+        ]
 
     def test_get_metrics_success(self):
         """Test successful metrics retrieval."""

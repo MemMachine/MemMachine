@@ -1,7 +1,6 @@
 from typing import cast
 from unittest.mock import AsyncMock
 
-import cohere
 import pytest
 from pydantic import SecretStr
 
@@ -17,7 +16,6 @@ from memmachine_server.common.configuration.reranker_conf import (
 from memmachine_server.common.data_types import SimilarityMetric
 from memmachine_server.common.embedder import Embedder
 from memmachine_server.common.errors import InvalidRerankerError
-from memmachine_server.common.reranker.cohere_reranker import CohereReranker
 from memmachine_server.common.resource_manager.reranker_manager import (
     EmbedderFactory,
     RerankerManager,
@@ -129,6 +127,7 @@ async def test_reranker_not_found(reranker_manager):
 
 @pytest.mark.asyncio
 async def test_build_cohere_rerankers(reranker_manager):
+    pytest.importorskip("cohere", reason="needs the cohere extra")
     await reranker_manager.build_all()
 
     assert reranker_manager.has_reranker("cohere_reranker_id")
@@ -138,6 +137,9 @@ async def test_build_cohere_rerankers(reranker_manager):
 
 @pytest.mark.asyncio
 async def test_build_cohere_reranker_passes_base_url(monkeypatch):
+    cohere = pytest.importorskip("cohere", reason="needs the cohere extra")
+    from memmachine_server.common.reranker.cohere_reranker import CohereReranker
+
     captured_kwargs = {}
     fake_client = AsyncMock(spec=cohere.AsyncClientV2)
 
@@ -172,6 +174,9 @@ async def test_build_cohere_reranker_passes_base_url(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_build_cohere_reranker_omits_base_url_when_not_configured(monkeypatch):
+    cohere = pytest.importorskip("cohere", reason="needs the cohere extra")
+    from memmachine_server.common.reranker.cohere_reranker import CohereReranker
+
     captured_kwargs = {}
     fake_client = AsyncMock(spec=cohere.AsyncClientV2)
 
@@ -212,6 +217,7 @@ async def test_build_cross_encoder_rerankers(reranker_manager):
 
 @pytest.mark.asyncio
 async def test_amazon_bedrock_rerankers(reranker_manager):
+    pytest.importorskip("boto3", reason="needs the bedrock extra")
     await reranker_manager.build_all()
 
     assert reranker_manager.has_reranker("aws_reranker_id")

@@ -1,11 +1,12 @@
 """MCP tool implementations for MemMachine."""
 
+import asyncio
 import contextvars
 import logging
 import os
 import uuid
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Self, cast
@@ -36,9 +37,12 @@ from memmachine_server.server.api_v2.service import (
     _add_messages_to,
     _delete_memories,
     _search_target_memories,
-    _session_key_to_session_data,
 )
-from memmachine_server.server.diagnostics import dump_traceback, install_sigusr1_handler
+from memmachine_server.server.diagnostics import (
+    dump_traceback,
+    install_sigusr1_handler,
+    report_event_loop_lag,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -308,8 +312,8 @@ class MemMachineFastMCP(FastMCP):
         super().__init__(*args, **kwargs)
 
     def get_app(self, path: str | None = None) -> ParamsContextMiddleware:
-        """Override to add authentication middleware."""
-        http_app = super().http_app(path=path)
+        """Build a stateless HTTP app with identity headers read on each request."""
+        http_app = super().http_app(path=path, stateless_http=True)
         return ParamsContextMiddleware(http_app)
 
 
@@ -380,7 +384,7 @@ async def init_global_memory() -> None:
     global mem_machine
     mem_machine = await initialize_resource()
     if mem_machine is not None:
-        await mem_machine.start(_session_key_to_session_data)
+        await mem_machine.start()
 
 
 async def shutdown_global_memory() -> None:
@@ -407,7 +411,19 @@ async def mcp_http_lifespan(application: FastAPI) -> AsyncGenerator[None, None]:
     install_sigusr1_handler()
     async with global_memory_lifespan(), mcp_app.lifespan(application):
         application.state.mem_machine = mem_machine
-        yield
+        # Lag is reported only while the worker serves, so blocking startup and
+        # shutdown work does not read as saturation.
+        event_loop_lag_reporting = asyncio.create_task(
+            report_event_loop_lag(
+                await ResourceManagerImpl.get_metrics_factory("prometheus")
+            )
+        )
+        try:
+            yield
+        finally:
+            event_loop_lag_reporting.cancel()
+            with suppress(asyncio.CancelledError):
+                await event_loop_lag_reporting
         dump_traceback()
 
 

@@ -37,7 +37,10 @@ def check_server_available():
     """Check if MemMachine server is available."""
     base_url = os.environ.get("MEMORY_BACKEND_URL", "http://localhost:8080")
     try:
-        response = requests.get(f"{base_url}/api/v2/health", timeout=5)
+        # Above the 5 seconds the readiness check gives a store to answer: the
+        # answer can take that long when a store hangs, so a shorter timeout
+        # would end this request before the server answers.
+        response = requests.get(f"{base_url}/api/v2/ready", timeout=15)
     except Exception:
         return False
     else:

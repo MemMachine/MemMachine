@@ -3,7 +3,7 @@
 import asyncio
 import itertools
 import logging
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from itertools import chain
 from uuid import UUID
 
@@ -79,6 +79,13 @@ class IngestionService:
 
         semantic_storage: InstanceOf[SemanticStorage]
         history_store: InstanceOf[EpisodeStorage]
+        is_episode_live: Callable[[Episode], Awaitable[bool]] = Field(
+            description=(
+                "Whether an episode is still live, rather than deleted while it "
+                "remains stored. The history of an episode it reports as not live "
+                "is deleted, and no features are extracted from the episode."
+            ),
+        )
         resource_retriever: ResourceRetrieverT
         consolidated_threshold: int = 20
         debug_fail_loudly: bool = False
@@ -97,6 +104,7 @@ class IngestionService:
         """Initialize the ingestion service with storage backends and helpers."""
         self._semantic_storage = params.semantic_storage
         self._history_store = params.history_store
+        self._is_episode_live = params.is_episode_live
         self._resource_retriever = params.resource_retriever
         self._consolidation_threshold = params.consolidated_threshold
         self._debug_fail_loudly = params.debug_fail_loudly
@@ -152,11 +160,20 @@ class IngestionService:
                 h_id: tg.create_task(self._history_store.get_episode(h_id))
                 for h_id in history_ids
             }
+        episodes = {h_id: task.result() for h_id, task in tasks.items()}
+
+        # A deleted episode stays deleted, so its history is deleted at once,
+        # without the grace period a missing episode gets.
+        not_live_h_ids = await self._not_live(episodes)
+        if not_live_h_ids:
+            await self._semantic_storage.delete_history(history_ids=not_live_h_ids)
 
         raw_messages = [
-            r for h_id in history_ids if (r := tasks[h_id].result()) is not None
+            episode
+            for h_id in history_ids
+            if h_id not in not_live_h_ids and (episode := episodes[h_id]) is not None
         ]
-        none_h_ids = [h_id for h_id, task in tasks.items() if task.result() is None]
+        none_h_ids = [h_id for h_id in history_ids if episodes[h_id] is None]
 
         if len(none_h_ids) != 0:
             registration_times = (
@@ -295,6 +312,18 @@ class IngestionService:
             set_id=set_id,
             resources=resources,
         )
+
+    async def _not_live(self, episodes: dict[UUID, Episode | None]) -> list[UUID]:
+        """Return the history ids of the loaded episodes that are not live."""
+        loaded = [
+            (h_id, episode) for h_id, episode in episodes.items() if episode is not None
+        ]
+        live = await asyncio.gather(
+            *(self._is_episode_live(episode) for _, episode in loaded)
+        )
+        return [
+            h_id for (h_id, _), is_live in zip(loaded, live, strict=True) if not is_live
+        ]
 
     async def _apply_commands(
         self,

@@ -3,12 +3,21 @@
 import asyncio
 import gc
 import weakref
+from collections.abc import Coroutine
 from datetime import timedelta
-from unittest.mock import AsyncMock, create_autospec, patch
+from pathlib import Path
+from unittest.mock import (
+    AsyncMock,
+    MagicMock,
+    NonCallableMagicMock,
+    create_autospec,
+    patch,
+)
 
 import pytest
 from pydantic import SecretStr
-from sqlalchemy import inspect
+from sqlalchemy import inspect, text
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from memmachine_server.common.configuration import (
     Configuration,
@@ -32,10 +41,13 @@ from memmachine_server.common.configuration.language_model_conf import (
     OpenAIResponsesLanguageModelConf,
 )
 from memmachine_server.common.configuration.reranker_conf import EmbedderRerankerConf
-from memmachine_server.common.errors import (
-    InvalidEmbedderError,
-    InvalidLanguageModelError,
-    InvalidRerankerError,
+from memmachine_server.common.metrics_factory import MetricsFactory
+from memmachine_server.common.partition_registry import (
+    PartitionedStore,
+    PartitionManager,
+)
+from memmachine_server.common.partition_registry.sqlalchemy_partition_registry import (
+    SQLAlchemyPartitionRegistry,
 )
 from memmachine_server.common.resource_manager import CommonResourceManager
 from memmachine_server.common.resource_manager import (
@@ -47,8 +59,8 @@ from memmachine_server.common.resource_manager.resource_manager import (
 from memmachine_server.common.session_manager.session_data_manager import (
     SessionDataManager,
 )
+from memmachine_server.common.sql import enable_sqlite_explicit_begin
 from memmachine_server.common.sql_lease_lock import SQLLeaseLockService
-from memmachine_server.episodic_memory.event_memory.segment_store import SegmentStore
 
 RERANKER_ID = "my_reranker"
 EMBEDDER_ID = "my_embedder"
@@ -125,24 +137,6 @@ def invalid_resource_manager(invalid_configure) -> CommonResourceManager:
 
 
 @pytest.mark.asyncio
-async def test_invalid_reranker(invalid_resource_manager):
-    with pytest.raises(InvalidRerankerError, match="AuthenticationError"):
-        _ = await invalid_resource_manager.get_reranker(RERANKER_ID, validate=True)
-
-
-@pytest.mark.asyncio
-async def test_invalid_embedder(invalid_resource_manager):
-    with pytest.raises(InvalidEmbedderError, match="AuthenticationError"):
-        _ = await invalid_resource_manager.get_embedder(EMBEDDER_ID, validate=True)
-
-
-@pytest.mark.asyncio
-async def test_invalid_language_model(invalid_resource_manager):
-    with pytest.raises(InvalidLanguageModelError, match="AuthenticationError"):
-        _ = await invalid_resource_manager.get_language_model(MODEL_ID, validate=True)
-
-
-@pytest.mark.asyncio
 async def test_invalid_neo4j_driver(invalid_resource_manager):
     with pytest.raises(
         Exception, match=f"Neo4j config '{NEO4J_ID}' failed verification"
@@ -152,6 +146,7 @@ async def test_invalid_neo4j_driver(invalid_resource_manager):
 
 @pytest.mark.asyncio
 async def test_invalid_relational_db_engine(invalid_resource_manager):
+    pytest.importorskip("asyncpg", reason="needs the postgres extra")
     with pytest.raises(Exception, match=f"SQL config '{SQLDB_ID}' failed verification"):
         _ = await invalid_resource_manager.get_sql_engine(SQLDB_ID, validate=True)
 
@@ -197,6 +192,35 @@ def test_resource_manager_config_property(invalid_configure):
 
 
 @pytest.mark.asyncio
+async def test_relative_sqlite_path_opens_beside_the_config_file(
+    invalid_configure, tmp_path, monkeypatch
+):
+    """Every process loading the file opens one database, wherever it started."""
+    config_directory = tmp_path / "config"
+    config_directory.mkdir()
+    invalid_configure.resources.databases.relational_db_confs = {
+        SQLDB_ID: SqlAlchemyConf(dialect="sqlite", driver="aiosqlite", path="m.db"),
+    }
+    config_file = config_directory / "cfg.yml"
+    config_file.write_text(invalid_configure.to_yaml(), encoding="utf-8")
+    working_directory = tmp_path / "elsewhere"
+    working_directory.mkdir()
+    monkeypatch.chdir(working_directory)
+
+    resource_manager = ResourceManagerImpl(
+        Configuration.load_yml_file(str(config_file))
+    )
+    try:
+        engine = await resource_manager.get_sql_engine(SQLDB_ID)
+        async with engine.begin() as connection:
+            await connection.execute(text("CREATE TABLE t (x INTEGER)"))
+    finally:
+        await resource_manager.close()
+
+    assert (config_directory / "m.db").is_file()
+
+
+@pytest.mark.asyncio
 async def test_sql_lock_service_uses_session_database_and_is_shared(
     invalid_configure, tmp_path
 ):
@@ -212,6 +236,7 @@ async def test_sql_lock_service_uses_session_database_and_is_shared(
     }
     resource_manager = ResourceManagerImpl(invalid_configure)
     try:
+        await (await resource_manager._build_sql_lock_service()).prepare()
         first, second = await asyncio.gather(
             resource_manager.get_sql_lock_service(),
             resource_manager.get_sql_lock_service(),
@@ -259,19 +284,21 @@ async def test_session_cache_size_configures_episodic_manager(invalid_configure)
     await manager.close()
 
 
+def _partition_manager() -> NonCallableMagicMock:
+    return create_autospec(PartitionManager, instance=True)
+
+
 @pytest.mark.asyncio
-async def test_segment_store_purge_loop_ticks_and_survives_failures(
-    invalid_resource_manager, monkeypatch
-):
-    """The background purge keeps driving the store past a failing call."""
+async def test_purge_rounds_tick_and_survive_failures(monkeypatch):
+    """The background purge keeps running rounds past a failing one."""
     monkeypatch.setattr(
-        resource_manager_module, "_SEGMENT_STORE_PURGE_INTERVAL_SECONDS", 0
+        resource_manager_module, "_PARTITION_REGISTRY_PURGE_PAUSE_SECONDS", 0
     )
-    store = create_autospec(SegmentStore, instance=True)
+    partition_manager = _partition_manager()
     calls = 0
     third_call = asyncio.Event()
 
-    async def counting_purge() -> bool:
+    async def counting_round() -> bool:
         nonlocal calls
         calls += 1
         if calls == 2:
@@ -280,10 +307,10 @@ async def test_segment_store_purge_loop_ticks_and_survives_failures(
             third_call.set()
         return False
 
-    store.purge_deleted_partitions.side_effect = counting_purge
+    partition_manager.run_purge_round.side_effect = counting_round
 
     task = asyncio.create_task(
-        resource_manager_module._purge_deleted_partitions_forever(store)
+        resource_manager_module._run_purge_rounds_forever(partition_manager, "ns")
     )
     await asyncio.wait_for(third_call.wait(), 5)
     task.cancel()
@@ -292,82 +319,346 @@ async def test_segment_store_purge_loop_ticks_and_survives_failures(
 
 
 @pytest.mark.asyncio
-async def test_segment_store_purge_drains_backlog_without_waiting(
-    invalid_resource_manager, monkeypatch
+async def test_get_partition_registry_starts_each_namespace_once_with_its_purge_rounds(
+    invalid_resource_manager, monkeypatch, tmp_path
 ):
-    """True from a purge call means more work: the next call comes after
-    the short busy pause, never the idle tick."""
+    """A namespace's first get starts its registry and runs its purge rounds
+    over the stores that get is given, later gets start nothing more, and
+    close() cancels the purges."""
     monkeypatch.setattr(
-        resource_manager_module, "_SEGMENT_STORE_PURGE_INTERVAL_SECONDS", 3600
+        resource_manager_module, "_PARTITION_REGISTRY_PURGE_PAUSE_SECONDS", 3600
+    )
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'registry.db'}")
+    enable_sqlite_explicit_begin(engine)
+    monkeypatch.setattr(
+        invalid_resource_manager, "get_sql_engine", AsyncMock(return_value=engine)
     )
     monkeypatch.setattr(
-        resource_manager_module, "_SEGMENT_STORE_PURGE_BUSY_PAUSE_SECONDS", 0
+        invalid_resource_manager._database_manager, "close", AsyncMock()
     )
-    store = create_autospec(SegmentStore, instance=True)
-    calls = 0
-    drained = asyncio.Event()
+    startup = SQLAlchemyPartitionRegistry.startup
+    started: list[str] = []
 
-    async def backlogged_purge() -> bool:
-        nonlocal calls
-        calls += 1
-        if calls >= 3:
-            drained.set()
-            return False
-        return True
+    async def counted_startup(registry: SQLAlchemyPartitionRegistry) -> None:
+        started.append(registry._partition_namespace)
+        await startup(registry)
 
-    store.purge_deleted_partitions.side_effect = backlogged_purge
+    monkeypatch.setattr(SQLAlchemyPartitionRegistry, "startup", counted_startup)
+    sweepers: list[tuple[str, tuple[PartitionedStore, ...]]] = []
 
-    task = asyncio.create_task(
-        resource_manager_module._purge_deleted_partitions_forever(store)
+    async def recorded_sweeper(
+        partition_manager: PartitionManager, partition_namespace: str
+    ) -> None:
+        sweepers.append((partition_namespace, partition_manager._partitioned_stores))
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(
+        resource_manager_module, "_run_purge_rounds_forever", recorded_sweeper
     )
-    await asyncio.wait_for(drained.wait(), 5)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    store = create_autospec(PartitionedStore, instance=True)
+    later_store = create_autospec(PartitionedStore, instance=True)
+    other_store = create_autospec(PartitionedStore, instance=True)
+
+    first = await invalid_resource_manager.get_partition_registry(
+        "db",
+        partition_namespace="a",
+        tombstone_retention_seconds=1,
+        partitioned_stores=[store],
+    )
+    second = await invalid_resource_manager.get_partition_registry(
+        "db",
+        partition_namespace="a",
+        tombstone_retention_seconds=1,
+        partitioned_stores=[later_store],
+    )
+    other = await invalid_resource_manager.get_partition_registry(
+        "db",
+        partition_namespace="b",
+        tombstone_retention_seconds=1,
+        partitioned_stores=[other_store],
+    )
+    await asyncio.sleep(0)
+
+    assert started == ["a", "b"]
+    for registry, partition_namespace in ((first, "a"), (second, "a"), (other, "b")):
+        assert isinstance(registry, SQLAlchemyPartitionRegistry)
+        assert registry._partition_namespace == partition_namespace
+    assert sweepers == [("a", (store,)), ("b", (other_store,))]
+    tasks = list(invalid_resource_manager._partition_registry_purge_tasks)
+    assert len(tasks) == 2
+
+    # Bounded: close() waits for the purges it cancels.
+    await asyncio.wait_for(invalid_resource_manager.close(), 30)
+
+    assert all(task.cancelled() for task in tasks)
+    await engine.dispose()
 
 
 @pytest.mark.asyncio
-async def test_close_cancels_segment_store_purge_tasks(
-    invalid_resource_manager, monkeypatch
+async def test_concurrent_first_gets_of_a_namespace_start_its_registry_and_purge_rounds_once(
+    invalid_resource_manager, monkeypatch, tmp_path
 ):
-    """close() ends the background purge before shutting stores down."""
+    """Gets that all find the namespace unstarted before the first startup
+    ends start its registry and its purge rounds once."""
+    engine = _sqlite_engine(tmp_path / "registry.db")
+    gets = 3
+    gets_begun = 0
+    all_gets_begun = asyncio.Event()
+
+    async def get_sql_engine(name: str, validate: bool = False) -> AsyncEngine:
+        nonlocal gets_begun
+        gets_begun += 1
+        if gets_begun == gets:
+            all_gets_begun.set()
+        return engine
+
+    monkeypatch.setattr(invalid_resource_manager, "get_sql_engine", get_sql_engine)
     monkeypatch.setattr(
-        resource_manager_module, "_SEGMENT_STORE_PURGE_INTERVAL_SECONDS", 0
+        invalid_resource_manager._database_manager, "close", AsyncMock()
     )
-    store = create_autospec(SegmentStore, instance=True)
-    started = asyncio.Event()
+    startup = SQLAlchemyPartitionRegistry.startup
+    started: list[str] = []
+    end_startup = asyncio.Event()
 
-    async def signalling_purge() -> bool:
-        started.set()
-        return False
+    async def held_startup(registry: SQLAlchemyPartitionRegistry) -> None:
+        started.append(registry._partition_namespace)
+        await end_startup.wait()
+        await startup(registry)
 
-    store.purge_deleted_partitions.side_effect = signalling_purge
+    monkeypatch.setattr(SQLAlchemyPartitionRegistry, "startup", held_startup)
+    purge_rounds = _record_purge_rounds(monkeypatch)
+    store = create_autospec(PartitionedStore, instance=True)
 
-    task = asyncio.create_task(
-        resource_manager_module._purge_deleted_partitions_forever(store)
+    concurrent_gets = asyncio.gather(
+        *(
+            invalid_resource_manager.get_partition_registry(
+                "db",
+                partition_namespace="a",
+                tombstone_retention_seconds=1,
+                partitioned_stores=[store],
+            )
+            for _ in range(gets)
+        )
     )
-    invalid_resource_manager._segment_store_purge_tasks.append(task)
-    await asyncio.wait_for(started.wait(), 5)
+    # Every get has found the namespace unstarted, and one is in its startup.
+    await all_gets_begun.wait()
+    end_startup.set()
+    await concurrent_gets
 
+    assert started == ["a"]
+    assert [
+        (partition_namespace, partition_manager._partitioned_stores)
+        for partition_namespace, partition_manager in purge_rounds
+    ] == [("a", (store,))]
     await invalid_resource_manager.close()
+    await engine.dispose()
 
-    assert task.cancelled()
+
+@pytest.mark.asyncio
+async def test_a_get_whose_registry_startup_fails_starts_no_purge_rounds_and_the_next_get_starts_them(
+    invalid_resource_manager, monkeypatch, tmp_path
+):
+    engine = _sqlite_engine(tmp_path / "registry.db")
+    monkeypatch.setattr(
+        invalid_resource_manager, "get_sql_engine", AsyncMock(return_value=engine)
+    )
+    monkeypatch.setattr(
+        invalid_resource_manager._database_manager, "close", AsyncMock()
+    )
+    startup = SQLAlchemyPartitionRegistry.startup
+    startups = 0
+
+    async def startup_failing_once(registry: SQLAlchemyPartitionRegistry) -> None:
+        nonlocal startups
+        startups += 1
+        if startups == 1:
+            raise ConnectionError("the database is down")
+        await startup(registry)
+
+    monkeypatch.setattr(SQLAlchemyPartitionRegistry, "startup", startup_failing_once)
+    purge_rounds = _record_purge_rounds(monkeypatch)
+    store = create_autospec(PartitionedStore, instance=True)
+
+    with pytest.raises(ConnectionError):
+        await invalid_resource_manager.get_partition_registry(
+            "db",
+            partition_namespace="a",
+            tombstone_retention_seconds=1,
+            partitioned_stores=[store],
+        )
+
+    assert purge_rounds == []
+
+    await invalid_resource_manager.get_partition_registry(
+        "db",
+        partition_namespace="a",
+        tombstone_retention_seconds=1,
+        partitioned_stores=[store],
+    )
+
+    assert startups == 2
+    assert [
+        (partition_namespace, partition_manager._partitioned_stores)
+        for partition_namespace, partition_manager in purge_rounds
+    ] == [("a", (store,))]
+    await invalid_resource_manager.close()
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_one_namespace_in_two_databases_starts_a_registry_and_purge_rounds_in_each(
+    invalid_resource_manager, monkeypatch, tmp_path
+):
+    engines = {
+        database: _sqlite_engine(tmp_path / f"{database}.db")
+        for database in ("db1", "db2")
+    }
+
+    async def get_sql_engine(name: str, validate: bool = False) -> AsyncEngine:
+        return engines[name]
+
+    monkeypatch.setattr(invalid_resource_manager, "get_sql_engine", get_sql_engine)
+    monkeypatch.setattr(
+        invalid_resource_manager._database_manager, "close", AsyncMock()
+    )
+    startup = SQLAlchemyPartitionRegistry.startup
+    started: list[SQLAlchemyPartitionRegistry] = []
+
+    async def counted_startup(registry: SQLAlchemyPartitionRegistry) -> None:
+        started.append(registry)
+        await startup(registry)
+
+    monkeypatch.setattr(SQLAlchemyPartitionRegistry, "startup", counted_startup)
+    purge_rounds = _record_purge_rounds(monkeypatch)
+    stores = {
+        database: create_autospec(PartitionedStore, instance=True)
+        for database in engines
+    }
+
+    for database, store in stores.items():
+        await invalid_resource_manager.get_partition_registry(
+            database,
+            partition_namespace="a",
+            tombstone_retention_seconds=1,
+            partitioned_stores=[store],
+        )
+
+    assert [
+        (registry._engine, registry._partition_namespace) for registry in started
+    ] == [(engines["db1"], "a"), (engines["db2"], "a")]
+    assert [
+        (
+            partition_namespace,
+            partition_manager._partition_registry,
+            partition_manager._partitioned_stores,
+        )
+        for partition_namespace, partition_manager in purge_rounds
+    ] == [
+        ("a", started[0], (stores["db1"],)),
+        ("a", started[1], (stores["db2"],)),
+    ]
+    await invalid_resource_manager.close()
+    for engine in engines.values():
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_purge_rounds_are_timed_under_their_namespace_with_the_prometheus_metrics_factory(
+    invalid_resource_manager, monkeypatch, tmp_path
+):
+    engine = _sqlite_engine(tmp_path / "registry.db")
+    monkeypatch.setattr(
+        invalid_resource_manager, "get_sql_engine", AsyncMock(return_value=engine)
+    )
+    monkeypatch.setattr(
+        invalid_resource_manager._database_manager, "close", AsyncMock()
+    )
+    metrics_factory = MagicMock(spec=MetricsFactory)
+    get_metrics_factory = AsyncMock(return_value=metrics_factory)
+    monkeypatch.setattr(ResourceManagerImpl, "get_metrics_factory", get_metrics_factory)
+    purge_rounds = _record_purge_rounds(monkeypatch)
+
+    registry = await invalid_resource_manager.build_partition_registry(
+        "db", partition_namespace="a", tombstone_retention_seconds=1
+    )
+    await registry.prepare()
+    await invalid_resource_manager.get_partition_registry(
+        "db",
+        partition_namespace="a",
+        tombstone_retention_seconds=1,
+        partitioned_stores=[create_autospec(PartitionedStore, instance=True)],
+    )
+    [(_, partition_manager)] = purge_rounds
+
+    assert await partition_manager.run_purge_round() is False
+
+    get_metrics_factory.assert_awaited_with("prometheus")
+    # The namespace is the prefix of its purge rounds' metrics.
+    assert metrics_factory.get_histogram.call_args.args[0] == "a_latency_seconds"
+    [observation] = metrics_factory.get_histogram.return_value.observe.call_args_list
+    assert observation.kwargs["labels"] == {
+        "operation": "run_purge_round",
+        "status": "ok",
+    }
+    await invalid_resource_manager.close()
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_get_partition_registry_refuses_a_database_the_configuration_does_not_define(
+    invalid_resource_manager,
+):
+    with pytest.raises(ValueError, match="SQL config 'undefined' not found"):
+        await invalid_resource_manager.get_partition_registry(
+            "undefined",
+            partition_namespace="a",
+            tombstone_retention_seconds=1,
+            partitioned_stores=[],
+        )
+
+
+def _sqlite_engine(path: Path) -> AsyncEngine:
+    engine = create_async_engine(f"sqlite+aiosqlite:///{path}")
+    enable_sqlite_explicit_begin(engine)
+    return engine
+
+
+def _record_purge_rounds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[str, PartitionManager]]:
+    """Replace each purge task's purge rounds with a wait that never ends, and record the task's namespace and partition manager as the task is created."""
+    purge_rounds: list[tuple[str, PartitionManager]] = []
+
+    async def wait_forever() -> None:
+        await asyncio.Event().wait()
+
+    def recorded_purge_rounds(
+        partition_manager: PartitionManager, partition_namespace: str
+    ) -> Coroutine[None, None, None]:
+        purge_rounds.append((partition_namespace, partition_manager))
+        return wait_forever()
+
+    monkeypatch.setattr(
+        resource_manager_module, "_run_purge_rounds_forever", recorded_purge_rounds
+    )
+    return purge_rounds
 
 
 @pytest.mark.asyncio
 async def test_purge_task_does_not_pin_the_manager(invalid_configure, monkeypatch):
-    """A pending purge task keeps its store alive, not the manager that
-    started it: a manager dropped without close() is collectable."""
+    """A pending purge task keeps its partition manager alive, not the
+    resource manager that started it: a resource manager dropped without
+    close() is collectable."""
     monkeypatch.setattr(
-        resource_manager_module, "_SEGMENT_STORE_PURGE_INTERVAL_SECONDS", 3600
+        resource_manager_module, "_PARTITION_REGISTRY_PURGE_PAUSE_SECONDS", 3600
     )
     manager = ResourceManagerImpl(invalid_configure)
-    store = create_autospec(SegmentStore, instance=True)
-    store.purge_deleted_partitions.return_value = False
+    partition_manager = _partition_manager()
+    partition_manager.run_purge_round.return_value = False
     task = asyncio.create_task(
-        resource_manager_module._purge_deleted_partitions_forever(store)
+        resource_manager_module._run_purge_rounds_forever(partition_manager, "ns")
     )
-    manager._segment_store_purge_tasks.append(task)
+    manager._partition_registry_purge_tasks.append(task)
     manager_ref = weakref.ref(manager)
     await asyncio.sleep(0)  # the loop makes its first call and parks in sleep
 

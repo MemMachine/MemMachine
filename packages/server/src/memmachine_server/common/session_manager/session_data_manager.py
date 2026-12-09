@@ -18,8 +18,13 @@ class SessionDataManager(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    async def create_tables(self) -> None:
-        """Create the necessary tables in the database."""
+    async def prepare(self) -> None:
+        """
+        Create the manager's durable resources, starting from none.
+
+        The caller runs it before the manager serves, while no other process
+        uses the manager. Run again on what it created, it changes nothing.
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -89,6 +94,7 @@ class SessionDataManager(ABC):
     async def get_sessions(
         self,
         filters: dict[str, PropertyValue | None] | None = None,
+        status: SessionStatus | None = None,
     ) -> list[str]:
         """Return a list of all session keys (optionally filtered)."""
         raise NotImplementedError

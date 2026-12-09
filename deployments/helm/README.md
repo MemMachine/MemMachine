@@ -44,7 +44,7 @@ postgres-pvc         neo4j-pvc              ← only if enabled: true
  postgresql/data)
 ```
 
-**Startup order**: Three `initContainers` (`wait-for-postgres`, `wait-for-neo4j`, `wait-for-qdrant`) use `busybox` + `nc` to poll TCP connectivity before the main container starts. The host/port probed are taken from `postgres.host`/`postgres.port` `neo4j.host`/`neo4j.port` and `qdrant.host`/`qdrant.port`, so they work for both in-cluster and external endpoints.
+**Startup order**: Three `initContainers` (`wait-for-postgres`, `wait-for-neo4j`, `wait-for-qdrant`) use `busybox` + `nc` to poll TCP connectivity before the main container starts. The host/port probed are taken from `postgres.host`/`postgres.port` `neo4j.host`/`neo4j.port` and `qdrant.host`/`qdrant.port`, so they work for both in-cluster and external endpoints. After them, a `prepare` init container runs `memmachine-server prepare`, and the main container starts only once it has succeeded.
 
 **Network model**: When deployed in-cluster, PostgreSQL and Neo4j are only reachable inside the cluster (ClusterIP). When `enabled: false`, MemMachine connects directly to the externally configured host. Only the MemMachine API is exposed externally via a NodePort.
 
@@ -129,7 +129,11 @@ episodic_memory:
   long_term_memory:
     embedder: default_embedder     # references resources.embedders.default_embedder
     reranker: my_reranker_id       # references resources.rerankers.my_reranker_id
-    vector_graph_store: db_neo4j   # references resources.databases.db_neo4j
+    backend: event                 # the default; backend: declarative instead
+                                   # wires vector_graph_store: db_neo4j
+    vector_store: event_vector_store  # references resources.databases.event_vector_store
+    segment_store: db_postgres     # references resources.databases.db_postgres
+    partition_registry: db_postgres  # references resources.databases.db_postgres
   short_term_memory:
     llm_model: default_model       # references resources.language_models.default_model
     message_capacity: 500
@@ -229,7 +233,7 @@ picks which, and the chart deploys only the store that choice needs:
 
 | `backend`     | Store deployed | `long_term_memory` wiring                            |
 |---------------|----------------|------------------------------------------------------|
-| `event` (default) | Qdrant     | `vector_store: event_vector_store`, `segment_store: db_postgres` |
+| `event` (default) | Qdrant     | `vector_store: event_vector_store`, `segment_store: db_postgres`, `partition_registry: db_postgres` |
 | `declarative` | Neo4j          | `vector_graph_store: db_neo4j`                        |
 
 ```bash
@@ -422,8 +426,35 @@ kubectl logs -n memmachine deployment/memmachine -f
 
 Access the API from outside the cluster:
 ```bash
-curl http://<node-ip>:31001/api/v2/health
+curl http://<node-ip>:31001/api/v2/ready
 ```
+
+### Health probes
+
+The readiness probe uses `/api/v2/ready`, which answers 503 while a required
+database does not answer, so Kubernetes stops routing requests to the pod
+until it recovers. A required database is one a default add or search on a
+new project reaches: the session and episode databases, the chosen long-term
+memory backend's store, and semantic memory's databases while semantic memory
+is enabled. With this chart's default configuration, every database it names
+is required. Any other database the configuration names, such as the other
+backend's store or the store of a disabled section, is checked and reported
+with `required: false`; while one of those fails the endpoint answers 200
+with status `degraded`, because every replica shares it and taking them all
+out of service would refuse requests that do not use it. A database that is
+only listed under `resources.databases` is not checked. Probes and scripts
+should act on the status code; the body says which database failed.
+
+The liveness probe uses `/api/v2/live`, which answers whenever the server
+runs, so a database outage does not restart the pod.
+
+> **Keeping chart 0.2.0 or earlier, or your own manifests, with a newer
+> image:** those probe liveness and readiness on `/api/v2/health`, a path
+> that image does not serve, so the pod never becomes ready and Kubernetes
+> keeps restarting it. Point the liveness probe at `/api/v2/live` and the
+> readiness probe at `/api/v2/ready`. Both paths need an image that serves
+> them, which an older image does not. The chart at this version is meant for
+> the image released with it.
 
 ---
 

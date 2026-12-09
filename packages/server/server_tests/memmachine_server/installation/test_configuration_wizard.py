@@ -275,9 +275,10 @@ def test_vector_store_prompt_accepts_milvus_override(
 
 @patch.object(ConfigurationWizard, "_qdrant_available", return_value=True)
 @patch.object(ConfigurationWizard, "_milvus_available", return_value=True)
+@patch.object(ConfigurationWizard, "_sqlite_vec_available", return_value=True)
 @patch("builtins.input")
 def test_vector_store_prompt_accepts_sqlite_vec_override(
-    mock_input, mock_milvus, mock_qdrant, conf_args
+    mock_input, mock_sqlite_vec, mock_milvus, mock_qdrant, conf_args
 ):
     conf_args.prompt = True
     mock_input.side_effect = ["sqlite_vec", "api_key_value"]
@@ -288,6 +289,43 @@ def test_vector_store_prompt_accepts_sqlite_vec_override(
     assert len(db_conf.qdrant_confs) == 0
     assert len(db_conf.milvus_confs) == 0
     assert len(db_conf.sqlite_vector_store_confs) == 0
+
+
+@patch.object(ConfigurationWizard, "_qdrant_available", return_value=False)
+@patch.object(ConfigurationWizard, "_milvus_available", return_value=False)
+@patch.object(ConfigurationWizard, "_sqlite_vec_available", return_value=False)
+@patch("builtins.input")
+def test_vector_store_prompt_rejects_sqlite_vec_without_its_extra(
+    mock_input, mock_sqlite_vec, mock_milvus, mock_qdrant, conf_args, caplog
+):
+    """sqlite_vec is offered only once the sqlite-vec extra is installed."""
+    conf_args.prompt = True
+    mock_input.side_effect = ["sqlite_vec", "sqlite_vector_store", "api_key_value"]
+    wizard = ConfigurationWizard(conf_args)
+    with caplog.at_level("INFO"):
+        assert wizard.vector_store_id == ConfigurationWizard.SQLITE_VECTOR_STORE_ID
+    assert "install memmachine-server[sqlite-vec]" in caplog.text
+    assert len(wizard.database_conf.sqlite_vec_vector_store_confs) == 0
+
+
+@pytest.mark.parametrize("bedrock_installed", [False, True])
+@patch("builtins.input")
+def test_bedrock_provider_names_its_extra_when_missing(
+    mock_input, bedrock_installed, conf_args, caplog
+):
+    conf_args.prompt = True
+    mock_input.side_effect = ["bedrock"]
+    wizard = ConfigurationWizard(conf_args)
+    with (
+        patch.object(
+            ConfigurationWizard, "_bedrock_available", return_value=bedrock_installed
+        ),
+        caplog.at_level("INFO"),
+    ):
+        wizard.model_provider  # noqa: B018
+
+    warned = 'pip install "memmachine-server[bedrock]"' in caplog.text
+    assert warned is not bedrock_installed
 
 
 @patch.object(ConfigurationWizard, "_qdrant_available", return_value=True)

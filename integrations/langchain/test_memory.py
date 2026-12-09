@@ -18,16 +18,24 @@ import requests
 # Test configuration
 TEST_BASE_URL = os.getenv("MEMORY_BACKEND_URL", "http://localhost:8080")
 TEST_TIMEOUT = 30  # seconds to wait for server
+# Above the 5 seconds the readiness check gives a store to answer: the answer
+# can take that long when a store hangs, so a shorter timeout would end this
+# request before the server answers.
+READY_TIMEOUT = 15
 
 
 def check_server_available() -> bool:
     """Check if MemMachine server is available."""
     try:
-        # Prefer v2 health endpoint; fallback to /health for older builds
-        urls_to_try = [f"{TEST_BASE_URL}/api/v2/health", f"{TEST_BASE_URL}/health"]
+        # Prefer the readiness endpoint; fall back to /api/v2/health, which
+        # older builds serve instead
+        urls_to_try = [
+            f"{TEST_BASE_URL}/api/v2/ready",
+            f"{TEST_BASE_URL}/api/v2/health",
+        ]
         for url in urls_to_try:
             try:
-                response = requests.get(url, timeout=5)
+                response = requests.get(url, timeout=READY_TIMEOUT)
                 if response.status_code == 200:
                     return True
             except Exception:

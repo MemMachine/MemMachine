@@ -26,12 +26,16 @@ ARG GPU="false"
 ARG SCM_VERSION="0.0.0"
 ENV SETUPTOOLS_SCM_PRETEND_VERSION=${SCM_VERSION}
 
+# Extras: the image is a shared server, so it installs the database and model
+# providers a deployment commonly uses: postgres, qdrant, milvus, bedrock and
+# cohere, plus gpu when GPU=true. Other extras are left out, such as sqlite-vec
+# and hnswlib, in-process stores suited only to single-user setups.
 # Install dependencies into a virtual environment, but NOT the project itself
 RUN --mount=type=cache,target=/root/.cache/uv \
     if [ "$GPU" = "true" ]; then \
-        uv sync --frozen --package memmachine-server --no-install-workspace --no-editable --no-dev --extra qdrant --extra gpu; \
+        uv sync --frozen --package memmachine-server --no-install-workspace --no-editable --no-dev --extra qdrant --extra milvus --extra postgres --extra bedrock --extra cohere --extra gpu; \
     else \
-        uv sync --frozen --package memmachine-server --no-install-workspace --no-editable --no-dev --extra qdrant; \
+        uv sync --frozen --package memmachine-server --no-install-workspace --no-editable --no-dev --extra qdrant --extra milvus --extra postgres --extra bedrock --extra cohere; \
     fi
 
 # Copy the application source code
@@ -40,9 +44,9 @@ COPY . /app
 # Install the project itself from the local source
 RUN --mount=type=cache,target=/root/.cache/uv \
     if [ "$GPU" = "true" ]; then \
-        uv sync --frozen --package memmachine-server --no-editable --no-dev --extra qdrant --extra gpu; \
+        uv sync --frozen --package memmachine-server --no-editable --no-dev --extra qdrant --extra milvus --extra postgres --extra bedrock --extra cohere --extra gpu; \
     else \
-        uv sync --frozen --package memmachine-server --no-editable --no-dev --extra qdrant; \
+        uv sync --frozen --package memmachine-server --no-editable --no-dev --extra qdrant --extra milvus --extra postgres --extra bedrock --extra cohere; \
     fi
 
 #

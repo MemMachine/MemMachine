@@ -12,6 +12,10 @@ from memmachine_server.common.errors import (
     SessionAlreadyExistsError,
     SessionNotFoundError,
 )
+from memmachine_server.common.partition_registry import (
+    PartitionCreateAttemptsExhaustedError,
+    PartitionPendingError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +87,8 @@ class RestError(HTTPException):
             InvalidNameError,
             InvalidArgumentError,
             ResourceNotReadyError,
+            PartitionPendingError,
+            PartitionCreateAttemptsExhaustedError,
         ]
         return any(isinstance(ex, err) for err in known_errors)
 

@@ -38,7 +38,10 @@ python -m pip install -r requirements.txt
 ```
 
 `requirements.txt` installs the local MemMachine packages used by these
-scripts plus `pandas` for `generate_scores.py`. `run_test.sh` checks for the
+scripts, with the server's `postgres` and `bedrock` extras that the sample
+configurations below use, plus `pandas` for `generate_scores.py`. A
+configuration with other providers needs their extras as well (see the
+install guide). `run_test.sh` checks for the
 required modules before starting any search run.
 
 Existing concurrency controls are exposed as named flags in `run_test.sh`:

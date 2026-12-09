@@ -315,6 +315,10 @@ async def test_request_chat_completion_raises_import_error_when_litellm_absent(
     lm = LiteLLMLanguageModel(model_params)
     with (
         patch.dict(sys.modules, {"litellm": None}),
+        patch(
+            "memmachine_server.common.optional_dependencies.missing_distributions",
+            return_value=["litellm"],
+        ),
         pytest.raises(ImportError, match="litellm is required"),
     ):
         await lm._request_chat_completion(

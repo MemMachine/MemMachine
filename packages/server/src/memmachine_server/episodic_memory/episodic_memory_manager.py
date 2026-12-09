@@ -1,7 +1,7 @@
 """Factory and manager for per-session episodic memory instances."""
 
 import asyncio
-from collections import defaultdict
+import weakref
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
@@ -22,6 +22,9 @@ from memmachine_server.common.session_manager.session_data_manager import (
     SessionDataManager,
 )
 from memmachine_server.episodic_memory.episodic_memory import EpisodicMemory
+from memmachine_server.episodic_memory.long_term_memory.service_locator import (
+    delete_long_term_memory_storage,
+)
 from memmachine_server.episodic_memory.service_locator import (
     episodic_memory_params_from_config,
 )
@@ -87,8 +90,10 @@ class EpisodicMemoryManager:
         self._resource_manager = params.resource_manager
         self._session_data_manager = params.session_data_manager
 
-        self._session_locks: defaultdict[str, rw_locks.AsyncRWLock] = defaultdict(
-            rw_locks.AsyncRWLock
+        # A session key's lock lives while a request holds or waits for it,
+        # so a key no request is using keeps no lock.
+        self._session_locks: weakref.WeakValueDictionary[str, rw_locks.AsyncRWLock] = (
+            weakref.WeakValueDictionary()
         )
         self._close_lock = rw_locks.AsyncRWLock()
         self._closed = False
@@ -139,10 +144,10 @@ class EpisodicMemoryManager:
         async with self._close_lock.read_lock():
             if self._closed:
                 raise EpisodicMemoryManagerClosedError
-            async with self._session_locks[session_key].read_lock():
+            async with self._session_lock(session_key).read_lock():
                 instance = await self._instance_cache.get(session_key)
             if instance is None:
-                async with self._session_locks[session_key].write_lock():
+                async with self._session_lock(session_key).write_lock():
                     # Check if the instance is in the cache and in use
                     instance = await self._instance_cache.get(session_key)
                     if instance is None:
@@ -205,7 +210,7 @@ class EpisodicMemoryManager:
         async with self._close_lock.read_lock():
             if self._closed:
                 raise EpisodicMemoryManagerClosedError
-            async with self._session_locks[session_key].write_lock():
+            async with self._session_lock(session_key).write_lock():
                 await self._session_data_manager.create_or_validate_session(
                     session_key,
                     config,
@@ -250,10 +255,10 @@ class EpisodicMemoryManager:
         async with self._close_lock.read_lock():
             if self._closed:
                 raise EpisodicMemoryManagerClosedError
-            async with self._session_locks[session_key].read_lock():
+            async with self._session_lock(session_key).read_lock():
                 instance = await self._instance_cache.get(session_key)
             if instance is None:
-                async with self._session_locks[session_key].write_lock():
+                async with self._session_lock(session_key).write_lock():
                     # Check if the instance is in the cache
                     instance = await self._instance_cache.get(session_key)
                     if instance is None:
@@ -314,7 +319,7 @@ class EpisodicMemoryManager:
         async with self._close_lock.read_lock():
             if self._closed:
                 raise EpisodicMemoryManagerClosedError
-            async with self._session_locks[session_key].write_lock():
+            async with self._session_lock(session_key).write_lock():
                 # Check if the instance is in the cache and in use
                 ref_count = await self._instance_cache.get_ref_count(session_key)
                 if ref_count > 0:
@@ -323,19 +328,17 @@ class EpisodicMemoryManager:
                 if instance:
                     await self._instance_cache.release_ref(session_key)
                 await self._instance_cache.erase(session_key)
-                if instance is None:
-                    # Open it
-                    session_info = await self.get_session_info(session_key)
-                    if session_info is None:
-                        raise SessionNotFoundError(session_key)
-
-                    params = await episodic_memory_params_from_config(
-                        session_info.episode_memory_conf,
+                if instance is not None:
+                    await instance.close()
+                session_info = await self.get_session_info(session_key)
+                if session_info is None:
+                    raise SessionNotFoundError(session_key)
+                conf = session_info.episode_memory_conf
+                if conf.long_term_memory:
+                    await delete_long_term_memory_storage(
+                        conf.long_term_memory,
                         self._resource_manager,
                     )
-                    instance = EpisodicMemory(params)
-                await instance.delete_session_episodes()
-                await instance.close()
 
     async def get_episodic_memory_keys(
         self,
@@ -371,7 +374,7 @@ class EpisodicMemoryManager:
         async with self._close_lock.read_lock():
             if self._closed:
                 raise EpisodicMemoryManagerClosedError
-            async with self._session_locks[session_key].write_lock():
+            async with self._session_lock(session_key).write_lock():
                 ref_count = await self._instance_cache.get_ref_count(session_key)
                 if ref_count < 0:
                     return
@@ -382,6 +385,14 @@ class EpisodicMemoryManager:
                     await instance.close()
                     await self._instance_cache.release_ref(session_key)
                 await self._instance_cache.erase(session_key)
+
+    def _session_lock(self, session_key: str) -> rw_locks.AsyncRWLock:
+        """Return the lock of a session key, creating it when no request holds or waits for one."""
+        lock = self._session_locks.get(session_key)
+        if lock is None:
+            lock = rw_locks.AsyncRWLock()
+            self._session_locks[session_key] = lock
+        return lock
 
     async def close(self) -> None:
         """Close all open episodic memory instances and the session storage."""

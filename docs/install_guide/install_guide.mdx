@@ -53,6 +53,23 @@ A. Run the following command in your terminal:
 ```sh
 pip install memmachine-server[gpu]
 ```
+ - For a distributed deployment, use PostgreSQL with Milvus or Qdrant: `pip install "memmachine-server[postgres,milvus]"` or `pip install "memmachine-server[postgres,qdrant]"`. A plain `pip install memmachine-server` covers only the configuration wizard's defaults. Each other provider needs its extra:
+
+| Provider | Extra |
+|---|---|
+| PostgreSQL databases and pgvector semantic memory | `postgres` |
+| AWS Bedrock language models, embedders and rerankers | `bedrock` |
+| Cohere rerankers | `cohere` |
+| sqlite-vec vector store | `sqlite-vec` |
+| Qdrant vector store | `qdrant` |
+| Milvus vector store or Zilliz Cloud | `milvus` |
+| NebulaGraph | `nebula` |
+| LiteLLM language models | `litellm` |
+| hnswlib search engine for SQLiteVectorStore | `hnswlib` |
+| sentence-transformers embedders and cross-encoder rerankers | `gpu` |
+
+A provider whose extra is missing fails with an error naming the extra to install.
+
 B. Next, install dependencies from NLTK through the following MemMachine command:
 ```sh
 memmachine-nltk-setup
@@ -337,13 +354,15 @@ resources:
 
 You're ready to go! Run these commands from the directory where you've installed MemMachine.
 
-First, you need to sync the profile schema. This is a **one-time** command that must be run before the very first time you start the server.
+First, create the schema of the databases your configuration names. Run this once the databases are up, before starting the server:
 
 ```
-memmachine-sync-profile-schema
+memmachine-server prepare
 ```
 
-Now you can start the MemMachine server. If you have run MemMachine before, you can skip the sync step and go straight to this command:
+Upgrading databases from a release before `memmachine-server prepare` existed is not supported: start from new databases.
+
+Now you can start the MemMachine server:
 
 ```
 memmachine-server
