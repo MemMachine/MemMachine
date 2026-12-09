@@ -300,7 +300,7 @@ def test_cohere_additional_body_parameters_reject_non_json_values(parameters_yam
         )
 
 
-@pytest.mark.parametrize("query_template", ["", "Question:", "Question: {}"])
+@pytest.mark.parametrize("query_template", ["", "Question:", "Question: {{query}}"])
 def test_cohere_query_template_requires_query_placeholder(query_template):
     with pytest.raises(ValidationError, match=r"query_template must contain \{query\}"):
         CohereRerankerConf(
@@ -309,9 +309,7 @@ def test_cohere_query_template_requires_query_placeholder(query_template):
         )
 
 
-@pytest.mark.parametrize(
-    "document_template", ["", "Memory:", "Memory: {}", "Memory: {query}"]
-)
+@pytest.mark.parametrize("document_template", ["", "Memory:", "Memory: {{document}}"])
 def test_cohere_document_template_requires_document_placeholder(document_template):
     with pytest.raises(
         ValidationError, match=r"document_template must contain \{document\}"
@@ -320,3 +318,62 @@ def test_cohere_document_template_requires_document_placeholder(document_templat
             cohere_key=SecretStr("test-cohere-key"),
             document_template=document_template,
         )
+
+
+@pytest.mark.parametrize(
+    ("field_name", "template", "written"),
+    [
+        ("query_template", "Question: {}", "{}"),
+        ("query_template", "Question: {0}", "{0}"),
+        ("query_template", "Question: {Query}", "{Query}"),
+        ("query_template", "Question: {query} {document}", "{document}"),
+        ("query_template", "Question: {query!r}", "{query!r}"),
+        ("query_template", "Question: {query:>10}", "{query:>10}"),
+        ("query_template", "Question: {query.upper}", "{query.upper}"),
+        ("query_template", "Question: {query[0]}", "{query[0]}"),
+        ("query_template", '{"task": "memory search"} {query}', '{"task"'),
+        ("document_template", "Memory: {}", "{}"),
+        ("document_template", "Memory: {query}", "{query}"),
+        ("document_template", "Memory: {document!s}", "{document!s}"),
+    ],
+)
+def test_cohere_templates_reject_other_fields(field_name, template, written):
+    placeholder = field_name.removesuffix("_template")
+    with pytest.raises(
+        ValidationError,
+        match=(
+            rf"{field_name} can contain only the field \{{{placeholder}\}}, "
+            rf"not {re.escape(written)}"
+        ),
+    ):
+        CohereRerankerConf(
+            cohere_key=SecretStr("test-cohere-key"), **{field_name: template}
+        )
+
+
+@pytest.mark.parametrize(
+    ("field_name", "template"),
+    [
+        ("query_template", "Question: {query"),
+        ("query_template", "Question: {query} }"),
+        ("document_template", "{ Memory: {document}"),
+    ],
+)
+def test_cohere_templates_reject_unescaped_braces(field_name, template):
+    with pytest.raises(
+        ValidationError, match=rf"{field_name} is not a valid template .*\{{\{{"
+    ):
+        CohereRerankerConf(
+            cohere_key=SecretStr("test-cohere-key"), **{field_name: template}
+        )
+
+
+def test_cohere_templates_accept_escaped_braces():
+    cohere_conf = CohereRerankerConf(
+        cohere_key=SecretStr("test-cohere-key"),
+        query_template='{{"task": "memory search"}} {query}',
+        document_template="{{memory}} {document} {{}}",
+    )
+
+    assert cohere_conf.query_template == '{{"task": "memory search"}} {query}'
+    assert cohere_conf.document_template == "{{memory}} {document} {{}}"

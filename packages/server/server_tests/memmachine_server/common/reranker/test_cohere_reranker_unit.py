@@ -164,7 +164,7 @@ async def test_additional_body_parameters_sent_as_request_options(client):
         ),
         # The template applies to the "." that replaces a blank query.
         ("  ", "Instruct: memory search\nQuery: ."),
-        # Placeholders and braces in the query are not expanded.
+        # Fields and braces in the query are inserted as they are.
         ("{query} {} {0}", "Instruct: memory search\nQuery: {query} {} {0}"),
     ],
 )
@@ -185,14 +185,14 @@ async def test_query_template_renders_query(client, query, expected_query):
 
 
 @pytest.mark.asyncio
-async def test_query_template_replaces_every_placeholder_and_keeps_other_braces(
+async def test_query_template_fills_every_placeholder_and_unescapes_braces(
     client,
 ):
     reranker = CohereReranker(
         CohereRerankerParams(
             client=client,
             model="rerank-v3.5",
-            query_template='{"task": "memory search"} {query} / {query}',
+            query_template='{{"task": "memory search"}} {query} / {query}',
         )
     )
 
@@ -211,14 +211,14 @@ async def test_document_template_renders_each_document():
         CohereRerankerParams(
             client=client,
             model="rerank-v3.5",
-            document_template='{"source": "memory"} {document} / {document}',
+            document_template='{{"source": "memory"}} {document} / {document}',
         )
     )
 
     scores = await reranker.score("query", ["a", "{document} {}", ""])
 
     # Scores map back to the original candidates, and every candidate,
-    # blank or holding placeholders, is rendered the same way.
+    # blank or holding fields and braces, is rendered the same way.
     assert scores == [0.2, 0.9, 0.5]
     client.rerank.assert_awaited_once_with(
         model="rerank-v3.5",

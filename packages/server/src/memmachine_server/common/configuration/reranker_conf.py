@@ -1,6 +1,7 @@
 """Reranker configuration models."""
 
 import json
+import string
 from typing import ClassVar, Self
 from urllib.parse import urlparse
 
@@ -28,6 +29,39 @@ _COHERE_RESERVED_BODY_PARAMETERS = {
     "documents": "it would replace the documents; set document_template to change them",
     "top_n": "it would drop candidates, but every candidate needs a score",
 }
+
+
+def _validate_template(field_name: str, template: str, placeholder: str) -> None:
+    """Ensure a str.format template has the placeholder and no other field."""
+    try:
+        fields = [
+            (name, conversion, format_spec)
+            for _, name, format_spec, conversion in string.Formatter().parse(template)
+            if name is not None
+        ]
+    except ValueError as e:
+        raise ValueError(
+            f"{field_name} is not a valid template ({e}); "
+            f"write a literal brace as {{{{ or }}}}: {field_name}={template!r}"
+        ) from e
+    for name, conversion, format_spec in fields:
+        if name != placeholder or conversion is not None or format_spec:
+            written = (
+                "{"
+                + name
+                + (f"!{conversion}" if conversion is not None else "")
+                + (f":{format_spec}" if format_spec else "")
+                + "}"
+            )
+            raise ValueError(
+                f"{field_name} can contain only the field {{{placeholder}}}, "
+                f"not {written}; write a literal brace as {{{{ or }}}}: "
+                f"{field_name}={template!r}"
+            )
+    if not fields:
+        raise ValueError(
+            f"{field_name} must contain {{{placeholder}}}: {field_name}={template!r}"
+        )
 
 
 class BM25RerankerConf(YamlSerializableMixin):
@@ -99,14 +133,16 @@ class CohereRerankerConf(YamlSerializableMixin):
         default=None,
         description=(
             "Template for the query text sent to the rerank API, "
-            "in which each {query} is replaced with the query"
+            "filled with str.format: {query} is the query, "
+            "and a literal brace is written {{ or }}"
         ),
     )
     document_template: str | None = Field(
         default=None,
         description=(
             "Template for the text of each document sent to the rerank API, "
-            "in which each {document} is replaced with the document"
+            "filled with str.format: {document} is the document, "
+            "and a literal brace is written {{ or }}"
         ),
     )
 
@@ -143,21 +179,17 @@ class CohereRerankerConf(YamlSerializableMixin):
     @field_validator("query_template")
     @classmethod
     def validate_query_template(cls, v: str | None) -> str | None:
-        """Ensure the template includes the query."""
-        if v is not None and "{query}" not in v:
-            raise ValueError(
-                f"query_template must contain {{query}}: query_template={v!r}"
-            )
+        """Ensure the template has {query} and no other field."""
+        if v is not None:
+            _validate_template("query_template", v, "query")
         return v
 
     @field_validator("document_template")
     @classmethod
     def validate_document_template(cls, v: str | None) -> str | None:
-        """Ensure the template includes the document."""
-        if v is not None and "{document}" not in v:
-            raise ValueError(
-                f"document_template must contain {{document}}: document_template={v!r}"
-            )
+        """Ensure the template has {document} and no other field."""
+        if v is not None:
+            _validate_template("document_template", v, "document")
         return v
 
 

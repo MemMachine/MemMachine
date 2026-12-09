@@ -35,14 +35,14 @@ class CohereRerankerParams(BaseModel):
         None,
         description=(
             "Template for the query text sent to the rerank API, "
-            "in which each {query} is replaced with the query."
+            "filled with str.format: {query} is the query."
         ),
     )
     document_template: str | None = Field(
         None,
         description=(
             "Template for the text of each document sent to the rerank API, "
-            "in which each {document} is replaced with the document."
+            "filled with str.format: {document} is the document."
         ),
     )
 
@@ -69,13 +69,11 @@ class CohereReranker(Reranker):
         if all(not candidate.strip() for candidate in candidates):
             return [0.0] * len(candidates)
 
-        # Plain replacement, not str.format, so other braces in a template
-        # need no escaping and the query and documents are inserted verbatim.
         if self._query_template is not None:
-            query = self._query_template.replace("{query}", query)
+            query = self._query_template.format(query=query)
         documents = (
             [
-                self._document_template.replace("{document}", candidate)
+                self._document_template.format(document=candidate)
                 for candidate in candidates
             ]
             if self._document_template is not None
