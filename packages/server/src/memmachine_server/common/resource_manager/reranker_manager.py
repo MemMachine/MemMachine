@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import re
 from collections.abc import Callable
 from typing import Protocol, runtime_checkable
@@ -188,7 +189,36 @@ class RerankerManager(BaseResourceManager[Reranker]):
 
         conf = self.conf.cross_encoder[name]
 
-        cross_encoder = CrossEncoder(conf.model_name)
+        # CrossEncoder writes into some of the dicts it is given, such as
+        # config_kwargs, so it gets a copy and the configuration isn't changed.
+        cross_encoder = CrossEncoder(
+            conf.model_name, **copy.deepcopy(conf.cross_encoder_kwargs)
+        )
+
+        # The reranker applies only the default prompt, so another prompt set
+        # here is never used, even an empty one. It is most likely a misspelled
+        # prompt name, which would leave the model's own prompt, if it has one,
+        # in place without an error.
+        prompts = conf.cross_encoder_kwargs.get("prompts")
+        if isinstance(prompts, dict):
+            default_prompt_name = cross_encoder.default_prompt_name
+            unused_prompt_names = sorted(
+                prompt_name
+                for prompt_name in prompts
+                if prompt_name != default_prompt_name
+            )
+            if unused_prompt_names:
+                applied = (
+                    f"the default prompt {default_prompt_name!r}"
+                    if default_prompt_name
+                    else "no prompt, since default_prompt_name is empty or unset"
+                )
+                raise ValueError(
+                    f"Cross-encoder reranker '{name}' would never use the prompts "
+                    f"{unused_prompt_names}: it applies only {applied}. Fix the "
+                    "prompt's name, set default_prompt_name to it, or remove it."
+                )
+
         self._rerankers[name] = CrossEncoderReranker(
             CrossEncoderRerankerParams(
                 cross_encoder=cross_encoder, max_input_length=conf.max_input_length

@@ -2421,7 +2421,7 @@ requires-dist = [
     { name = "qdrant-client", marker = "extra == 'qdrant'", specifier = ">=1.17.0" },
     { name = "rank-bm25", specifier = ">=0.2.2" },
     { name = "requests", specifier = ">=2.32.2" },
-    { name = "sentence-transformers", marker = "extra == 'gpu'", specifier = ">=5.1.0" },
+    { name = "sentence-transformers", marker = "extra == 'gpu'", specifier = ">=5.4.0" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.43" },
     { name = "sqlite-vec", marker = "extra == 'sqlite-vec'", specifier = ">=0.1.9" },
     { name = "starlette", specifier = ">=0.48.0" },

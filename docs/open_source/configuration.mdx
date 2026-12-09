@@ -664,6 +664,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
     | `config`          | A dictionary containing provider-specific configuration.             | *Required*               |
     | `config.reranker_ids` | List of reranker IDs to combine for `rrf-hybrid`.                | *Required for rrf-hybrid*|
     | `config.model_name`| Model name for `cross-encoder`.                                     | Depends on provider |
+    | `config.cross_encoder_kwargs` | Keyword arguments for sentence-transformers' `CrossEncoder` in `cross-encoder`, such as `prompts`, `default_prompt_name`, `max_length`, or `model_kwargs`. It can't contain `model_name_or_path` or `model_name` (set `config.model_name` instead), or `activation_fn` (or its old name, `default_activation_function`), `modules`, or `model_card_data`, which take Python objects. | Empty |
     | `config.embedder_id`| ID of an embedder for `embedder` reranker.                         | *Required for embedder*  |
     | `config.region`   | AWS region for Bedrock.                                              | *Required for Bedrock*   |
     | `config.aws_access_key_id` | AWS access key ID for Bedrock.                              | *Required for Bedrock*   |
@@ -736,6 +737,22 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
     ```
 
     A score template that places the document first gives the other order.
+
+    **Cross-encoder prompts:** a `cross-encoder` reranker passes `config.cross_encoder_kwargs` to sentence-transformers' `CrossEncoder` when it loads the model, so it can set the model's prompts. `prompts` maps each prompt name to its text, and `default_prompt_name` picks the prompt applied to every search. For a model that reads plain text, the prompt is put before the query. For a model with a chat template, such as Qwen3-Reranker, it is passed as the system message, which Qwen3-Reranker's template reads as its instruction. Set a prompt only for a model whose model card says it takes an instruction: other models weren't trained to read one, and it can make their ranking worse. Some models ship their own prompts: `Qwen/Qwen3-Reranker-0.6B` ships a `query` prompt with the web-search instruction and applies it by default, so setting `query` replaces the instruction:
+
+    ```yaml
+    resources:
+      rerankers:
+        memory_search:
+          provider: "cross-encoder"
+          config:
+            model_name: "Qwen/Qwen3-Reranker-0.6B"
+            cross_encoder_kwargs:
+              prompts:
+                query: "Given a question, retrieve the memories that answer it"
+    ```
+
+    A reranker applies only its default prompt. So that a misspelled prompt name can't leave the model's own prompt in place, a reranker fails to load, with an error that names the prompt, when a prompt you set isn't the default one, even an empty one. Each `cross-encoder` reranker loads its own copy of the model, so two rerankers with different prompts need the model's memory twice.
 
   </Accordion>
 </AccordionGroup>

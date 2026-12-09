@@ -1,3 +1,5 @@
+import copy
+import importlib
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock
@@ -254,6 +256,171 @@ async def test_build_cross_encoder_rerankers(reranker_manager):
     assert reranker_manager.has_reranker("ce_ranker_id")
     reranker = reranker_manager.get_reranker("ce_ranker_id")
     assert reranker is not None
+
+
+def _install_fake_cross_encoder(monkeypatch) -> list:
+    """Replace CrossEncoder with a fake that records its arguments.
+
+    Like Qwen/Qwen3-Reranker-0.6B, the fake model ships a default prompt named
+    "query", which default_prompt_name overrides.
+    """
+    from sentence_transformers import CrossEncoder
+
+    # Import the reranker module before the patch, so that the class it checks
+    # instances against is the real CrossEncoder, which the fake subclasses.
+    importlib.import_module("memmachine_server.common.reranker.cross_encoder_reranker")
+
+    calls = []
+
+    class FakeCrossEncoder(CrossEncoder):
+        def __init__(self, *args, **kwargs):
+            calls.append((args, copy.deepcopy(kwargs)))
+            # CrossEncoder writes max_length into processor_kwargs.
+            if "processor_kwargs" in kwargs:
+                kwargs["processor_kwargs"]["model_max_length"] = kwargs["max_length"]
+            default_prompt_name = kwargs.get("default_prompt_name")
+            object.__setattr__(
+                self,
+                "default_prompt_name",
+                "query" if default_prompt_name is None else default_prompt_name,
+            )
+
+    monkeypatch.setattr("sentence_transformers.CrossEncoder", FakeCrossEncoder)
+    return calls
+
+
+def _cross_encoder_reranker_manager(
+    cross_encoder_kwargs: dict,
+) -> tuple[RerankersConf, RerankerManager]:
+    conf = RerankersConf(
+        cross_encoder={
+            "ce_ranker_id": CrossEncoderRerankerConf(
+                model_name="Qwen/Qwen3-Reranker-0.6B",
+                cross_encoder_kwargs=cross_encoder_kwargs,
+            ),
+        },
+    )
+    reranker_manager = RerankerManager(
+        conf=conf,
+        embedder_factory=cast(EmbedderFactory, FakeEmbedderFactory()),
+    )
+    return conf, reranker_manager
+
+
+@requires_sentence_transformers
+@pytest.mark.parametrize(
+    "cross_encoder_kwargs",
+    [
+        {},
+        {
+            "prompts": {"query": "Find memories: "},
+            "default_prompt_name": "query",
+            "max_length": 512,
+            "processor_kwargs": {"padding_side": "left"},
+        },
+    ],
+)
+@pytest.mark.asyncio
+async def test_build_cross_encoder_reranker_passes_cross_encoder_kwargs(
+    monkeypatch, cross_encoder_kwargs
+):
+    calls = _install_fake_cross_encoder(monkeypatch)
+    conf, reranker_manager = _cross_encoder_reranker_manager(cross_encoder_kwargs)
+
+    await reranker_manager.get_reranker("ce_ranker_id")
+
+    # CrossEncoder gets exactly the configured arguments, so without
+    # cross_encoder_kwargs, the model is built as before.
+    assert calls == [(("Qwen/Qwen3-Reranker-0.6B",), cross_encoder_kwargs)]
+    assert (
+        conf.cross_encoder["ce_ranker_id"].cross_encoder_kwargs == cross_encoder_kwargs
+    )
+
+
+@requires_sentence_transformers
+@pytest.mark.parametrize(
+    ("cross_encoder_kwargs", "error"),
+    [
+        # A misspelled name adds a prompt next to the model's own "query" one.
+        (
+            {"prompts": {"qeury": "Find memories."}},
+            (
+                r"never use the prompts \['qeury'\]: "
+                r"it applies only the default prompt 'query'"
+            ),
+        ),
+        (
+            {"prompts": {"memory": "Find memories.", "query": "Find memories."}},
+            r"never use the prompts \['memory'\]: ",
+        ),
+        (
+            {"prompts": {"query": "Find memories."}, "default_prompt_name": ""},
+            r"never use the prompts \['query'\]: it applies only no prompt",
+        ),
+        # An empty prompt with a misspelled name, meant to switch the model's own
+        # prompt off, is never used either.
+        ({"prompts": {"qeury": ""}}, r"never use the prompts \['qeury'\]: "),
+        # An empty default prompt replaces the model's own one.
+        ({"prompts": {"query": ""}}, None),
+        (
+            {"prompts": {"memory": "Find memories."}, "default_prompt_name": "memory"},
+            None,
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_build_cross_encoder_reranker_rejects_prompts_it_never_uses(
+    monkeypatch, cross_encoder_kwargs, error
+):
+    _install_fake_cross_encoder(monkeypatch)
+    _, reranker_manager = _cross_encoder_reranker_manager(cross_encoder_kwargs)
+
+    if error is None:
+        await reranker_manager.get_reranker("ce_ranker_id")
+    else:
+        with pytest.raises(ValueError, match=error):
+            await reranker_manager.get_reranker("ce_ranker_id")
+        assert not reranker_manager.has_reranker("ce_ranker_id")
+
+
+@requires_sentence_transformers
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_cross_encoder_reranker_puts_prompt_before_query():
+    model_name = "cross-encoder/ms-marco-MiniLM-L6-v2"
+    prompt = "Given a question, retrieve the memories that answer it: "
+    reranker_manager = RerankerManager(
+        conf=RerankersConf(
+            cross_encoder={
+                "plain": CrossEncoderRerankerConf(model_name=model_name),
+                "prompted": CrossEncoderRerankerConf(
+                    model_name=model_name,
+                    cross_encoder_kwargs={
+                        "prompts": {"memory_search": prompt},
+                        "default_prompt_name": "memory_search",
+                    },
+                ),
+            },
+        ),
+        embedder_factory=cast(EmbedderFactory, FakeEmbedderFactory()),
+    )
+    plain = await reranker_manager.get_reranker("plain")
+    prompted = await reranker_manager.get_reranker("prompted")
+
+    query = "When is Alice's trip to Kyoto?"
+    candidates = [
+        "Kyoto is a city famous for its temples.",
+        "Alice booked a hotel in Kyoto for May 10.",
+    ]
+    prompted_scores = await prompted.score(query, candidates)
+
+    # A model that reads plain text pairs gets the prompt before the query.
+    assert prompted_scores == pytest.approx(
+        await plain.score(prompt + query, candidates), abs=1e-5
+    )
+    assert prompted_scores != pytest.approx(
+        await plain.score(query, candidates), abs=1e-5
+    )
 
 
 @pytest.mark.asyncio

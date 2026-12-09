@@ -193,6 +193,26 @@ class CohereRerankerConf(YamlSerializableMixin):
         return v
 
 
+# The reranker builds CrossEncoder(model_name, **cross_encoder_kwargs). These
+# arguments would pass the model a second time, or take a Python object.
+_PYTHON_OBJECT_ARGUMENT = "it takes a Python object, which a config file can't give"
+_CROSS_ENCODER_RESERVED_KWARGS = {
+    "model_name_or_path": (
+        "the reranker already passes model_name as the model; set model_name instead"
+    ),
+    "model_name": (
+        "CrossEncoder reads it as model_name_or_path, which the reranker already "
+        "passes; set model_name outside cross_encoder_kwargs instead"
+    ),
+    "activation_fn": _PYTHON_OBJECT_ARGUMENT,
+    "default_activation_function": (
+        f"CrossEncoder reads it as activation_fn, and {_PYTHON_OBJECT_ARGUMENT}"
+    ),
+    "modules": _PYTHON_OBJECT_ARGUMENT,
+    "model_card_data": _PYTHON_OBJECT_ARGUMENT,
+}
+
+
 class CrossEncoderRerankerConf(YamlSerializableMixin):
     """Parameters for CrossEncoderReranker."""
 
@@ -206,6 +226,26 @@ class CrossEncoderRerankerConf(YamlSerializableMixin):
         description="Maximum input length for the model (in Unicode code points)",
         gt=0,
     )
+    cross_encoder_kwargs: dict[str, JsonValue] = Field(
+        default_factory=dict,
+        description=(
+            "Keyword arguments for sentence-transformers' CrossEncoder, "
+            "such as prompts and default_prompt_name"
+        ),
+    )
+
+    @field_validator("cross_encoder_kwargs")
+    @classmethod
+    def validate_cross_encoder_kwargs(
+        cls, v: dict[str, JsonValue]
+    ) -> dict[str, JsonValue]:
+        """Reject arguments that would pass the model again or take a Python object."""
+        for key, reason in _CROSS_ENCODER_RESERVED_KWARGS.items():
+            if key in v:
+                raise ValueError(
+                    f"cross_encoder_kwargs must not contain {key!r}: {reason}"
+                )
+        return v
 
 
 class EmbedderRerankerConf(YamlSerializableMixin):
