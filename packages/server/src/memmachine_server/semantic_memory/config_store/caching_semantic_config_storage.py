@@ -158,6 +158,7 @@ class CachingSemanticConfigStorage(SemanticConfigStorage):
             description=description,
         )
         await self._invalidate_set_id_config(set_id)
+        await self._invalidate_category(category_id)
         return category_id
 
     async def clone_category(
@@ -173,6 +174,7 @@ class CachingSemanticConfigStorage(SemanticConfigStorage):
             new_name=new_name,
         )
         await self._invalidate_set_id_config(new_set_id)
+        await self._invalidate_category(cloned_id)
         return cloned_id
 
     async def delete_category(self, *, category_id: CategoryIdT) -> None:
@@ -232,6 +234,7 @@ class CachingSemanticConfigStorage(SemanticConfigStorage):
         async with self._setid_global_lock.write_lock():
             self._setid_config_cache.clear()
 
+        await self._invalidate_category(category_id)
         return category_id
 
     async def get_set_type_categories(
@@ -364,6 +367,11 @@ class CachingSemanticConfigStorage(SemanticConfigStorage):
             self._setid_locks[set_id].write_lock(),
         ):
             self._setid_config_cache.pop(set_id, None)
+
+    async def _invalidate_category(self, category_id: CategoryIdT) -> None:
+        # A lookup made before the id was assigned may have cached a miss.
+        async with self._other_lock.write_lock():
+            self._category_cache.pop(category_id, None)
 
     async def _invalidate_tags_and_setid_configs(self) -> None:
         async with self._setid_global_lock.write_lock():
