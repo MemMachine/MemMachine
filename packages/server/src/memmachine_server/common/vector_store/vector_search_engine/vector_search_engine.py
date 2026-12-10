@@ -47,7 +47,6 @@ class VectorSearchEngine(ABC):
 
     Not safe for concurrent use; the owner serializes calls. Searches may run
     concurrently with each other, and every other call runs alone.
-    `SQLiteVectorStore` holds a read-write lock per engine for this.
     Not safe across threads or processes.
     """
 
