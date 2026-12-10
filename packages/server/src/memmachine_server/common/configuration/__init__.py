@@ -103,8 +103,12 @@ class EpisodeStoreConf(YamlSerializableMixin):
         description="The database ID to use for episode storage",
     )
     with_count_cache: bool = Field(
-        default=True,
-        description="Whether to use a in memory cache for counting messages per session.",
+        default=False,
+        description=(
+            "Enable the in-memory cache for session message counts only when a "
+            "single server process uses the episode store. Other processes' "
+            "writes do not invalidate the cache."
+        ),
     )
 
 

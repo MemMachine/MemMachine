@@ -49,14 +49,14 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
     ```yaml
     episode_store:
       database: profile_storage
-      with_count_cache: true
+      with_count_cache: false
     ```
   </Tab>
   <Tab title="With Comment">
     ```yaml
     episode_store:
       database: profile_storage # ID of the database from 'resources.databases'
-      with_count_cache: true # Enable in-memory episode count caching
+      with_count_cache: false # Set true only when one server process uses this store
     ```
   </Tab>
   </Tabs>
@@ -65,7 +65,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
     | Parameter | Description                                                                 | Default    |
     |-----------|-----------------------------------------------------------------------------|------------|
     | `database`| The ID of a database defined in `resources.databases` for episode storage.  | *Required* |
-    | `with_count_cache` | Whether to maintain an in-memory cache for session message counts. | `true` |
+    | `with_count_cache` | Cache session message counts in memory. Enable only when a single server process uses the episode store; writes from other processes do not invalidate the cache. | `false` |
   </Accordion>
   <Accordion title="Episodic Memory">
     Configuration for the episodic memory service, which handles event-based memories.
