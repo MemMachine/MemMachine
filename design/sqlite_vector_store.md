@@ -141,3 +141,48 @@ past the error would discard the only copy of every unsaved vector in it.
 engine's backend raised, and backends report a truncated index and a denied
 permission alike, so the cause decides between rebuilding the index and
 fixing the disk.
+
+## Cancellation
+
+The thread-backed engines run each call in a worker thread. Cancelling a task
+that awaits such a call raises in the task at once while the thread keeps
+running. If the store released the engine lock then, another task could run
+an engine call beside the orphaned thread, and a write cancelled after its
+commit could leave the engine behind SQLite: a rewrite cancelled during its
+remove would never run its add, and a write cancelled while it waited for the
+engine lock would never reach the engine. The record would be in SQLite and
+out of the index until startup replayed the log.
+
+The store awaits engine work through a helper that runs the work in a task of
+its own and waits for that task however many times the caller is cancelled.
+Once the work ends, the cancellation propagates: the call raises
+`CancelledError` and runs nothing after the work. Nothing uncancels the
+caller, so a deadline still raises `TimeoutError` and a task group sees the
+cancellation it asked for. A failure of the work after a cancellation is
+logged, since the caller raises the cancellation instead.
+
+What the helper covers depends on whether SQLite holds anything yet:
+
+- A search, a save, a load, and the replay at startup have committed nothing.
+  They take the engine lock outside the helper, so a cancellation while they
+  wait for it aborts them. A cancellation after that holds the lock until the
+  thread finishes.
+- A write's SQL change has committed when its engine update starts, so the
+  whole update runs through the helper: the wait for the engine lock, the
+  engine calls, the update that marks the operations applied, and any save
+  the threshold calls for. A cancelled write still brings the engine level
+  with SQLite, and a rewrite's remove and add are never separated.
+
+Replay stays harmless where the engine already holds what it replays, because
+it removes every logged key before adding the upserts back.
+
+The extra task costs one more trip through the event loop per engine call:
+on a 2,000-record partition of 64-dimensional vectors, one record or query
+per call, queries lost 6 to 8 percent of their throughput and single-record
+rewrites 2 to 8 percent.
+
+A cancellation that lands during the SQL commit itself can still commit while
+the call raises, leaving the engine update unstarted until startup replays
+it. Closing that would make a write that has begun its transaction run to
+completion, so a cancelled write could no longer give up while it waits for
+SQLite's write lock.
