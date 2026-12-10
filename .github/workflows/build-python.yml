@@ -40,10 +40,9 @@ jobs:
           uv build --project packages/common
           version=$(basename dist/memmachine_common-*.whl | cut -d- -f2)
 
-          # Each package requires exactly the memmachine packages released with it.
-          sed -i "s/\"memmachine-common\"/\"memmachine-common==${version}\"/" packages/client/pyproject.toml packages/server/pyproject.toml
-          # The meta-package's extras require memmachine-server[<extra>], pinned the same way.
-          sed -i -E "s/\"(memmachine-(client|server)(\[[^]]*\])?)\"/\"\1==${version}\"/g" packages/meta/pyproject.toml
+          # Each package requires exactly the memmachine packages released with it. Every quoted
+          # requirement on one, extras included, is pinned; comments and each file's own name are not.
+          sed -i -E "/^[[:space:]]*(#|name[[:space:]]*=)/!s/\"(memmachine-(common|client|server)(\[[^]]*\])?)\"/\"\1==${version}\"/g" packages/client/pyproject.toml packages/server/pyproject.toml packages/meta/pyproject.toml
 
           # Those edits modify the checkout, which would change the version setuptools-scm derives.
           export SETUPTOOLS_SCM_PRETEND_VERSION="${version}"
