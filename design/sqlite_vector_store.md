@@ -55,3 +55,33 @@ never for SQL.
 Moving the lock into the store moved throughput and latency by a few percent
 in either direction, measured on one partition of 20,000 64-dimensional
 records with four readers and two writers (medians of three 8-second runs).
+
+## Write order
+
+A write commits to SQLite and then applies to the engine. Without more, two
+writes to one partition could reach the engine in the opposite order to the
+one they committed in:
+
+- An upsert that overtakes a delete of the same record re-adds a vector for a
+  record that is gone. The vector wins result slots, resolves to no row, and
+  is dropped from them, and the next save publishes it.
+- Two upserts of one record that invert leave the engine serving the older
+  vector.
+
+Row ids do not prevent either, because an upsert of an existing record keeps
+its row id. The engine lock does not either: a write takes it after its
+commit, so a write that committed later can take it first.
+
+A save in that window loses a write outright. A save writes the index and
+then trims every applied operation from the log. A write that applied after
+the file was written but before the trim is in neither the file nor the log.
+
+The store keeps one write lock per partition, shared by every handle on the
+partition. A write holds it from before its SQL transaction through its
+engine apply, the update that marks its operations applied, and any save it
+triggers; shutdown holds it for each partition's save. The engine therefore
+sees a partition's writes in commit order, and no write applies between a
+save's file write and its trim. Reads take no write lock.
+
+A handle is built per `get_partition` call, so a lock held by a handle would
+serialize nothing across handles; the store owns the lock for that reason.
