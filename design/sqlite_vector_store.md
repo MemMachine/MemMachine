@@ -155,3 +155,29 @@ An `upsert` or a `delete` could hold the write side of the engine lock from
 before its transaction, instead of a second lock. It was not chosen because
 searches would then wait for the whole transaction, and a `query` should not
 have to wait for an `upsert` or a `delete` to finish its work in SQLite.
+
+## Replay
+
+At startup the store loads each partition's saved index, replays every
+operation still in the partition's pending log into it, and marks them
+applied. A row replay cannot honor
+is one the store never writes: an upsert with no vector, a vector that is not
+a whole number of 32-bit floats or not the store's width, or an unknown
+operation type. Another writer damaged the database.
+
+Skipping such a row would lose its record from search for good. Until the
+next save, the log holds the only copy of the vector. A skipped row reaches
+neither the engine nor the update that marks it applied, so every restart
+skips it again, and the record stays in the records table, absent from every
+search, with nothing reporting it.
+
+Replay raises `PendingOperationCorruptError` instead, naming the store, the
+partition, the row, and the fault, and leaves the log as it is. Startup
+replays every partition of the store, so the store does not start until the
+row is repaired or its loss is accepted on purpose. Clearing the log to get
+past the error would discard the only copy of every unsaved vector in it.
+
+`IndexLoadError` asks for the opposite judgment. Its cause is whatever the
+engine's backend raised, and backends report a truncated index and a denied
+permission alike, so the cause decides between rebuilding the index and
+fixing the disk.
