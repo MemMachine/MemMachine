@@ -1269,9 +1269,8 @@ class TestRowIdReuse:
     """Regression tests for row_id reuse (issue #1468).
 
     Without AUTOINCREMENT, SQLite assigns max(rowid) + 1, so a deleted record's
-    id can go to the next insert. Serialized writes do not cover the read path,
-    which resolves scored keys to rows without a lock, so these tests pin the
-    id policy itself.
+    id can go to the next insert. The read path resolves scored keys to rows
+    without a lock, so these tests pin the id policy itself.
     """
 
     async def _row_id_of(self, partition, record_uuid):
