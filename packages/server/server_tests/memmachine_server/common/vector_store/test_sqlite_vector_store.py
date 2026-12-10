@@ -1675,7 +1675,9 @@ class TestIndexFileDurability:
         await engine2.dispose()
 
     @pytest.mark.asyncio
-    async def test_a_reverted_publication_costs_search_not_records(self, tmp_path):
+    async def test_a_reverted_publication_costs_search_not_the_record_row(
+        self, tmp_path
+    ):
         """A publication lost to power failure leaves records unsearchable.
 
         The swap is atomic, not durable, so a power failure can revert the last
