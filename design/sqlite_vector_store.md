@@ -85,3 +85,29 @@ save's file write and its trim. Reads take no write lock.
 
 A handle is built per `get_partition` call, so a lock held by a handle would
 serialize nothing across handles; the store owns the lock for that reason.
+
+## Replay
+
+At startup the store loads each partition's saved index, replays every
+operation still in the partition's pending log into it, and marks them
+applied. A row replay cannot honor
+is one the store never writes: an upsert with no vector, a vector that is not
+a whole number of 32-bit floats or not the store's width, or an unknown
+operation type. Another writer damaged the database.
+
+Skipping such a row would lose its record from search for good. Until the
+next save, the log holds the only copy of the vector. A skipped row reaches
+neither the engine nor the update that marks it applied, so every restart
+skips it again, and the record stays in the records table, absent from every
+search, with nothing reporting it.
+
+Replay raises `PendingOperationCorruptError` instead, naming the store, the
+partition, the row, and the fault, and leaves the log as it is. Startup
+replays every partition of the store, so the store does not start until the
+row is repaired or its loss is accepted on purpose. Clearing the log to get
+past the error would discard the only copy of every unsaved vector in it.
+
+`IndexLoadError` asks for the opposite judgment. Its cause is whatever the
+engine's backend raised, and backends report a truncated index and a denied
+permission alike, so the cause decides between rebuilding the index and
+fixing the disk.
