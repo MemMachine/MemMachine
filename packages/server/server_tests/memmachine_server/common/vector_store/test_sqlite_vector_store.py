@@ -1,6 +1,7 @@
 """Tests for SQLiteVectorStore."""
 
 import asyncio
+import contextlib
 import math
 import sqlite3
 from datetime import UTC, datetime, timedelta, timezone
@@ -27,6 +28,7 @@ from memmachine_server.common.filter.filter_parser import (
     Not,
     Or,
 )
+from memmachine_server.common.rw_locks import AsyncRWLock
 from memmachine_server.common.sql import (
     enable_sqlite_explicit_begin,
     enable_sqlite_foreign_keys,
@@ -1552,26 +1554,23 @@ class TestOneLockPerPartition:
     async def test_two_handles_on_one_partition_are_serialized(self, tmp_path):
         """The same-uuid interleaving as one handle, across two handles.
 
-        upsert(U) on one handle parks at its engine apply; delete(U) on the
-        other commits and applies in that window; the upsert resumes and
+        upsert(U) on one handle parks before its engine apply; delete(U) on
+        the other commits and applies in that window; the upsert resumes and
         re-adds a vector for a record SQLite says is gone.
         """
         db_path = tmp_path / "test.db"
-        store, engine, wrapped = await _wrapped_engine_store(
-            db_path, tmp_path, _GatedRemoveEngine
-        )
+        store, engine = await _fresh_store(db_path, tmp_path)
         try:
-            writer = await _created(store)
+            writer, gated_lock = await _created_with_gated_lock(store)
             deleter = await store.get_partition(writer._partition_uuid)
             assert deleter is not writer
-            (gated_engine,) = wrapped
 
             decoy = _make_record(vector=_normalize([1.0, 1.0, 0.0]))
             racer = _make_record(vector=_normalize([0.0, 1.0, 0.0]))
             await writer.upsert(records=[decoy, racer])
 
             gate = asyncio.Event()
-            gated_engine.gate = gate
+            gated_lock.park_before_write(gate)
             upsert_task = asyncio.create_task(
                 writer.upsert(
                     records=[
@@ -1581,7 +1580,7 @@ class TestOneLockPerPartition:
                     ]
                 )
             )
-            await gated_engine.gate_reached.wait()
+            await gated_lock.gate_reached.wait()
 
             # A task, not an await: with per-handle locks this runs to
             # completion inside the window; with the store's lock it waits.
@@ -1898,11 +1897,12 @@ class _GatedRemoveEngine(VectorSearchEngine):
 
 
 class _GatedSaveEngine(VectorSearchEngine):
-    """Delegates to a real engine; the first save parks after writing the index.
+    """Delegates to a real engine; the first save parks once it has written.
 
-    A save writes the index and then trims the log. Parking between the two
-    widens the window in which another write can apply to the engine: too late
-    for the file, early enough for the trim to delete its log row.
+    A save writes the index under the engine lock, then releases the lock and
+    trims the log. The first save arms `lock` to park once released, widening
+    the window in which another write can apply to the engine: too late for
+    the file, early enough for the trim to delete its log row.
 
     Later saves park before writing, so a test can reach its crash without a
     save publishing what it is trying to observe.
@@ -1910,8 +1910,8 @@ class _GatedSaveEngine(VectorSearchEngine):
 
     def __init__(self, inner: VectorSearchEngine) -> None:
         self.inner = inner
+        self.lock: _GatedEngineLock | None = None
         self.gate: asyncio.Event | None = None
-        self.gate_reached = asyncio.Event()
         self.saves_blocked = False
         self.blocked_save_reached = asyncio.Event()
 
@@ -1935,11 +1935,60 @@ class _GatedSaveEngine(VectorSearchEngine):
         gate, self.gate = self.gate, None
         self.saves_blocked = True
         await self.inner.save(path)
-        self.gate_reached.set()
-        await gate.wait()
+        assert self.lock is not None
+        self.lock.park_after_write(gate)
 
     async def load(self, path):
         await self.inner.load(path)
+
+
+class _GatedEngineLock(AsyncRWLock):
+    """A partition's engine lock that can park one write hold at its edge.
+
+    The store takes the engine lock after a write's SQL commit, and a save
+    releases it before its trim, so a gate inside an engine call parks with
+    the lock held and no other write can reach the engine. These gates park
+    outside the lock instead: before the next write hold takes it, or after
+    the hold in progress releases it.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._park_before: asyncio.Event | None = None
+        self._park_after: asyncio.Event | None = None
+        self.gate_reached = asyncio.Event()
+
+    def park_before_write(self, gate: asyncio.Event) -> None:
+        """Park the next write hold, before it takes the lock, until `gate` is set."""
+        self._park_before = gate
+
+    def park_after_write(self, gate: asyncio.Event) -> None:
+        """Park the write hold in progress, once released, until `gate` is set."""
+        self._park_after = gate
+
+    @contextlib.asynccontextmanager
+    async def write_lock(self):
+        if self._park_before is not None:
+            gate, self._park_before = self._park_before, None
+            self.gate_reached.set()
+            await gate.wait()
+        async with super().write_lock():
+            yield
+        if self._park_after is not None:
+            gate, self._park_after = self._park_after, None
+            self.gate_reached.set()
+            await gate.wait()
+
+
+async def _created_with_gated_lock(
+    store: SQLiteVectorStore,
+) -> tuple[SQLiteVectorStorePartition, _GatedEngineLock]:
+    """A freshly created partition whose handles all take a gated engine lock."""
+    partition_uuid = uuid4()
+    await store.create_partition(partition_uuid)
+    gated_lock = _GatedEngineLock()
+    store._engine_locks[partition_uuid] = gated_lock
+    return await store.get_partition(partition_uuid), gated_lock
 
 
 async def _wrapped_engine_store(db_path, tmp_path, wrap, *, save_threshold=1000):
@@ -2073,27 +2122,24 @@ class TestConcurrentWriteOrdering:
     async def test_an_upsert_cannot_overtake_a_delete_of_the_same_uuid(self, tmp_path):
         """A vector re-added after its record is deleted belongs to nothing.
 
-        upsert(U) commits and parks at its engine apply; delete(U) commits and
-        applies in that window; upsert(U) resumes and re-adds its vector. The
-        vector resolves to no row, is dropped from every result it wins, and
-        the next save publishes it for good.
+        upsert(U) commits and parks before its engine apply; delete(U) commits
+        and applies in that window; upsert(U) resumes and re-adds its vector.
+        The vector resolves to no row, is dropped from every result it wins,
+        and the next save publishes it for good.
         """
         db_path = tmp_path / "test.db"
-        store, engine, wrapped = await _wrapped_engine_store(
-            db_path, tmp_path, _GatedRemoveEngine
-        )
+        store, engine = await _fresh_store(db_path, tmp_path)
         try:
-            partition = await _created(store)
-            (gated_engine,) = wrapped
+            partition, gated_lock = await _created_with_gated_lock(store)
 
             # The record the query should return once the racers are done.
             decoy = _make_record(vector=_normalize([1.0, 1.0, 0.0]))
             racer = _make_record(vector=_normalize([0.0, 1.0, 0.0]))
             await partition.upsert(records=[decoy, racer])
 
-            # upsert(racer) commits, then parks at its engine apply.
+            # upsert(racer) commits, then parks before its engine apply.
             gate = asyncio.Event()
-            gated_engine.gate = gate
+            gated_lock.park_before_write(gate)
             upsert_task = asyncio.create_task(
                 partition.upsert(
                     records=[
@@ -2103,7 +2149,7 @@ class TestConcurrentWriteOrdering:
                     ]
                 )
             )
-            await gated_engine.gate_reached.wait()
+            await gated_lock.gate_reached.wait()
 
             # delete(racer) commits and applies while the upsert is parked.
             delete_task = asyncio.create_task(
@@ -2136,16 +2182,17 @@ class TestConcurrentWriteOrdering:
         store, engine, wrapped = await _wrapped_engine_store(
             db_path, tmp_path, _GatedSaveEngine, save_threshold=1
         )
-        partition = await _created(store)
+        partition, gated_lock = await _created_with_gated_lock(store)
         (gated_engine,) = wrapped
+        gated_engine.lock = gated_lock
 
-        # This write's own save parks with the index written and the trim
-        # still to come.
+        # This write's own save parks with the index written, the engine lock
+        # released, and the trim still to come.
         gate = asyncio.Event()
         gated_engine.gate = gate
         published = _make_record(vector=_normalize([1.0, 0.0, 0.0]))
         publish_task = asyncio.create_task(partition.upsert(records=[published]))
-        await gated_engine.gate_reached.wait()
+        await gated_lock.gate_reached.wait()
 
         # A second write lands in that window: applied to the engine and
         # marked applied, but absent from the index just written.
