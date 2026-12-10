@@ -1,28 +1,11 @@
 """
-Atomic on-disk index publication, shared by vector search engines.
+Atomic publication of an index file, shared by vector search engines.
 
-The index is written to a sibling temp file, flushed, and swapped into place
-with ``os.replace``. Because the flush completes before the rename is issued,
-a crash leaves either the previous index or the new one -- never the new name
-over incomplete bytes, which is the case that matters: the vector store treats
-a saved-but-unloadable index as a hard error, while an index that reverts is
-only missing vectors until they are upserted again.
-
-The rename itself is not made durable -- that needs an fsync on a directory
-fd, which POSIX offers unevenly and Windows not at all -- so a power failure
-can still roll a save back to the previously published index after ``save``
-returned, while the SQLite side stays committed. Records applied since the
-last checkpoint then resolve by uuid but cannot be found by search. That is
-the direction this store tolerates; #1588 records why.
-
-Why a rename at all: the stronger answer is to put the commit point inside the
-file, where an fsync reaches it portably. SQLite never renames -- it commits by
-truncating or zeroing its rollback journal, and in WAL mode by appending frames
-whose checksums make a torn tail self-identifying, so recovery keeps everything
-up to the last frame that verifies. Both need the writer to own the file
-format. A search engine owns its own and exposes ``save(path)``, so above that
-call a rename is the only atomicity primitive left. An engine whose format
-already commits that way needs none of this.
+An index is written to a sibling temp file, flushed, and renamed over its
+path. The flush completes before the rename is issued, so a crash leaves the
+previous index or the new one at the path, never the new name over incomplete
+bytes. The rename is not made durable: a power failure after a save returns
+may revert the path to what it held before the save.
 """
 
 import contextlib
@@ -67,8 +50,8 @@ def atomic_index_write(path: str) -> Iterator[str]:
     the body raises, the temp file is removed and the exception propagates,
     leaving any existing index at `path` intact.
 
-    The swap is atomic, not durable: after a power failure the index at `path`
-    may be the previous one.
+    The swap is atomic, not durable: a power failure after the swap may revert
+    `path` to what it held before.
 
     The body must write the yielded path **in place** -- opening it, or
     truncating and rewriting it, is fine; replacing it is not. A descriptor on
@@ -115,18 +98,15 @@ def _flush_to_disk(fd: int, path: str) -> None:
     """
     Fsync the index bytes, on a descriptor that predates them.
 
-    This is what rules out publishing the new name over incomplete bytes: the
-    data is durable before the rename is issued, and a durable write does not
-    un-happen. A failed fsync therefore fails the save -- the caller discards
-    the temp and the previously published index stands -- because a failure
-    here is exactly the evidence that the bytes are not safe to publish.
+    The data is durable before the rename is issued, so the new name never
+    appears over incomplete bytes. A failed fsync fails the save, because it
+    is the evidence that the bytes are not safe to publish.
 
-    The descriptor has to predate the write for that to hold. Flushing would
-    work on one opened afterwards, since dirty pages belong to the file rather
-    than to the descriptor that dirtied them, but error reporting would not:
-    Linux samples the writeback error sequence when a file is opened, so a
-    descriptor opened after an error was recorded never learns of it and the
-    fsync returns success over bytes already known bad.
+    The descriptor has to predate the write. Dirty pages belong to the file,
+    so a later descriptor would flush them, but Linux reports a writeback
+    error to a descriptor opened after it was recorded only if no other
+    descriptor has reported it and the file stayed in memory in between. A
+    descriptor open across the write reports every error since it was opened.
 
     Predating the write is also what makes the in-place rule `atomic_index_write`
     states enforceable here: a body that replaced the file rather than writing
@@ -145,25 +125,14 @@ def _flush_to_disk(fd: int, path: str) -> None:
 
 def _fsync(fd: int) -> None:
     """
-    Flush `fd` as hard as the platform can be asked to.
+    Flush `fd` to the storage device, ahead of any later rename.
 
-    Darwin's `fsync` returns once the data reaches the drive, which may hold it
-    in a volatile write cache. That is not enough here. The data and the rename
-    that follows it land in the same cache with nothing ordering them, and the
-    rename is a few bytes of metadata against an index of megabytes, so a drive
-    flushing as it pleases can easily put the new name on media while the bytes
-    behind it are still queued -- the torn publication this module exists to
-    prevent. `F_FULLFSYNC` forces the cache out, which restores the ordering.
-
-    A failure is not softened into `fsync`. Falling back would answer a request
-    for ordering with a flush that does not provide it under power loss, and
-    say nothing -- and a filesystem that cannot order data ahead of a rename is
-    not one to publish an index onto. Point `index_directory` at storage that
-    can. This also means no errno is inspected: refusal and failure take the
-    same path, so there is no line to draw and no list to get wrong.
-
-    Elsewhere `os.fsync` already reaches the device -- `fsync` on Linux,
-    `FlushFileBuffers` on Windows.
+    Darwin's `fsync` returns once the data reaches the drive, whose volatile
+    cache may write the rename that follows before the data, so this asks for
+    `F_FULLFSYNC`, which empties the cache. Its failure fails the save, with
+    no fallback to `fsync`: a filesystem that cannot order the data ahead of
+    the rename is not one to publish an index onto. Elsewhere `os.fsync`
+    reaches the device.
     """
     if sys.platform == "darwin":
         import fcntl

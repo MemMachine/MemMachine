@@ -9,19 +9,23 @@ replayed.
 What survives a crash
 ---------------------
 
-`upsert` and `delete` commit to SQLite before they return, so a process crash
-loses nothing: the pending log carries every operation the search engine has
-not been checkpointed with, and startup replays it.
+`upsert` and `delete` commit to SQLite before they return, and startup
+replays every operation the search engine has not been checkpointed with, so
+a process crash loses nothing.
 
-A power failure is weaker, and callers should size their expectations to it.
-The index is published atomically but not durably (see
-`vector_search_engine.index_persistence`), so a power failure can revert the
-last publication while the records table -- and the trim that ran behind that
-publication -- stay committed. The result is records whose vectors are missing
-from the index. They are simply unfindable: `query` cannot reach them, and
-nothing else reads a stored vector, so re-upserting them is the repair.
-Callers that need every record searchable after a power failure must be able
-to re-ingest; nothing here detects the gap for them.
+A power failure keeps less. An index is published atomically but not durably
+(see `VectorSearchEngine.save`), so a power failure can revert a partition's
+latest publications while the records table, and the trims of the pending
+log behind those publications, stay committed:
+
+- If the index reverts to an earlier one, the records whose operations those
+  trims removed stay in the records table, but `query` cannot find them until
+  they are upserted again.
+- If the partition's first publication reverts, the partition is marked saved
+  with no index file, so opening it raises `IndexLoadError`.
+
+Nothing detects either state. Callers that need every record searchable after
+a power failure must be able to re-ingest.
 """
 
 import asyncio
@@ -186,13 +190,10 @@ async def _save_partition_index(
 ) -> None:
     """Publish a partition's index to disk and trim the operations it holds.
 
-    The order is the whole protocol. The pending log is the only other copy of
-    these vectors -- the records table has no vector column -- so an applied row
-    may be deleted only once the index that holds it has been published.
-    `save` returning is that statement, and no more than that: publication is
-    atomic, not durable, so a power failure can revert it after this trim has
-    committed. See the module docstring for what that leaves behind. A save
-    that a drop overtakes leaves no file.
+    The pending log is the only other copy of these vectors, since the records
+    table has no vector column, so an applied operation is deleted only after
+    `save` has published the index that holds it. A save that a drop
+    overtakes leaves no file.
     """
     await search_engine.save(path)
 
