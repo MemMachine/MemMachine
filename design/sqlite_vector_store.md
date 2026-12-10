@@ -29,8 +29,38 @@ Holding a lock from scoring through resolution would also close the gap, but
 a query would then hold off writes while it reads its rows, and a write would
 hold off queries while it commits.
 
+### One key per version
+
+A query reads a candidate's score from the engine, its properties for the
+filter, and its UUID at separate instants, holding nothing between them. If a
+rewrite kept the record's row id, one key would span every version of the
+record, and a rewrite landing between those reads could pair one version's
+score with another version's filter verdict. A record that fails the filter
+at its first version and passes at its second could come back with the first
+version's score.
+
+Every write therefore takes a fresh row id. An upsert deletes the record's
+row and inserts a new one in the same transaction, logs a delete for the old
+key beside the upsert for the new one, and the engine removes the old key and
+adds the new one under one hold. Rows are never updated, so a key names one
+version, and the score, the filter verdict, and the UUID read under it belong
+to that version. A key whose version has been rewritten resolves to no row and
+is dropped. `AUTOINCREMENT` keeps a retired key from being issued again, and
+the write lock keeps two rewrites of one record in order.
+
+A batch that names a record twice keeps its last version. A rewrite adds two
+log rows, so a workload of rewrites reaches the save threshold twice as
+often. Inserts kept their throughput within run-to-run variation, and
+rewrites lost 13 to 22 percent of theirs (64-dimensional vectors, a
+file-backed store, batches of 500 and of 1, medians of three runs); the upper
+end is where the doubled log rows doubled the saves.
+
+### Tables created before
+
 The store migrates no table. A records table created without `AUTOINCREMENT`
-keeps plain rowids and still reuses its highest id after a deletion.
+keeps plain rowids: it reuses its highest id after a deletion, and a rewrite
+of the record holding its highest id takes the same id again, so there a key
+can name two versions.
 
 ## Engine concurrency
 
@@ -65,12 +95,12 @@ one they committed in:
 - An upsert that overtakes a delete of the same record re-adds a vector for a
   record that is gone. The vector wins result slots, resolves to no row, and
   is dropped from them, and the next save publishes it.
-- Two upserts of one record that invert leave the engine serving the older
-  vector.
+- Two upserts of one record that invert leave the engine holding the retired
+  version's key beside the current one. It wins result slots and resolves to
+  no row.
 
-Row ids do not prevent either, because an upsert of an existing record keeps
-its row id. The engine lock does not either: a write takes it after its
-commit, so a write that committed later can take it first.
+The engine lock does not prevent either: a write takes it after its commit,
+so a write that committed later can take it first.
 
 A save in that window loses a write outright. A save writes the index and
 then trims every applied operation from the log. A write that applied after
