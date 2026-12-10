@@ -196,6 +196,7 @@ class EmbedderManager(BaseResourceManager[Embedder]):
         api_key = conf.api_key.get_secret_value() or "EMPTY"
 
         params = OpenAIEmbedderParams(
+            # OpenAIEmbedder turns off the SDK's retries: it retries itself.
             client=openai.AsyncOpenAI(
                 api_key=api_key,
                 base_url=conf.base_url,
@@ -204,6 +205,11 @@ class EmbedderManager(BaseResourceManager[Embedder]):
             dimensions=dimensions,
             max_input_length=conf.max_input_length,
             max_retry_interval_seconds=conf.max_retry_interval_seconds,
+            search_retry_budget_seconds=conf.search_retry_budget_seconds,
+            ingest_retry_budget_seconds=conf.ingest_retry_budget_seconds,
+            min_request_time_seconds=conf.min_request_time_seconds,
+            connect_timeout_seconds=conf.connect_timeout_seconds,
+            request_timeout_seconds=conf.request_timeout_seconds,
             metrics_factory=conf.get_metrics_factory(),
             batch_size=conf.batch_size,
         )
