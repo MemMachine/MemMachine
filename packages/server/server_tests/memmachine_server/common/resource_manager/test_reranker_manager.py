@@ -258,11 +258,14 @@ async def test_build_cross_encoder_rerankers(reranker_manager):
     assert reranker is not None
 
 
-def _install_fake_cross_encoder(monkeypatch) -> list:
+def _install_fake_cross_encoder(
+    monkeypatch, shipped_default: str | None = "query"
+) -> list:
     """Replace CrossEncoder with a fake that records its arguments.
 
-    Like Qwen/Qwen3-Reranker-0.6B, the fake model ships a default prompt named
-    "query", which default_prompt_name overrides.
+    By default, like Qwen/Qwen3-Reranker-0.6B, the fake model ships a default
+    prompt named "query". As in CrossEncoder, default_prompt_name overrides it,
+    and a default_prompt_name that names no prompt is refused.
     """
     from sentence_transformers import CrossEncoder
 
@@ -278,12 +281,17 @@ def _install_fake_cross_encoder(monkeypatch) -> list:
             # CrossEncoder writes max_length into processor_kwargs.
             if "processor_kwargs" in kwargs:
                 kwargs["processor_kwargs"]["model_max_length"] = kwargs["max_length"]
+            prompt_names = set(kwargs.get("prompts", {}))
+            if shipped_default is not None:
+                prompt_names.add(shipped_default)
             default_prompt_name = kwargs.get("default_prompt_name")
-            object.__setattr__(
-                self,
-                "default_prompt_name",
-                "query" if default_prompt_name is None else default_prompt_name,
-            )
+            if default_prompt_name is None:
+                default_prompt_name = shipped_default
+            elif default_prompt_name not in prompt_names:
+                raise ValueError(
+                    f"Default prompt name {default_prompt_name!r} not found"
+                )
+            object.__setattr__(self, "default_prompt_name", default_prompt_name)
 
     monkeypatch.setattr("sentence_transformers.CrossEncoder", FakeCrossEncoder)
     return calls
@@ -353,10 +361,6 @@ async def test_build_cross_encoder_reranker_passes_cross_encoder_kwargs(
             {"prompts": {"memory": "Find memories.", "query": "Find memories."}},
             r"never use the prompts \['memory'\]: ",
         ),
-        (
-            {"prompts": {"query": "Find memories."}, "default_prompt_name": ""},
-            r"never use the prompts \['query'\]: it applies only no prompt",
-        ),
         # An empty prompt with a misspelled name, meant to switch the model's own
         # prompt off, is never used either.
         ({"prompts": {"qeury": ""}}, r"never use the prompts \['qeury'\]: "),
@@ -381,6 +385,27 @@ async def test_build_cross_encoder_reranker_rejects_prompts_it_never_uses(
         with pytest.raises(ValueError, match=error):
             await reranker_manager.get_reranker("ce_ranker_id")
         assert not reranker_manager.has_reranker("ce_ranker_id")
+
+
+@requires_sentence_transformers
+@pytest.mark.asyncio
+async def test_build_cross_encoder_reranker_rejects_prompt_without_default(
+    monkeypatch,
+):
+    # A model that ships no default prompt, such as
+    # cross-encoder/ms-marco-MiniLM-L6-v2, applies no prompt unless
+    # default_prompt_name names one.
+    _install_fake_cross_encoder(monkeypatch, shipped_default=None)
+    _, reranker_manager = _cross_encoder_reranker_manager(
+        {"prompts": {"memory": "Find memories."}}
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=r"never use the prompts \['memory'\]: it applies only no prompt",
+    ):
+        await reranker_manager.get_reranker("ce_ranker_id")
+    assert not reranker_manager.has_reranker("ce_ranker_id")
 
 
 @requires_sentence_transformers

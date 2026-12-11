@@ -210,8 +210,11 @@ class RerankerManager(BaseResourceManager[Reranker]):
             if unused_prompt_names:
                 applied = (
                     f"the default prompt {default_prompt_name!r}"
-                    if default_prompt_name
-                    else "no prompt, since default_prompt_name is empty or unset"
+                    if default_prompt_name is not None
+                    else (
+                        "no prompt, since neither the config nor the model "
+                        "sets default_prompt_name"
+                    )
                 )
                 raise ValueError(
                     f"Cross-encoder reranker '{name}' would never use the prompts "
