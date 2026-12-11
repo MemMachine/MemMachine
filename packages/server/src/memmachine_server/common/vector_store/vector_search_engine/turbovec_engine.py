@@ -11,6 +11,7 @@ from turbovec import IdMapIndex
 
 from memmachine_server.common.data_types import SimilarityMetric
 
+from .index_persistence import flush_index_file
 from .vector_search_engine import SearchMatch, SearchResult, VectorSearchEngine
 
 
@@ -171,6 +172,9 @@ class TurboVecVectorSearchEngine(VectorSearchEngine):
     def _sync_save(self, path: Path) -> None:
         # turbovec takes a path only as a str.
         self._index.sync(str(path))
+        # `save` promises a durable index; this flush provides that without
+        # depending on what turbovec flushes.
+        flush_index_file(path)
 
     @override
     async def load(self, path: Path) -> None:

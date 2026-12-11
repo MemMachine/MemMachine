@@ -8,6 +8,8 @@ bound is the cosine range, which the engine clamps.
 """
 
 import math
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -15,6 +17,9 @@ import pytest
 pytest.importorskip("turbovec")
 
 from memmachine_server.common.data_types import SimilarityMetric
+from memmachine_server.common.vector_store.vector_search_engine import (
+    index_persistence,
+)
 from memmachine_server.common.vector_store.vector_search_engine.turbovec_engine import (
     TurboVecVectorSearchEngine,
 )
@@ -388,6 +393,35 @@ class TestPersistence:
         await engine.save(path)
 
         assert _entry_names(tmp_path) == ["test.idx"]
+
+    @pytest.mark.asyncio
+    async def test_every_save_flushes_the_index_file_and_its_name(
+        self, tmp_path: Path, monkeypatch
+    ):
+        """A first save and a later one both end with the engine's own flush."""
+        engine = _make_engine()
+        path = tmp_path / "test.idx"
+        flushed: list[tuple[int, int]] = []
+        real_fsync = index_persistence._fsync
+
+        def recording_fsync(fd: int) -> None:
+            flushed_status = os.fstat(fd)
+            flushed.append((flushed_status.st_dev, flushed_status.st_ino))
+            real_fsync(fd)
+
+        monkeypatch.setattr(index_persistence, "_fsync", recording_fsync)
+
+        # A directory holds the name, except on Windows, where the flush of
+        # the file writes it.
+        flushed_paths = [path] if sys.platform == "win32" else [path, tmp_path]
+        for key in (1, 2):
+            await engine.add({key: _one_hot(key)})
+            flushed.clear()
+            await engine.save(path)
+            assert flushed == [
+                (flushed_path.stat().st_dev, flushed_path.stat().st_ino)
+                for flushed_path in flushed_paths
+            ]
 
     @pytest.mark.asyncio
     async def test_checkpoint_carries_adds_and_mass_removals(self, tmp_path: Path):
