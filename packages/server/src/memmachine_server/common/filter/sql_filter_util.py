@@ -237,8 +237,9 @@ def compile_sql_filter(
     column-encoded leaves bind them as-is, and the JSON-text encodings
     only choose a representation. A column-encoded leaf pairs a datetime
     column with a datetime value and nothing else, and a string column
-    with a string value; a raw JSON leaf takes no datetime value. Any
-    other pairing raises `ValueError` before a statement is built.
+    with a string value; a raw JSON leaf takes no datetime value.
+    Breaking any of these rules raises `ValueError` before a statement
+    is built.
     """
     if isinstance(expr, Comparison | In | IsNull):
         column, kind = resolve_field(expr.field)
