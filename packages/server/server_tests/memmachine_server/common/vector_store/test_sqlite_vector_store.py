@@ -1497,6 +1497,18 @@ async def _get_index_saved(engine, partition_uuid: UUID) -> bool | None:
         ).scalar_one_or_none()
 
 
+async def _stored_record_uuids(
+    engine, store: SQLiteVectorStore, partition_uuid: UUID
+) -> set[UUID]:
+    """The UUIDs a partition's records table holds."""
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with session_factory() as session:
+        rows = (
+            await session.execute(select(store._records_table(partition_uuid).c.uuid))
+        ).all()
+    return {row.uuid for row in rows}
+
+
 class TestIndexFileDurability:
     """Once the index has been saved, the file is part of the durable contract."""
 
@@ -1662,6 +1674,59 @@ class TestIndexFileDurability:
         await store2.shutdown()
         await engine2.dispose()
 
+    @pytest.mark.asyncio
+    async def test_a_reverted_publication_costs_search_not_the_record_row(
+        self, tmp_path
+    ):
+        """A publication the storage device lost leaves records unsearchable.
+
+        A device that loses a flushed write while keeping a later one can
+        revert the last publication after the trim behind it has committed.
+        Restoring the previous index bytes reconstructs exactly that state,
+        deterministically rather than by pulling a plug, and pins the direction
+        it fails in: the row survives, and only search loses the record, until
+        it is upserted again. The partition contract has no read that can show
+        the survivor -- `query` is the only read and it goes through the index
+        that lost it -- so this looks at the row directly.
+        """
+        db_path = tmp_path / "test.db"
+        store1, engine1 = await _fresh_store(db_path, tmp_path, save_threshold=1)
+
+        partition = await _created(store1)
+        r1 = _make_record(vector=_normalize([1.0, 0.0, 0.0]))
+        await partition.upsert(records=[r1])
+
+        index_dir = tmp_path / "indexes"
+        idx_files = list(index_dir.glob("*.idx"))
+        assert len(idx_files) == 1
+        published_without_r2 = idx_files[0].read_bytes()
+
+        # Publishes an index holding both, then trims r2's only other copy.
+        r2 = _make_record(vector=_normalize([0.0, 1.0, 0.0]))
+        await partition.upsert(records=[r2])
+        assert await _pending_operation_count(engine1) == 0
+
+        await store1.shutdown()
+        await engine1.dispose()
+
+        # The device lost the publication that held r2.
+        idx_files[0].write_bytes(published_without_r2)
+
+        store2, engine2 = await _fresh_store(db_path, tmp_path)
+        partition_2 = await store2.get_partition(partition._partition_uuid)
+
+        # The record is still a row.
+        assert await _stored_record_uuids(
+            engine2, store2, partition._partition_uuid
+        ) == {r1.uuid, r2.uuid}
+
+        # The index just cannot find it any more.
+        results = await partition_2.query(query_vectors=[r2.vector], limit=10)
+        assert [match.record_uuid for match in results[0].matches] == [r1.uuid]
+
+        await store2.shutdown()
+        await engine2.dispose()
+
 
 # ── Partition resources ──
 
@@ -1753,7 +1818,7 @@ class TestPartitionResources:
         partition_uuid = uuid4()
 
         class _DroppedWhileSaving(USearchVectorSearchEngine):
-            async def save(self, path: str) -> None:
+            async def save(self, path: Path) -> None:
                 await _purge_and_drop(stores[0], partition_uuid)
                 await super().save(path)
 

@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import math
 from collections.abc import Callable, Container, Iterable, Mapping, Sequence
+from pathlib import Path
 from typing import ClassVar, override
 
 import hnswlib  # ty: ignore[unresolved-import]  # C extension, no py.typed
@@ -12,6 +13,7 @@ import numpy as np
 from memmachine_server.common.data_types import SimilarityMetric
 from memmachine_server.common.rw_locks import AsyncRWLock
 
+from .index_persistence import index_file_replacement, remove_stale_index_temp_file
 from .vector_search_engine import SearchMatch, SearchResult, VectorSearchEngine
 
 
@@ -293,24 +295,29 @@ class HnswlibVectorSearchEngine(VectorSearchEngine):
                 self._index.mark_deleted(key)
 
     @override
-    async def save(self, path: str) -> None:
+    async def save(self, path: Path) -> None:
         async with self._lock.write_lock():
             await asyncio.to_thread(self._sync_save, path)
 
-    def _sync_save(self, path: str) -> None:
-        self._index.save_index(path)
+    def _sync_save(self, path: Path) -> None:
+        with index_file_replacement(path) as index_temp_file_path:
+            # hnswlib takes a path only as a str.
+            self._index.save_index(str(index_temp_file_path))
         # Reconcile _known_labels with hnswlib's label_lookup_.
         if self._allow_replace_deleted:
             self._known_labels = {int(k) for k in self._index.get_ids_list()}
 
     @override
-    async def load(self, path: str) -> None:
+    async def load(self, path: Path) -> None:
         async with self._lock.write_lock():
             await asyncio.to_thread(self._sync_load, path)
 
-    def _sync_load(self, path: str) -> None:
+    def _sync_load(self, path: Path) -> None:
+        remove_stale_index_temp_file(path)
         self._index = hnswlib.Index(space=self._space, dim=self._num_dimensions)
-        self._index.load_index(path, allow_replace_deleted=self._allow_replace_deleted)
+        self._index.load_index(
+            str(path), allow_replace_deleted=self._allow_replace_deleted
+        )
         self._index.set_ef(self._ef_search)
         # Reconcile _known_labels with hnswlib's label_lookup_.
         if self._allow_replace_deleted:

@@ -70,6 +70,7 @@ from .utils import (
     validate_supported_filter,
 )
 from .vector_search_engine import VectorSearchEngine
+from .vector_search_engine.index_persistence import create_index_directory
 from .vector_store import VectorStore, VectorStoreParams, VectorStorePartition
 
 # Maximum number of values bound in a single `IN (...)` clause, leaving room
@@ -165,9 +166,15 @@ async def _save_partition_index(
     vector_store_name: str,
     partition_uuid: UUID,
     search_engine: VectorSearchEngine,
-    path: str,
+    path: Path,
 ) -> None:
-    """Save a partition's index to disk, leaving no file if the partition is dropped."""
+    """Publish a partition's index to disk and trim the operations it holds.
+
+    The pending log is the only other copy of these vectors, since the records
+    table has no vector column, so an applied operation is deleted only after
+    `save` has published the index that holds it. A save that a drop
+    overtakes leaves no file.
+    """
     await search_engine.save(path)
 
     async with write_session(create_session) as session:
@@ -183,7 +190,7 @@ async def _save_partition_index(
             .values(index_saved=True)
         )
         if saved.rowcount == 0:
-            await asyncio.to_thread(Path(path).unlink, missing_ok=True)
+            await asyncio.to_thread(path.unlink, missing_ok=True)
             return
         await session.execute(
             delete(_PendingOperationRow).where(
@@ -254,7 +261,7 @@ class SQLiteVectorStorePartition(VectorStorePartition):
         vector_store_name: str,
         partition_uuid: UUID,
         store_schema: VectorStoreSchema,
-        index_path: str | None,
+        index_path: Path | None,
         save_threshold: int,
     ) -> None:
         """Initialize a handle on one partition."""
@@ -687,7 +694,7 @@ class SQLiteVectorStore(VectorStore):
     @override
     async def prepare(self) -> None:
         if self._index_directory is not None:
-            self._index_directory.mkdir(parents=True, exist_ok=True)
+            await asyncio.to_thread(create_index_directory, self._index_directory)
         async with self._sqlalchemy_engine.begin() as connection:
             await connection.run_sync(BaseSQLiteVectorStore.metadata.create_all)
 
@@ -781,7 +788,7 @@ class SQLiteVectorStore(VectorStore):
                     vector_store_name=self._vector_store_name,
                     partition_uuid=partition_uuid,
                     search_engine=search_engine,
-                    path=str(path),
+                    path=path,
                 )
         self._search_engines.clear()
         self._sync_sqlalchemy_engine.dispose()
@@ -824,7 +831,7 @@ class SQLiteVectorStore(VectorStore):
             vector_store_name=self._vector_store_name,
             partition_uuid=partition_uuid,
             store_schema=self._store_schema,
-            index_path=str(index_path) if index_path is not None else None,
+            index_path=index_path,
             save_threshold=self._save_threshold,
         )
 
@@ -920,7 +927,7 @@ class SQLiteVectorStore(VectorStore):
                 # The engine just propagates whatever its backend raises.
                 # Wrap any failure as IndexLoadError so callers see one type.
                 try:
-                    await search_engine.load(str(index_path))
+                    await search_engine.load(index_path)
                 except Exception as e:
                     raise IndexLoadError(
                         self._vector_store_name, partition_uuid, index_path
