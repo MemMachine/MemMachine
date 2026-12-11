@@ -45,10 +45,10 @@ again; the store addresses everything by partition UUID.
 - `segment_store_sg` and `segment_store_dv_ln`, the segment and
   derivative-link tables, shared by all tenants and not partitioned. Rows
   carry no tenant name; they are keyed by the partition's UUID alone, so
-  addressing the wrong tenant is structurally impossible rather than
-  guarded against. A 16-byte UUID also keeps index entries narrower than a
-  composite string key, and random UUIDs are unique across nodes without
-  coordination, so a tenant's rows move between databases verbatim.
+  addressing the wrong tenant is structurally impossible rather than guarded
+  against. On PostgreSQL, a 16-byte UUID also keeps index entries narrower
+  than a composite string key, and random UUIDs are unique across nodes
+  without coordination, so a tenant's rows move between databases verbatim.
 
 The link table keeps its foreign key to the segment table (`ON DELETE
 CASCADE`), both sides keyed by partition UUID. The segment table has no
@@ -215,8 +215,9 @@ partition UUID, filtered by the list. It prices that scan by the number of
 rows it estimates the partition to hold. It has that number only for the
 partitions among the column's most common values (100 at the default
 statistics target), and only in a plan built for the statement's parameter
-values. For any other partition, and in the generic plan a prepared
-statement switches to after five executions, it uses the average over all
+values. For any other partition, it uses the average over the partitions
+outside the most common values, and in the generic plan a prepared
+statement switches to after five executions, the average over all
 partitions. Where most tenants are small, it prices the scan below the
 lookups once the list holds more than a few keys, and on a large tenant the
 scan reads every row the tenant has.
@@ -360,14 +361,14 @@ requirement excludes.
 - Datetime convention: filter nodes normalize datetime values to UTC-aware
   instants at construction (`FilterExpr`'s contract), so every consumer
   sees instants. The Neo4j compiler parses ISO-string filter values and
-  applies the naive-means-UTC rule the rest of the
-  codebase uses. The in-memory short-term evaluator tags a naive stored
-  metadata datetime the same way at comparison time, since stored user
-  data is not rewritten. Storage write paths spell
-  `ensure_tz_aware(...).astimezone(UTC)` as two explicit steps at each
-  site. A composed `to_utc` helper was rejected: its name pins only the
-  conversion, not the naive-means-UTC decision, and it could not prevent
-  half-applied normalization anyway, because read paths need the tagging
-  step alone (segment reads reapply the stored offset; cluster and episode
-  reads only tag naive database values). The per-site repetition is
-  deliberate.
+  applies the naive-means-UTC rule the rest of the codebase uses. The
+  in-memory short-term evaluator tags a naive stored metadata datetime the
+  same way at comparison time, since stored user data is not rewritten.
+  Storage write paths tag a naive value with `ensure_tz_aware` at each
+  site, and those that store UTC convert it with `.astimezone(UTC)` as a
+  second, explicit step. A composed `to_utc` helper was rejected: its name
+  pins only the conversion, not the naive-means-UTC decision, and it could
+  not prevent half-applied normalization anyway, because read paths need
+  the tagging step alone (segment reads reapply the stored offset; cluster
+  and episode reads only tag naive database values). The per-site
+  repetition is deliberate.
