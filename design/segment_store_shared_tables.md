@@ -46,9 +46,9 @@ again; the store addresses everything by partition UUID.
   derivative-link tables, shared by all tenants and not partitioned. Rows
   carry no tenant name; they are keyed by the partition's UUID alone, so
   addressing the wrong tenant is structurally impossible rather than guarded
-  against. On PostgreSQL, a 16-byte UUID also keeps index entries narrower
-  than a composite string key, and random UUIDs are unique across nodes
-  without coordination, so a tenant's rows move between databases verbatim.
+  against. Random UUIDs are unique across nodes without coordination, so a
+  tenant's rows move between databases verbatim, and on PostgreSQL a 16-byte
+  UUID also keeps index entries narrower than a composite string key.
 
 The link table keeps its foreign key to the segment table (`ON DELETE
 CASCADE`), both sides keyed by partition UUID. The segment table has no
