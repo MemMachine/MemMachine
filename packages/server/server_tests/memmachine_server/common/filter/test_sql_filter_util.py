@@ -294,6 +294,29 @@ def test_column_non_datetime_rejects_datetime_value(json_session):
         _query_json_names(json_session, "name > date('2026-01-01T00:00:00Z')")
 
 
+@pytest.mark.parametrize(
+    "filter_str",
+    [
+        "name = 5",
+        "name > 1.5",
+        "name = true",
+        "name IN (1, 2)",
+    ],
+)
+def test_column_string_rejects_non_string_value(json_session, filter_str):
+    """A string column takes a quoted value; a number or a boolean is
+    rejected at compile time rather than handed to the database."""
+    with pytest.raises(ValueError, match="holds a string"):
+        _query_json_names(json_session, filter_str)
+
+
+def test_json_rejects_datetime_value(json_session):
+    """A raw JSON field has no datetime type, so a date() literal there is
+    an invalid argument."""
+    with pytest.raises(ValueError, match="do not support datetime"):
+        _query_json_names(json_session, "m.count > date('2026-01-01T00:00:00Z')")
+
+
 # --- Compound ---
 
 

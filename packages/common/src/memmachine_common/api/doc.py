@@ -241,7 +241,9 @@ class SpecDoc:
     fields are prefixed with 'metadata.' to distinguish them from other fields.
     A datetime field such as 'created_at' compares only with a date() literal
     (e.g., "created_at > date('2026-01-01T00:00:00Z')"); a quoted string or a
-    number there is rejected as an invalid argument.
+    number there is rejected as an invalid argument. A text field such as
+    'producer_id' compares only with a quoted string
+    (e.g., "producer_id = '123'"); a number there is rejected the same way.
     """
 
     MEMORY_TYPES = """
