@@ -17,7 +17,7 @@ from pathlib import Path
 
 
 @contextlib.contextmanager
-def atomic_index_write(index_file_path: str) -> Iterator[str]:
+def atomic_index_write(index_file_path: Path) -> Iterator[Path]:
     """
     Publish an index at `index_file_path` atomically and durably, through a temp file.
 
@@ -39,11 +39,11 @@ def atomic_index_write(index_file_path: str) -> Iterator[str]:
     at its first save rather than at a power cut.
 
     Args:
-        index_file_path (str):
+        index_file_path (Path):
             The final index file path to swap the written index into.
 
     Yields:
-        str:
+        Path:
             The path of the temp file to write the index to, in place.
 
     Raises:
@@ -57,7 +57,7 @@ def atomic_index_write(index_file_path: str) -> Iterator[str]:
     index_temp_file_path = _index_temp_file_path(index_file_path)
     # Clear any temp file left by a previously interrupted save before reusing
     # its path.
-    Path(index_temp_file_path).unlink(missing_ok=True)
+    index_temp_file_path.unlink(missing_ok=True)
     # Opened before the caller writes and held across that write. Linux reports
     # a writeback error to every descriptor that was open when it was recorded,
     # and to one opened later only if no other descriptor has reported it and
@@ -67,9 +67,7 @@ def atomic_index_write(index_file_path: str) -> Iterator[str]:
     try:
         try:
             yield index_temp_file_path
-            if not os.path.samestat(
-                os.fstat(temp_fd), Path(index_temp_file_path).stat()
-            ):
+            if not os.path.samestat(os.fstat(temp_fd), index_temp_file_path.stat()):
                 raise OSError(
                     f"{index_temp_file_path} was replaced while it was being written, "
                     f"so the descriptor held across the write no longer refers "
@@ -80,19 +78,19 @@ def atomic_index_write(index_file_path: str) -> Iterator[str]:
             _fsync(temp_fd)
         finally:
             os.close(temp_fd)
-        Path(index_temp_file_path).replace(index_file_path)
+        index_temp_file_path.replace(index_file_path)
         # A rename changes the directory that holds the name. Windows cannot
         # open a directory through `os.open`, and flushing the renamed file
         # writes the rename there.
         _flush_path(
-            index_file_path if sys.platform == "win32" else Path(index_file_path).parent
+            index_file_path if sys.platform == "win32" else index_file_path.parent
         )
     except BaseException:
-        Path(index_temp_file_path).unlink(missing_ok=True)
+        index_temp_file_path.unlink(missing_ok=True)
         raise
 
 
-def remove_stale_index_temp_file(index_file_path: str) -> None:
+def remove_stale_index_temp_file(index_file_path: Path) -> None:
     """
     Remove a temp file left behind by a previously interrupted save.
 
@@ -100,10 +98,10 @@ def remove_stale_index_temp_file(index_file_path: str) -> None:
     does not leak a temp file across restarts. A missing temp file is a no-op.
 
     Args:
-        index_file_path (str):
+        index_file_path (Path):
             The index file path whose sibling temp file should be cleared.
     """
-    Path(_index_temp_file_path(index_file_path)).unlink(missing_ok=True)
+    _index_temp_file_path(index_file_path).unlink(missing_ok=True)
 
 
 # Deterministic suffix so a crash leaves at most one stale temp file per index
@@ -112,9 +110,11 @@ def remove_stale_index_temp_file(index_file_path: str) -> None:
 _INDEX_TEMP_FILE_NAME_SUFFIX = ".tmp"
 
 
-def _index_temp_file_path(index_file_path: str) -> str:
+def _index_temp_file_path(index_file_path: Path) -> Path:
     """Return the path of the temp file for an index published at `index_file_path`."""
-    return f"{index_file_path}{_INDEX_TEMP_FILE_NAME_SUFFIX}"
+    return index_file_path.with_name(
+        f"{index_file_path.name}{_INDEX_TEMP_FILE_NAME_SUFFIX}"
+    )
 
 
 def create_index_directory(path: Path) -> None:
@@ -151,7 +151,7 @@ def create_index_directory(path: Path) -> None:
         _flush_path(directory_path)
 
 
-def _flush_path(path: str | Path) -> None:
+def _flush_path(path: Path) -> None:
     """Flush the file or directory at `path` to the storage device."""
     # A flush on Windows needs a descriptor with write access.
     fd = os.open(path, os.O_RDWR if sys.platform == "win32" else os.O_RDONLY)

@@ -3,6 +3,7 @@
 import asyncio
 import math
 from collections.abc import Container, Iterable, Mapping, Sequence
+from pathlib import Path
 from typing import ClassVar, override
 
 import numpy as np
@@ -167,19 +168,19 @@ class USearchVectorSearchEngine(VectorSearchEngine):
             index.remove(int(key))
 
     @override
-    async def save(self, path: str) -> None:
+    async def save(self, path: Path) -> None:
         async with self._lock.write_lock():
             await asyncio.to_thread(self._sync_save, path)
 
-    def _sync_save(self, path: str) -> None:
+    def _sync_save(self, path: Path) -> None:
         with atomic_index_write(path) as index_temp_file_path:
             self._index.save(index_temp_file_path)
 
     @override
-    async def load(self, path: str) -> None:
+    async def load(self, path: Path) -> None:
         async with self._lock.write_lock():
             await asyncio.to_thread(self._sync_load, path)
 
-    def _sync_load(self, path: str) -> None:
+    def _sync_load(self, path: Path) -> None:
         remove_stale_index_temp_file(path)
         self._index.load(path)

@@ -21,8 +21,8 @@ class TestAtomicIndexWrite:
         index_file_path = tmp_path / "index.idx"
         index_file_path.write_text("OLD")
 
-        with atomic_index_write(str(index_file_path)) as index_temp_file_path:
-            Path(index_temp_file_path).write_text("NEW")
+        with atomic_index_write(index_file_path) as index_temp_file_path:
+            index_temp_file_path.write_text("NEW")
             # Until the context exits, the index file still holds the old contents.
             assert index_file_path.read_text() == "OLD"
 
@@ -32,8 +32,8 @@ class TestAtomicIndexWrite:
     def test_creates_target_when_missing(self, tmp_path: Path):
         index_file_path = tmp_path / "index.idx"
 
-        with atomic_index_write(str(index_file_path)) as index_temp_file_path:
-            Path(index_temp_file_path).write_text("NEW")
+        with atomic_index_write(index_file_path) as index_temp_file_path:
+            index_temp_file_path.write_text("NEW")
 
         assert index_file_path.read_text() == "NEW"
 
@@ -42,8 +42,8 @@ class TestAtomicIndexWrite:
         index_file_path.write_text("GOOD")
 
         def write_then_fail() -> None:
-            with atomic_index_write(str(index_file_path)) as index_temp_file_path:
-                Path(index_temp_file_path).write_text("PARTIAL")
+            with atomic_index_write(index_file_path) as index_temp_file_path:
+                index_temp_file_path.write_text("PARTIAL")
                 raise RuntimeError("boom")
 
         with pytest.raises(RuntimeError, match="boom"):
@@ -57,8 +57,8 @@ class TestAtomicIndexWrite:
         index_file_path = tmp_path / "index.idx"
 
         def write_then_fail() -> None:
-            with atomic_index_write(str(index_file_path)) as index_temp_file_path:
-                Path(index_temp_file_path).write_text("PARTIAL")
+            with atomic_index_write(index_file_path) as index_temp_file_path:
+                index_temp_file_path.write_text("PARTIAL")
                 raise RuntimeError("boom")
 
         with pytest.raises(RuntimeError):
@@ -72,11 +72,11 @@ class TestAtomicIndexWrite:
         # A temp file left by a previously interrupted save.
         (tmp_path / "index.idx.tmp").write_text("STALE")
 
-        with atomic_index_write(str(index_file_path)) as index_temp_file_path:
+        with atomic_index_write(index_file_path) as index_temp_file_path:
             # The temp file is opened for the caller to write into, so what matters
             # is that none of the stale content survived into it.
-            assert Path(index_temp_file_path).read_text() == ""
-            Path(index_temp_file_path).write_text("NEW")
+            assert index_temp_file_path.read_text() == ""
+            index_temp_file_path.write_text("NEW")
 
         assert index_file_path.read_text() == "NEW"
 
@@ -87,20 +87,20 @@ class TestRemoveStaleIndexTempFile:
         stale_index_temp_file_path = tmp_path / "index.idx.tmp"
         stale_index_temp_file_path.write_text("STALE")
 
-        remove_stale_index_temp_file(str(index_file_path))
+        remove_stale_index_temp_file(index_file_path)
 
         assert not stale_index_temp_file_path.exists()
 
     def test_no_temp_is_noop(self, tmp_path: Path):
         index_file_path = tmp_path / "index.idx"
         # Must not raise when there is nothing to clear.
-        remove_stale_index_temp_file(str(index_file_path))
+        remove_stale_index_temp_file(index_file_path)
 
     def test_leaves_index_file_untouched(self, tmp_path: Path):
         index_file_path = tmp_path / "index.idx"
         index_file_path.write_text("GOOD")
 
-        remove_stale_index_temp_file(str(index_file_path))
+        remove_stale_index_temp_file(index_file_path)
 
         assert index_file_path.read_text() == "GOOD"
 
@@ -120,9 +120,9 @@ class TestFlushFailsTheSave:
 
         with (
             pytest.raises(OSError, match="Input/output error"),
-            atomic_index_write(str(index_file_path)) as index_temp_file_path,
+            atomic_index_write(index_file_path) as index_temp_file_path,
         ):
-            Path(index_temp_file_path).write_bytes(b"new")
+            index_temp_file_path.write_bytes(b"new")
 
         assert index_file_path.read_bytes() == b"old"
         assert not Path(f"{index_file_path}.tmp").exists()
@@ -150,8 +150,8 @@ class TestRenameIsFlushed:
 
         monkeypatch.setattr(index_persistence, "_fsync", recording_fsync)
 
-        with atomic_index_write(str(index_file_path)) as index_temp_file_path:
-            Path(index_temp_file_path).write_bytes(b"new")
+        with atomic_index_write(index_file_path) as index_temp_file_path:
+            index_temp_file_path.write_bytes(b"new")
 
         # A directory holds the name, and is what gets flushed, except on
         # Windows, where flushing the renamed file writes the rename.
@@ -179,9 +179,9 @@ class TestRenameIsFlushed:
 
         with (
             pytest.raises(OSError, match="Input/output error"),
-            atomic_index_write(str(index_file_path)) as index_temp_file_path,
+            atomic_index_write(index_file_path) as index_temp_file_path,
         ):
-            Path(index_temp_file_path).write_bytes(b"new")
+            index_temp_file_path.write_bytes(b"new")
 
         assert index_file_path.read_bytes() == b"new"
         assert not Path(f"{index_file_path}.tmp").exists()
@@ -238,7 +238,7 @@ class TestFlushGuards:
         index_file_path.write_bytes(b"old")
 
         def replace_the_temp_file_instead_of_writing_it(
-            index_temp_file_path: str,
+            index_temp_file_path: Path,
         ) -> None:
             file_built_elsewhere = tmp_path / "elsewhere"
             file_built_elsewhere.write_bytes(b"new")
@@ -246,7 +246,7 @@ class TestFlushGuards:
 
         with (
             pytest.raises(OSError, match="replaced while it was being written"),
-            atomic_index_write(str(index_file_path)) as index_temp_file_path,
+            atomic_index_write(index_file_path) as index_temp_file_path,
         ):
             replace_the_temp_file_instead_of_writing_it(index_temp_file_path)
 

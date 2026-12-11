@@ -1818,7 +1818,7 @@ class TestPartitionResources:
         partition_uuid = uuid4()
 
         class _DroppedWhileSaving(USearchVectorSearchEngine):
-            async def save(self, path: str) -> None:
+            async def save(self, path: Path) -> None:
                 await _purge_and_drop(stores[0], partition_uuid)
                 await super().save(path)
 

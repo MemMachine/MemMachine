@@ -3,6 +3,7 @@
 from abc import ABC, abstractmethod
 from collections.abc import Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -105,7 +106,7 @@ class VectorSearchEngine(ABC):
         """
 
     @abstractmethod
-    async def save(self, path: str) -> None:
+    async def save(self, path: Path) -> None:
         """
         Publish the index at `path`, replacing whatever index is there.
 
@@ -114,16 +115,16 @@ class VectorSearchEngine(ABC):
         this index or the one it replaced, never a mixture of the two.
 
         Args:
-            path (str):
+            path (Path):
                 File path to write the index to.
         """
 
     @abstractmethod
-    async def load(self, path: str) -> None:
+    async def load(self, path: Path) -> None:
         """
         Load the index from disk.
 
         Args:
-            path (str):
+            path (Path):
                 File path to read the index from.
         """
