@@ -415,6 +415,64 @@ async def test_history_time_filters(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "spec",
+    [
+        "created_at > '2026-01-01T00:00:00Z'",
+        "created_at = '2026-01-01T00:00:00Z'",
+        "created_at > 5",
+    ],
+)
+async def test_created_at_filter_rejects_non_datetime_value(
+    episode_storage: EpisodeStorage,
+    timestamped_history,
+    spec,
+):
+    """created_at compares only with a date() literal; another value type
+    is refused as an invalid argument instead of reaching the database."""
+    with pytest.raises(ValueError, match="holds a datetime"):
+        await episode_storage.get_episode_messages(filter_expr=_filter(spec))
+    with pytest.raises(ValueError, match="holds a datetime"):
+        await episode_storage.get_episode_messages_count(filter_expr=_filter(spec))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "spec",
+    [
+        "producer_id = 123",
+        "content > 5",
+        "session_key IN (1, 2)",
+        "episode_type = true",
+    ],
+)
+async def test_string_field_filter_rejects_non_string_value(
+    episode_storage: EpisodeStorage,
+    timestamped_history,
+    spec,
+):
+    """A string field compares only with a quoted value; a number or a
+    boolean is refused as an invalid argument instead of reaching the
+    database."""
+    with pytest.raises(ValueError, match="holds a string"):
+        await episode_storage.get_episode_messages(filter_expr=_filter(spec))
+    with pytest.raises(ValueError, match="holds a string"):
+        await episode_storage.get_episode_messages_count(filter_expr=_filter(spec))
+
+
+@pytest.mark.asyncio
+async def test_metadata_filter_rejects_date_value(
+    episode_storage: EpisodeStorage,
+    timestamped_history,
+):
+    """Episode metadata is raw JSON, which has no datetime type, so a date()
+    literal there is refused as an invalid argument."""
+    spec = "metadata.due > date('2026-01-01T00:00:00Z')"
+    with pytest.raises(ValueError, match="do not support datetime"):
+        await episode_storage.get_episode_messages(filter_expr=_filter(spec))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "tz",
     [
         timezone(timedelta(hours=-8)),
