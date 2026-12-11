@@ -47,7 +47,10 @@ class RestError(HTTPException):
             if isinstance(ex, RequestValidationError):
                 trace = ""
                 message = self.format_validation_error_message(ex)
-            elif self.is_known_error(ex):
+            elif self.is_known_error(ex) or (isinstance(ex, ValueError) and code < 500):
+                # A ValueError answered with a 4xx is the caller's invalid
+                # argument: its message says what is wrong, and the server's
+                # stack adds nothing for the caller.
                 trace = ""
             else:
                 trace = "".join(

@@ -745,7 +745,10 @@ def test_list_memories_invalid_filter(client, mock_memmachine):
     )
     response = client.post("/api/v2/memories/list", json=payload)
     assert response.status_code == 422
-    assert "invalid argument" in response.json()["detail"]["message"]
+    response_detail = response.json()["detail"]
+    assert "invalid argument" in response_detail["message"]
+    assert "holds a datetime" in response_detail["internal_error"]
+    assert response_detail["trace"] == ""
 
 
 def test_list_memories_with_set_metadata(client, mock_memmachine):
@@ -1243,6 +1246,20 @@ def test_rest_error():
     assert err.payload.exception == "RuntimeError"
     assert err.payload.internal_error == "for test"
     assert err.payload.trace == "RuntimeError: for test"
+
+
+def test_rest_error_value_error_trace_depends_on_status():
+    """A ValueError answered with a 4xx is the caller's invalid argument and
+    carries no trace; one answered with a 5xx keeps it."""
+    client_error = RestError(422, "invalid argument", ValueError("bad filter"))
+    assert client_error.payload is not None
+    assert client_error.payload.exception == "ValueError"
+    assert client_error.payload.internal_error == "bad filter"
+    assert client_error.payload.trace == ""
+
+    server_error = RestError(500, "failed", ValueError("bad state"))
+    assert server_error.payload is not None
+    assert server_error.payload.trace == "ValueError: bad state"
 
 
 def test_rest_error_without_exception():
