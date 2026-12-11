@@ -129,14 +129,15 @@ session sits idle in a transaction, holding back vacuum or meeting
   Neither writes anything after its claim, which already counted the
   attempt; its tombstone is claimed again once the lease, and then the
   backoff, have passed.
-- **The lease should exceed a round.** A round's remote calls run one after
-  another, each bounded by the store's request timeout. A round that outlasts
-  its lease and backoff may run beside a later round on the same tombstone,
-  which is harmless but repeats work. When the earlier round ends, its end
-  raises `TombstoneClaimStaleError`, which the partition manager logs as a
-  warning naming the partition. The measured rounds take about 100 ms per
-  Milvus batch and, on Qdrant, whose single filter-delete makes the longest
-  round, about 1.3 s per million points (see the per-backend documents).
+- **The lease should exceed a round.** A round runs its stores at once, and
+  each store's remote calls one after another, each bounded by the store's
+  request timeout. A round that outlasts its lease and backoff may run beside a
+  later round on the same tombstone, which is harmless but repeats work. When
+  the earlier round ends, its end raises `TombstoneClaimStaleError`, which the
+  partition manager logs as a warning naming the partition. The measured rounds
+  take about 100 ms per Milvus batch and, on Qdrant, whose single filter-delete
+  makes the longest round, about 1.3 s per million points (see the per-backend
+  documents).
 - **The generation fences the claim's own writes.** A round completes the purge,
   records progress, or records a failure only while the tombstone's
   `claim_generation` is still its claim's, and each of those writes advances the

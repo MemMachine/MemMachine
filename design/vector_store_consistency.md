@@ -133,5 +133,5 @@ unavailable while a shard's permanent leader is down).
   for read-your-writes. No caller needs read-your-writes on search.
 - **Per-handle guarantee timestamps on Milvus**, so a tenant waits only for
   its own writes: pymilvus does not return a write's timestamp from its client
-  API and overwrites a caller's guarantee timestamp unless the request passes
-  the undocumented `Customized` level, and the timestamp lives in one process.
+  API and documents a caller's guarantee timestamp as valid only at the
+  `Customized` level, and the timestamp lives in one process.
