@@ -17,9 +17,9 @@ from pathlib import Path
 
 
 @contextlib.contextmanager
-def atomic_index_write(index_file_path: Path) -> Iterator[Path]:
+def index_file_replacement(index_file_path: Path) -> Iterator[Path]:
     """
-    Publish an index at `index_file_path` atomically and durably, through a temp file.
+    A temp file that replaces the index file at `index_file_path` when the block exits.
 
     Yields the path of a sibling temp file for the caller to write the index
     to. On normal exit the temp file is flushed, atomically renamed onto

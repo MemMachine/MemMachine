@@ -10,18 +10,18 @@ from memmachine_server.common.vector_store.vector_search_engine import (
     index_persistence,
 )
 from memmachine_server.common.vector_store.vector_search_engine.index_persistence import (
-    atomic_index_write,
     create_index_directory,
+    index_file_replacement,
     remove_stale_index_temp_file,
 )
 
 
-class TestAtomicIndexWrite:
+class TestIndexFileReplacement:
     def test_swaps_temp_into_place_on_success(self, tmp_path: Path):
         index_file_path = tmp_path / "index.idx"
         index_file_path.write_text("OLD")
 
-        with atomic_index_write(index_file_path) as index_temp_file_path:
+        with index_file_replacement(index_file_path) as index_temp_file_path:
             index_temp_file_path.write_text("NEW")
             # Until the context exits, the index file still holds the old contents.
             assert index_file_path.read_text() == "OLD"
@@ -32,7 +32,7 @@ class TestAtomicIndexWrite:
     def test_creates_target_when_missing(self, tmp_path: Path):
         index_file_path = tmp_path / "index.idx"
 
-        with atomic_index_write(index_file_path) as index_temp_file_path:
+        with index_file_replacement(index_file_path) as index_temp_file_path:
             index_temp_file_path.write_text("NEW")
 
         assert index_file_path.read_text() == "NEW"
@@ -42,7 +42,7 @@ class TestAtomicIndexWrite:
         index_file_path.write_text("GOOD")
 
         def write_then_fail() -> None:
-            with atomic_index_write(index_file_path) as index_temp_file_path:
+            with index_file_replacement(index_file_path) as index_temp_file_path:
                 index_temp_file_path.write_text("PARTIAL")
                 raise RuntimeError("boom")
 
@@ -57,7 +57,7 @@ class TestAtomicIndexWrite:
         index_file_path = tmp_path / "index.idx"
 
         def write_then_fail() -> None:
-            with atomic_index_write(index_file_path) as index_temp_file_path:
+            with index_file_replacement(index_file_path) as index_temp_file_path:
                 index_temp_file_path.write_text("PARTIAL")
                 raise RuntimeError("boom")
 
@@ -72,7 +72,7 @@ class TestAtomicIndexWrite:
         # A temp file left by a previously interrupted save.
         (tmp_path / "index.idx.tmp").write_text("STALE")
 
-        with atomic_index_write(index_file_path) as index_temp_file_path:
+        with index_file_replacement(index_file_path) as index_temp_file_path:
             # The temp file is opened for the caller to write into, so what matters
             # is that none of the stale content survived into it.
             assert index_temp_file_path.read_text() == ""
@@ -120,7 +120,7 @@ class TestFlushFailsTheSave:
 
         with (
             pytest.raises(OSError, match="Input/output error"),
-            atomic_index_write(index_file_path) as index_temp_file_path,
+            index_file_replacement(index_file_path) as index_temp_file_path,
         ):
             index_temp_file_path.write_bytes(b"new")
 
@@ -150,7 +150,7 @@ class TestRenameIsFlushed:
 
         monkeypatch.setattr(index_persistence, "_fsync", recording_fsync)
 
-        with atomic_index_write(index_file_path) as index_temp_file_path:
+        with index_file_replacement(index_file_path) as index_temp_file_path:
             index_temp_file_path.write_bytes(b"new")
 
         # A directory holds the name, and is what gets flushed, except on
@@ -179,7 +179,7 @@ class TestRenameIsFlushed:
 
         with (
             pytest.raises(OSError, match="Input/output error"),
-            atomic_index_write(index_file_path) as index_temp_file_path,
+            index_file_replacement(index_file_path) as index_temp_file_path,
         ):
             index_temp_file_path.write_bytes(b"new")
 
@@ -246,7 +246,7 @@ class TestFlushGuards:
 
         with (
             pytest.raises(OSError, match="replaced while it was being written"),
-            atomic_index_write(index_file_path) as index_temp_file_path,
+            index_file_replacement(index_file_path) as index_temp_file_path,
         ):
             replace_the_temp_file_instead_of_writing_it(index_temp_file_path)
 
