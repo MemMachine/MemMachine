@@ -55,9 +55,9 @@ def atomic_index_write(path: str) -> Iterator[str]:
     The body must write the yielded path **in place** -- opening it, or
     truncating and rewriting it, is fine; replacing it is not. A descriptor on
     the temp file is held open across the body so that the flush reports errors
-    from the body's own write (see `_flush_to_disk`), and a body that builds a
-    different file and renames it over the yielded path leaves that descriptor
-    on an orphaned inode. That is checked rather than trusted: it raises
+    from the body's own write, and a body that builds a different file and
+    renames it over the yielded path leaves that descriptor on an orphaned
+    inode. That is checked rather than trusted: it raises
     `OSError` and publishes nothing, so a caller that breaks the rule finds out
     at its first save rather than at a power cut.
 
@@ -80,17 +80,30 @@ def atomic_index_write(path: str) -> Iterator[str]:
     temp = _temp_path(path)
     # Clear any temp left by a previously interrupted save before reusing it.
     Path(temp).unlink(missing_ok=True)
-    # Opened before the caller writes and held across that write, so the fsync
-    # below is on a descriptor that predates it. See `_flush_to_disk`.
+    # Opened before the caller writes and held across that write. Linux reports
+    # a writeback error to every descriptor that was open when it was recorded,
+    # and to one opened later only if no other descriptor has reported it and
+    # the file stayed in memory in between. A flush through this descriptor
+    # therefore reports every error of the caller's write.
     fd = os.open(temp, os.O_RDWR | os.O_CREAT, 0o644)
     try:
         try:
             yield temp
-            _flush_to_disk(fd, temp)
+            if not os.path.samestat(os.fstat(fd), Path(temp).stat()):
+                raise OSError(
+                    f"{temp} was replaced while it was being written, so the "
+                    f"descriptor held across the write no longer refers to it"
+                )
+            # Flushed before the rename, so the new name never appears over
+            # incomplete bytes.
+            _fsync(fd)
         finally:
             os.close(fd)
         Path(temp).replace(path)
-        _flush_rename(path)
+        # A rename changes the directory that holds the name. Windows cannot
+        # open a directory through `os.open`, and flushing the renamed file
+        # writes the rename there.
+        _flush_path(path if sys.platform == "win32" else Path(path).parent)
     except BaseException:
         Path(temp).unlink(missing_ok=True)
         raise
@@ -121,55 +134,13 @@ def create_index_directory(directory: Path) -> None:
     if sys.platform == "win32" or not created:
         return
     for path in (holder, *reversed(created)):
-        _flush_path(path, os.O_RDONLY)
+        _flush_path(path)
 
 
-def _flush_to_disk(fd: int, path: str) -> None:
-    """
-    Fsync the index bytes, on a descriptor that predates them.
-
-    The data is durable before the rename is issued, so the new name never
-    appears over incomplete bytes. A failed fsync fails the save, because it
-    is the evidence that the bytes are not safe to publish.
-
-    The descriptor has to predate the write. Dirty pages belong to the file,
-    so a later descriptor would flush them, but Linux reports a writeback
-    error to a descriptor opened after it was recorded only if no other
-    descriptor has reported it and the file stayed in memory in between. A
-    descriptor open across the write reports every error since it was opened.
-
-    Predating the write is also what makes the in-place rule `atomic_index_write`
-    states enforceable here: a body that replaced the file rather than writing
-    it leaves this descriptor on an orphaned inode, and fsyncing that would
-    report on a file nobody is about to publish.
-    """
-    written = Path(path).stat()
-    held = os.fstat(fd)
-    if (held.st_dev, held.st_ino) != (written.st_dev, written.st_ino):
-        raise OSError(
-            f"{path} was replaced while it was being written, so the "
-            f"descriptor held across the write no longer refers to it"
-        )
-    _fsync(fd)
-
-
-def _flush_rename(path: str) -> None:
-    """
-    Flush the rename that put the index at `path`.
-
-    A rename changes the directory that holds the name, so the directory is
-    flushed. Windows cannot open a directory through `os.open`, and flushing
-    the renamed file writes the rename there.
-    """
-    if sys.platform == "win32":
-        _flush_path(path, os.O_RDWR)
-    else:
-        _flush_path(Path(path).parent, os.O_RDONLY)
-
-
-def _flush_path(path: str | Path, flags: int) -> None:
-    """Flush the file or directory at `path` through a descriptor opened with `flags`."""
-    fd = os.open(path, flags)
+def _flush_path(path: str | Path) -> None:
+    """Flush the file or directory at `path` to the storage device."""
+    # A flush on Windows needs a descriptor with write access.
+    fd = os.open(path, os.O_RDWR if sys.platform == "win32" else os.O_RDONLY)
     try:
         _fsync(fd)
     finally:
