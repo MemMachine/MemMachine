@@ -11,6 +11,7 @@ from memmachine_server.common.vector_store.vector_search_engine import (
 )
 from memmachine_server.common.vector_store.vector_search_engine.index_persistence import (
     create_index_directory,
+    flush_index_file,
     index_file_replacement,
     remove_stale_index_temp_file,
 )
@@ -223,6 +224,35 @@ class TestCreateIndexDirectory:
                 tmp_path / "outer",
                 tmp_path,
             )
+        ]
+
+
+class TestFlushIndexFile:
+    def test_flushes_the_file_and_then_its_name(self, tmp_path: Path, monkeypatch):
+        index_file_path = tmp_path / "index.idx"
+        index_file_path.write_bytes(b"index")
+        flushed: list[tuple[int, int]] = []
+        real_fsync = index_persistence._fsync
+
+        def recording_fsync(fd: int) -> None:
+            flushed_status = os.fstat(fd)
+            flushed.append((flushed_status.st_dev, flushed_status.st_ino))
+            real_fsync(fd)
+
+        monkeypatch.setattr(index_persistence, "_fsync", recording_fsync)
+
+        flush_index_file(index_file_path)
+
+        # A directory holds the name, except on Windows, where the flush of
+        # the file writes it.
+        flushed_paths = (
+            [index_file_path]
+            if sys.platform == "win32"
+            else [index_file_path, tmp_path]
+        )
+        assert flushed == [
+            (flushed_path.stat().st_dev, flushed_path.stat().st_ino)
+            for flushed_path in flushed_paths
         ]
 
 

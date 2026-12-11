@@ -145,6 +145,28 @@ A copy holds every write the file system issued before the flush returned. It
 does not show that a physical drive completes a flush, and the results
 describe the two Windows builds above.
 
+### An engine whose library writes its own file
+
+The turbovec engine saves through turbovec's `sync`, which keeps one index
+file. `sync` writes the blocks that changed into the file in place and
+commits them by writing a header inside the file, and it replaces the file
+through a temp file and a rename when it rewrites the whole index. The helper
+does not fit, because an in-place save has no temp file to rename.
+
+After every `sync` the engine flushes the file at `path` and then its name,
+with the calls the helper uses, so the durable half of the promise does not
+depend on what turbovec flushes. turbovec 1.1.2 flushes the file after an
+in-place save, and after a whole-index rewrite it flushes the directory on
+Unix only. In the simulated power loss on Windows, an existing file rewritten
+in place through one descriptor and flushed through another held the new
+content in every trial on all three file systems, and held the old content
+in every trial without the flush.
+
+The atomic half comes from turbovec. An in-place save is committed inside
+the file, in turbovec's format, so nothing above `sync` can make it atomic.
+turbovec keeps two commit headers in the file and loads the newest one that
+passes its checksum.
+
 ## The store's protocol
 
 The store saves first. Then, in one transaction, it marks the partition's
