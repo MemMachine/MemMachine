@@ -43,11 +43,12 @@ configured; semantic memory fixes it in its code.
 - **What a round sees.** A round lists the partition's records with the
   store's own reads, which may lag writes by a delay the store states (see
   [consistency](vector_store_consistency.md)): at most `common.gracefulTime`
-  (5 s by default) on Milvus at Bounded. The retention exceeds that delay
-  too, so a round, which runs after the retention, proves the partition
-  empty when it finds nothing. A round that lists records an earlier round
-  deleted, before the deletion is reflected, deletes them again: a repeated
-  round, never a wrong result.
+  (5 s by default) on Milvus at Bounded. The retention exceeds that delay too,
+  so a round, which runs after the retention, proves the partition empty when
+  it finds nothing. Replicated Qdrant states no delay, so on it a round that
+  finds nothing proves only the replica it read empty. A round that lists
+  records an earlier round deleted, before the deletion is reflected, deletes
+  them again: a repeated round, never a wrong result.
 - **The retention decides nothing about validity.** A stale write is
   reported by its owner's check after it; the retention only has to outlast
   any write in flight. A write that lands after its tombstone is gone stays

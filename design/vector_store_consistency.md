@@ -57,10 +57,10 @@ same tenants and points).
 Qdrant's write ordering is not the counterpart of Milvus's Strong. It is a
 write setting: it orders one point's writes the same way on every replica, and
 what it costs, measured in the [Qdrant](qdrant_vector_store.md) document, is
-write throughput. Milvus orders every write through its log with no setting. A
-replicated Qdrant would need a read setting as well for reads to reflect every
-earlier write, read consistency `all` with a write consistency factor of 1,
-which is unmeasured.
+write throughput. Milvus orders every write through its log with no setting. On
+a replicated Qdrant, reads reflect every earlier write only under consistency
+settings the store does not make, such as a write consistency factor equal to
+the replica count, whose cost is unmeasured.
 
 ## Decisions
 
@@ -74,7 +74,7 @@ with fresh properties, because `upsert` replaces a whole record.
   the update after the row had committed (#1721).
 - A `get` safe to write from must reflect every write that returned before it
   began, from any process. Qdrant gives that on one node, replicated Qdrant
-  only with read-consistency settings the store does not make, and Milvus only
+  only with consistency settings the store does not make, and Milvus only
   at Strong, whose wait under steady writes is measured in the
   [Milvus](milvus_vector_store.md) document.
 - Nothing replaces it. The feature row is the authority for everything but the
@@ -124,8 +124,7 @@ unavailable while a shard's permanent leader is down).
   weakest backend, and nothing would tell a store's author what to meet.
 - **Promise read-your-writes.** Strong on Milvus stalls every read behind
   every tenant's writes (measured in the [Milvus](milvus_vector_store.md)
-  document), and replicated Qdrant would need stronger read consistency on
-  every query.
+  document), and replicated Qdrant would need stronger consistency settings.
 - **Keep `get`, read at Strong.** Cheaper to write, but it keeps the
   lost-update race and a contract clause the stores meet only at Strong's
   cost.
