@@ -86,6 +86,7 @@ def test_create_project(client, mock_memmachine):
         vector_graph_store="store",
     )
 
+    mock_session.description = payload["description"]
     mock_memmachine.create_session.return_value = mock_session
 
     response = client.post("/api/v2/projects", json=payload)
@@ -214,6 +215,42 @@ def test_adding_or_searching_a_project_whose_creation_conflicts_returns_409(
     assert response.json()["detail"]["trace"] == ""
 
 
+@pytest.mark.parametrize(
+    ("stored_description", "requested_description"),
+    [("original", "replacement"), ("original", ""), ("", "replacement")],
+)
+def test_recreate_project_returns_stored_description(
+    client, mock_memmachine, stored_description, requested_description
+):
+    # Creating a project again with its configuration returns the existing
+    # session, whose description is the one stored at the first creation.
+    stored_session = MagicMock()
+    stored_session.description = stored_description
+    stored_session.episode_memory_conf.long_term_memory = DeclarativeLongTermMemoryConf(
+        session_id="test_org/test_proj",
+        embedder="openai",
+        reranker="cohere",
+        vector_graph_store="store",
+    )
+    mock_memmachine.create_session.return_value = stored_session
+
+    response = client.post(
+        "/api/v2/projects",
+        json={
+            "org_id": "test_org",
+            "project_id": "test_proj",
+            "description": requested_description,
+        },
+    )
+
+    assert response.status_code == 201
+    assert response.json()["description"] == stored_description
+    assert (
+        mock_memmachine.create_session.call_args.kwargs["description"]
+        == requested_description
+    )
+
+
 def test_create_project_with_invalid_name(client):
     response = client.post(
         "/api/v2/projects",
@@ -316,6 +353,7 @@ def test_create_project_with_explicit_event_backend(client, mock_memmachine):
     mock_session.episode_memory_conf.long_term_memory = EventLongTermMemoryConf(
         session_id="test_org/test_proj",
     )
+    mock_session.description = payload["description"]
     mock_memmachine.create_session.return_value = mock_session
 
     response = client.post("/api/v2/projects", json=payload)
@@ -355,6 +393,7 @@ def test_create_project_without_backend_passes_none_through(client, mock_memmach
         reranker="cohere",
         vector_graph_store="store",
     )
+    mock_session.description = payload["description"]
     mock_memmachine.create_session.return_value = mock_session
 
     response = client.post("/api/v2/projects", json=payload)
@@ -385,6 +424,7 @@ def test_create_project_with_explicit_declarative_backend(client, mock_memmachin
         reranker="cohere",
         vector_graph_store="neo",
     )
+    mock_session.description = payload["description"]
     mock_memmachine.create_session.return_value = mock_session
 
     response = client.post("/api/v2/projects", json=payload)

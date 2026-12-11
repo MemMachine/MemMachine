@@ -707,8 +707,11 @@ class RouterDoc:
     knowledge extraction only access data within the same project. No
     cross-project memory access is allowed.
 
-    If a project with the same ID already exists within the organization,
-    the request will fail with an error.
+    If a project with the same ID already exists within the organization
+    with the same configuration, the request succeeds and returns the
+    existing project, with its stored description; the requested description
+    is not applied. If the existing project's configuration differs, or its
+    creation has not completed, the request fails with 409.
 
     Returns the fully resolved project record, including configuration defaults
     applied by the system.
