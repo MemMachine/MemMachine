@@ -58,6 +58,14 @@ disk before the data does, and a crash then shows the new name over a file
 whose data never arrived. With the data flushed first, the new name never
 appears over incomplete bytes.
 
+The simulated power loss described under the flush after the rename shows the
+failure. A temp file was renamed over an index without this flush, and
+another file on the volume was then flushed. On NTFS the index read back as a
+file of the right length holding only zeros, in every trial. On exFAT and
+FAT32, with the other file in the same directory, it read back as zeros or as
+other bytes in all but one trial. With the flush, the same sequences left the
+old index or the new one on NTFS and exFAT.
+
 The flush goes through a descriptor opened before the engine writes. Linux
 reports a writeback error to every descriptor that was open when it was
 recorded, and to a descriptor opened later only if no other descriptor has
