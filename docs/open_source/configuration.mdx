@@ -613,6 +613,11 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
         aws_access_key_id: <AWS_ACCESS_KEY_ID>
         aws_secret_access_key: <AWS_SECRET_ACCESS_KEY>
         model_id: "amazon.rerank-v1:0"
+    cohere_reranker_id:
+      provider: "cohere"
+      config:
+        cohere_key: <COHERE_API_KEY>
+        model: "rerank-english-v3.0"
     ```
     </Tab>
     <Tab title="With Comments">
@@ -640,6 +645,12 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
               aws_access_key_id: <AWS_ACCESS_KEY_ID> # AWS access key ID for Bedrock
               aws_secret_access_key: <AWS_SECRET_ACCESS_KEY> # AWS secret access key for Bedrock
               model_id: "amazon.rerank-v1:0" # Bedrock model ID
+          cohere_reranker_id:
+            provider: "cohere" # The reranker provider type
+            config: # A dictionary containing provider-specific configuration
+              cohere_key: <COHERE_API_KEY> # API key for Cohere or the server at base_url
+              model: "rerank-english-v3.0" # Rerank model
+              # base_url: "http://localhost:8000" # Base URL of a Cohere-compatible rerank API
     ```
     </Tab>
     </Tabs>
@@ -649,7 +660,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
     | Parameter         | Description                                                          | Default                  |
     |-------------------|----------------------------------------------------------------------|--------------------------|
     | `my_reranker_id`   | The reranker and reranker types you specify.                         | *Required*               |
-    | `provider`        | The reranker provider type: `bm25`, `amazon-bedrock`, `cross-encoder`, `embedder`, `identity`, `rrf-hybrid`. | *Required*               |
+    | `provider`        | The reranker provider type: `bm25`, `amazon-bedrock`, `cohere`, `cross-encoder`, `embedder`, `identity`, `rrf-hybrid`. | *Required*               |
     | `config`          | A dictionary containing provider-specific configuration.             | *Required*               |
     | `config.reranker_ids` | List of reranker IDs to combine for `rrf-hybrid`.                | *Required for rrf-hybrid*|
     | `config.model_name`| Model name for `cross-encoder`.                                     | Depends on provider |
@@ -658,8 +669,73 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
     | `config.aws_access_key_id` | AWS access key ID for Bedrock.                              | *Required for Bedrock*   |
     | `config.aws_secret_access_key` | AWS secret access key for Bedrock.                      | *Required for Bedrock*   |
     | `config.model_id` | Bedrock model ID.                                                    | *Required for Bedrock*.   |
+    | `config.cohere_key` | API key for `cohere`: a Cohere API key, or the key of the server at `config.base_url`. | *Required for cohere* |
+    | `config.model` | Rerank model for `cohere`. | `rerank-english-v3.0` |
+    | `config.base_url` | Base URL of a Cohere-compatible rerank API for `cohere`, such as a vLLM server. | Cohere's API |
+    | `config.additional_body_parameters` | Fields merged into the body of every `cohere` rerank request, such as the `instruction` that vLLM accepts. It can't contain `model`, `query`, `documents`, or `top_n`. | Empty |
+    | `config.query_template` | Template for the query text that `cohere` sends. It must contain `{query}` and no other field. It's filled with Python's `str.format`, so a literal brace is written `{{` or `}}`. | The query as is |
+    | `config.document_template` | Template for the text of each document that `cohere` sends. It must contain `{document}` and no other field. It's filled with Python's `str.format`, so a literal brace is written `{{` or `}}`. | The document as is |
 
-    The `amazon-bedrock` provider needs the `bedrock` extra of `memmachine-server`, and `cross-encoder` needs the `gpu` extra.
+    The `amazon-bedrock` provider needs the `bedrock` extra of `memmachine-server`, `cohere` needs the `cohere` extra, and `cross-encoder` needs the `gpu` extra.
+
+    **Reranker prompts:** some rerankers, such as Qwen3-Reranker, also read an instruction that says what kind of search they rank for. A `cohere` reranker sends one through `config.additional_body_parameters` to a server that reads it, such as vLLM, or puts it in the query text with `config.query_template`. vLLM's rerank API accepts `instruction` and `chat_template_kwargs` from version 0.22.0, and passes them to the score template the server is started with through `--chat-template`, such as vLLM's `examples/pooling/score/template/qwen3_reranker.jinja` for Qwen3-Reranker. A vLLM server started without `--chat-template` ignores them; for that case, see the Qwen3-Reranker templates below. Cohere's own rerank API has no instruction field. A reranker's prompt is fixed by its configuration, so to rank with different prompts, configure a reranker for each and select it by ID. This example runs two rerankers on one vLLM server:
+
+    ```yaml
+    resources:
+      rerankers:
+        memory_search:
+          provider: "cohere"
+          config:
+            cohere_key: <API_KEY>
+            base_url: "http://vllm:8000"
+            model: "Qwen/Qwen3-Reranker-8B"
+            additional_body_parameters:
+              instruction: "Given a question, retrieve the memories that answer it"
+        agent_search:
+          provider: "cohere"
+          config:
+            cohere_key: <API_KEY>
+            base_url: "http://vllm:8000"
+            model: "Qwen/Qwen3-Reranker-8B"
+            additional_body_parameters:
+              instruction: "Given a search by an agent, retrieve the passages that help it"
+
+    episodic_memory:
+      long_term_memory:
+        reranker: memory_search
+
+    retrieval_agent:
+      reranker: agent_search
+    ```
+
+    `config.query_template` and `config.document_template` add text around the query and around each document. The server's template decides how it joins the two: their order, and any text between them. With a server template that only joins them, query first, the two templates set the whole text the model reads, such as `query_template: "Question: {query}\nMemory: "` with `document_template: "{document}\nAnswer:"`. A server can cut a long document short, as Cohere's API does at `max_tokens_per_doc`, and text after `{document}` is then cut with it. Put text that must always reach the model in `config.query_template` or in the server's template.
+
+    A vLLM server that serves Qwen3-Reranker without `--chat-template` scores the query and each document joined together as they are. There, the two templates can send the model's whole prompt, in the format its model card gives, with the instruction written into the query template:
+
+    ```yaml
+    query_template: "<|im_start|>system\nJudge whether the Document meets the requirements based on the Query and the Instruct provided. Note that the answer can only be \"yes\" or \"no\".<|im_end|>\n<|im_start|>user\n<Instruct>: Given a question, retrieve the memories that answer it\n<Query>: {query}\n"
+    document_template: "<Document>: {document}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+    ```
+
+    The end of this prompt follows the document, so don't set `max_tokens_per_doc` with these templates: it would cut that end off a long document. Don't use them on a server started with `--chat-template` either, since its template would wrap the prompt a second time.
+
+    When you run the server, its template can take that text as variables instead. For a model that vLLM serves with a score template, which you set with `--chat-template`, vLLM passes a rerank request's `chat_template_kwargs` to the template. A score template such as this one:
+
+    ```jinja
+    {{ part1 }}{{ (messages | selectattr("role", "eq", "query") | first).content }}{{ part2 }}{{ (messages | selectattr("role", "eq", "document") | first).content }}{{ part3 }}
+    ```
+
+    lets each reranker set the text through `config.additional_body_parameters`:
+
+    ```yaml
+    additional_body_parameters:
+      chat_template_kwargs:
+        part1: "<text before the query>"
+        part2: "<text between the query and the document>"
+        part3: "<text after the document>"
+    ```
+
+    A score template that places the document first gives the other order.
 
   </Accordion>
 </AccordionGroup>
