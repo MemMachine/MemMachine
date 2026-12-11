@@ -15,30 +15,6 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 
-# Deterministic suffix so a crash leaves at most one stale temp file per index
-# file. The next save overwrites it and load clears it, rather than
-# accumulating uniquely named leftovers.
-_TEMP_PATH_SUFFIX = ".tmp"
-
-
-def _temp_path(index_path: str) -> str:
-    """Return the path of the temp file for an index published at `index_path`."""
-    return f"{index_path}{_TEMP_PATH_SUFFIX}"
-
-
-def clear_stale_index_temp(index_path: str) -> None:
-    """
-    Remove a temp file left behind by a previously interrupted save.
-
-    Call this on load/startup so a save that crashed before the atomic swap
-    does not leak a temp file across restarts. A missing temp file is a no-op.
-
-    Args:
-        index_path (str):
-            The index file path whose sibling temp file should be cleared.
-    """
-    Path(_temp_path(index_path)).unlink(missing_ok=True)
-
 
 @contextlib.contextmanager
 def atomic_index_write(index_path: str) -> Iterator[str]:
@@ -110,6 +86,31 @@ def atomic_index_write(index_path: str) -> Iterator[str]:
     except BaseException:
         Path(temp_path).unlink(missing_ok=True)
         raise
+
+
+def clear_stale_index_temp(index_path: str) -> None:
+    """
+    Remove a temp file left behind by a previously interrupted save.
+
+    Call this on load/startup so a save that crashed before the atomic swap
+    does not leak a temp file across restarts. A missing temp file is a no-op.
+
+    Args:
+        index_path (str):
+            The index file path whose sibling temp file should be cleared.
+    """
+    Path(_temp_path(index_path)).unlink(missing_ok=True)
+
+
+# Deterministic suffix so a crash leaves at most one stale temp file per index
+# file. The next save overwrites it and load clears it, rather than
+# accumulating uniquely named leftovers.
+_TEMP_PATH_SUFFIX = ".tmp"
+
+
+def _temp_path(index_path: str) -> str:
+    """Return the path of the temp file for an index published at `index_path`."""
+    return f"{index_path}{_TEMP_PATH_SUFFIX}"
 
 
 def create_index_directory(index_directory: Path) -> None:
