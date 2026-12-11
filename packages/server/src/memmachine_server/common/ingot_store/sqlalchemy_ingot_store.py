@@ -2,14 +2,14 @@
 An ingot store in a relational database, through SQLAlchemy.
 
 Each partition is a numbered log of changes, kept compacted. An add is a
-change row holding its ingot. A deletion deletes that row and writes a
-tombstone, a change row holding no ingot, which stays only while a job
-references it. A counter on the partition's row numbers the partition's
-changes, and every add, deletion, and purge batch of a partition locks that
-row first, so they take turns. Each change gets one job for each registered
-consumer, in the change's transaction. A claim is a lease on a batch of one
-partition's jobs of both kinds, fenced by a claim generation, taken by one
-short write and ended by others.
+change row, with its ingot in a row of its own while the ingot is live. A
+deletion deletes the add, and its ingot with it, and writes a tombstone,
+which stays only while a job references it. A counter on the partition's row
+numbers the partition's changes, and every add, deletion, and purge batch of
+a partition locks that row first, so they take turns. Each change gets one
+job for each registered consumer, in the change's transaction. A claim is a
+lease on a batch of one partition's jobs of both kinds, fenced by a claim
+generation, taken by one short write and ended by others.
 """
 
 import json
@@ -188,10 +188,10 @@ class BackfillRow(BaseIngotStore):
 
 class ChangeRow(BaseIngotStore):
     """
-    A change to a partition: an add, holding its ingot while the ingot is live, or a deletion's tombstone, holding none.
+    A change to a partition: the add of an ingot, while the ingot is live, or a deletion's tombstone.
 
-    A deletion deletes its ingot's add, and the add's jobs by cascade. A
-    tombstone stays while a job references it.
+    A deletion deletes its ingot's add, and the add's ingot and jobs by
+    cascade. A tombstone stays while a job references it.
     """
 
     __tablename__ = "ingot_store_ch"
@@ -204,49 +204,56 @@ class ChangeRow(BaseIngotStore):
     kind: MappedColumn[str] = mapped_column(String(6), nullable=False)
     # The incarnation the change starts or ends.
     incarnation_uuid: MappedColumn[UUID] = mapped_column(Uuid, nullable=False)
-    # When the store accepted the change, on the database clock.
-    changed_at: MappedColumn[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
-    )
-    # The ingot, on an add alone.
-    ingot_uuid: MappedColumn[UUID | None] = mapped_column(Uuid, nullable=True)
-    content_kind: MappedColumn[str | None] = mapped_column(
-        String(_CONTENT_KIND_MAX_BYTES), nullable=True
-    )
-    content: MappedColumn[bytes | None] = mapped_column(LargeBinary, nullable=True)
-    properties: MappedColumn[dict[str, JsonValue] | None] = mapped_column(
-        _JSON_AUTO, nullable=True
-    )
 
     # No foreign key to the partition's row: the purge deletes a partition's
     # changes in bounded batches, and the drop deletes the row alone.
     __table_args__ = (
-        # An add holds its whole ingot and a tombstone holds none of it.
-        CheckConstraint(
-            "(kind = 'add' AND ingot_uuid IS NOT NULL"
-            " AND content_kind IS NOT NULL AND content IS NOT NULL"
-            " AND properties IS NOT NULL)"
-            " OR (kind = 'delete' AND ingot_uuid IS NULL"
-            " AND content_kind IS NULL AND content IS NULL"
-            " AND properties IS NULL)",
-            name="ingot_store_ch__kind",
-        ),
+        CheckConstraint("kind IN ('add', 'delete')", name="ingot_store_ch__kind"),
         # At most one add and one deletion of an incarnation, and the jobs'
         # foreign key. The store mints incarnations at random, so they are
-        # unique without their partition, and reads by incarnation, the
-        # deletion of adds, the jobs' foreign key, and tombstone lookups name
-        # the incarnation alone.
+        # unique without their partition, and the deletion of adds, the
+        # jobs' foreign key, and tombstone lookups name the incarnation alone.
         UniqueConstraint("incarnation_uuid", "kind", name="ingot_store_ch__in_kd"),
+    )
+
+
+class IngotRow(BaseIngotStore):
+    """
+    A live ingot, the content of an add.
+
+    Keyed by its add's number, and deleted with its add, by cascade.
+    """
+
+    __tablename__ = "ingot_store_ig"
+
+    partition_uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
+    # The number of the ingot's add.
+    seq: MappedColumn[int] = mapped_column(BigInteger, primary_key=True)
+    ingot_uuid: MappedColumn[UUID] = mapped_column(Uuid, nullable=False)
+    incarnation_uuid: MappedColumn[UUID] = mapped_column(Uuid, nullable=False)
+    # When the store accepted the ingot, on the database clock.
+    added_at: MappedColumn[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    content_kind: MappedColumn[str] = mapped_column(
+        String(_CONTENT_KIND_MAX_BYTES), nullable=False
+    )
+    content: MappedColumn[bytes] = mapped_column(LargeBinary, nullable=False)
+    properties: MappedColumn[dict[str, JsonValue]] = mapped_column(
+        _JSON_AUTO, nullable=False
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["partition_uuid", "seq"],
+            ["ingot_store_ch.partition_uuid", "ingot_store_ch.seq"],
+            ondelete="CASCADE",
+        ),
         # Refuses a UUID a live ingot of the partition holds. Ingot UUIDs are
         # the caller's, so they are unique within a partition alone.
-        Index(
-            "ingot_store_ch__pu_iu",
-            "partition_uuid",
-            "ingot_uuid",
-            unique=True,
-            postgresql_where=text("kind = 'add'"),
-            sqlite_where=text("kind = 'add'"),
-        ),
+        UniqueConstraint("partition_uuid", "ingot_uuid", name="ingot_store_ig__pu_iu"),
+        # Serves reads by incarnation, which name the incarnation alone.
+        UniqueConstraint("incarnation_uuid", name="ingot_store_ig__in"),
     )
 
 
@@ -262,10 +269,10 @@ class JobRow(BaseIngotStore):
 
     # The job's handle for the claim that holds it: a claim takes jobs by
     # their UUIDs, and its batch renews and ends them by UUID and claim
-    # generation together. Anything that names a job beyond its claim, such
-    # as a log line or another table, uses its incarnation, kind, and
-    # consumer. The store mints it at random, so it is unique without its
-    # partition.
+    # generation together. The store mints it at random, so it is unique
+    # without its partition. Anything that names a job beyond its claim,
+    # such as a log line or another table, uses its incarnation, kind, and
+    # consumer.
     job_uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
     partition_uuid: MappedColumn[UUID] = mapped_column(Uuid, nullable=False)
     consumer_name: MappedColumn[str] = mapped_column(
@@ -529,21 +536,32 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
                 if last_seq is None:
                     raise PartitionDroppedError(self._partition_uuid)
                 first_seq = last_seq - len(ingots) + 1
+                await connection.execute(
+                    insert(ChangeRow),
+                    [
+                        {
+                            "partition_uuid": self._partition_uuid,
+                            "seq": first_seq + i,
+                            "kind": _ADD,
+                            "incarnation_uuid": incarnation_uuids[ingot.ingot_uuid],
+                        }
+                        for i, ingot in enumerate(ingots)
+                    ],
+                )
                 inserted = (
                     await connection.execute(
                         # Matched to the ingots by UUID: asking for the
                         # returned rows in the request's order makes
                         # SQLAlchemy insert one row per statement on SQLite.
-                        insert(ChangeRow).returning(
-                            ChangeRow.ingot_uuid, ChangeRow.changed_at
+                        insert(IngotRow).returning(
+                            IngotRow.ingot_uuid, IngotRow.added_at
                         ),
                         [
                             {
                                 "partition_uuid": self._partition_uuid,
                                 "seq": first_seq + i,
-                                "kind": _ADD,
-                                "incarnation_uuid": incarnation_uuids[ingot.ingot_uuid],
                                 "ingot_uuid": ingot.ingot_uuid,
+                                "incarnation_uuid": incarnation_uuids[ingot.ingot_uuid],
                                 "content_kind": ingot.content_kind,
                                 "content": ingot.content,
                                 "properties": encoded_properties[i],
@@ -567,7 +585,7 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
                 raise IngotAlreadyExistsError(existing) from err
             raise
 
-        added_at = {row.ingot_uuid: ensure_tz_aware(row.changed_at) for row in inserted}
+        added_at = {row.ingot_uuid: ensure_tz_aware(row.added_at) for row in inserted}
         return [
             IngotRecord(
                 ingot=ingot,
@@ -614,16 +632,15 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
         async with self._engine.connect() as connection:
             rows = await connection.execute(
                 _restrict_to_keys(
-                    select(ChangeRow.ingot_uuid).where(
-                        ChangeRow.partition_uuid == self._partition_uuid,
-                        _kind_is(ChangeRow.kind, _ADD),
+                    select(IngotRow.ingot_uuid).where(
+                        IngotRow.partition_uuid == self._partition_uuid
                     ),
-                    ChangeRow.ingot_uuid,
+                    IngotRow.ingot_uuid,
                     set(ingot_uuids),
                     is_sqlite=self._is_sqlite,
                 )
             )
-            return {ingot_uuid for ingot_uuid in rows.scalars() if ingot_uuid}
+            return set(rows.scalars())
 
     @override
     async def delete(self, ingot_uuids: Iterable[UUID]) -> None:
@@ -660,11 +677,10 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
                 (
                     await connection.execute(
                         _restrict_to_keys(
-                            select(ChangeRow.incarnation_uuid).where(
-                                ChangeRow.partition_uuid == self._partition_uuid,
-                                _kind_is(ChangeRow.kind, _ADD),
+                            select(IngotRow.incarnation_uuid).where(
+                                IngotRow.partition_uuid == self._partition_uuid
                             ),
-                            ChangeRow.ingot_uuid,
+                            IngotRow.ingot_uuid,
                             ingot_uuids,
                             is_sqlite=self._is_sqlite,
                         )
@@ -678,8 +694,8 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
                 .where(PartitionRow.partition_uuid == self._partition_uuid)
                 .values(last_seq=last_seq + len(deleted))
             )
-            # Deleted by incarnation, through the index it leads. The cascade
-            # deletes the adds' jobs.
+            # Deleted by incarnation, through the index it leads. The cascades
+            # delete the adds' ingots and jobs.
             await connection.execute(
                 delete(ChangeRow).where(
                     _by_incarnation(set(deleted), _ADD, is_sqlite=self._is_sqlite)
@@ -719,10 +735,10 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
         ):
             # Looked up by incarnation alone, and kept only where they are the
             # partition's: a condition on the partition would let a plan read
-            # the partition's changes through their primary key instead.
+            # the partition's ingots through their primary key instead.
             rows = await connection.execute(
-                select(*_RECORD_COLUMNS, ChangeRow.partition_uuid).where(
-                    _by_incarnation(incarnation_uuids, _ADD, is_sqlite=self._is_sqlite)
+                select(*_RECORD_COLUMNS, IngotRow.partition_uuid).where(
+                    _ingots_of(incarnation_uuids, is_sqlite=self._is_sqlite)
                 )
             )
             return {
@@ -898,16 +914,16 @@ class SQLAlchemyIngotStore(IngotStore):
                 .where(PartitionRow.partition_uuid == partition_uuid)
                 .with_for_update(read=True)
             )
-            # The next `limit` numbers, whatever changes took them: a range
-            # of the partition's numbers, with no order to sort by.
+            # The live ingots among the next `limit` numbers, whatever changes
+            # took them: a range of the partition's numbers, with no order to
+            # sort by.
             end_seq = min(walked_seq + limit, through_seq)
             incarnation_uuids = (
                 await connection.execute(
-                    select(ChangeRow.incarnation_uuid).where(
-                        ChangeRow.partition_uuid == partition_uuid,
-                        ChangeRow.seq > walked_seq,
-                        ChangeRow.seq <= end_seq,
-                        _kind_is(ChangeRow.kind, _ADD),
+                    select(IngotRow.incarnation_uuid).where(
+                        IngotRow.partition_uuid == partition_uuid,
+                        IngotRow.seq > walked_seq,
+                        IngotRow.seq <= end_seq,
                     )
                 )
             ).scalars()
@@ -955,9 +971,8 @@ class SQLAlchemyIngotStore(IngotStore):
                 (
                     await connection.execute(
                         select(*_RECORD_COLUMNS).where(
-                            _by_incarnation(
+                            _ingots_of(
                                 {row.incarnation_uuid for row in adds},
-                                _ADD,
                                 is_sqlite=self._is_sqlite,
                             )
                         )
@@ -1510,6 +1525,16 @@ def _incarnation_in(
     return column == any_(literal(sorted(incarnation_uuids), ARRAY(Uuid)))
 
 
+def _ingots_of(incarnation_uuids: set[UUID], *, is_sqlite: bool) -> ColumnElement[bool]:
+    """
+    Match the live ingots of `incarnation_uuids`.
+
+    The condition names the incarnation alone, which one index serves, one
+    probe per key.
+    """
+    return _incarnation_in(IngotRow.incarnation_uuid, incarnation_uuids, is_sqlite)
+
+
 def _by_incarnation(
     incarnation_uuids: set[UUID], kind: str, *, is_sqlite: bool
 ) -> ColumnElement[bool]:
@@ -1525,19 +1550,19 @@ def _by_incarnation(
     )
 
 
-# The columns a record is built from, all of an add's.
+# The columns a record is built from.
 _RECORD_COLUMNS = (
-    ChangeRow.ingot_uuid,
-    ChangeRow.incarnation_uuid,
-    ChangeRow.changed_at,
-    ChangeRow.content_kind,
-    ChangeRow.content,
-    ChangeRow.properties,
+    IngotRow.ingot_uuid,
+    IngotRow.incarnation_uuid,
+    IngotRow.added_at,
+    IngotRow.content_kind,
+    IngotRow.content,
+    IngotRow.properties,
 )
 
 
 def _record_from_row(row: Row) -> IngotRecord:
-    """Build an ingot's record from an add's row of `_RECORD_COLUMNS`."""
+    """Build an ingot's record from a row of `_RECORD_COLUMNS`."""
     return IngotRecord(
         ingot=Ingot(
             ingot_uuid=row.ingot_uuid,
@@ -1546,7 +1571,7 @@ def _record_from_row(row: Row) -> IngotRecord:
             properties=decode_properties(row.properties),
         ),
         incarnation_uuid=row.incarnation_uuid,
-        added_at=ensure_tz_aware(row.changed_at),
+        added_at=ensure_tz_aware(row.added_at),
     )
 
 

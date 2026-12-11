@@ -189,14 +189,15 @@ caller chooses, and an identity minted for each life under it.
 
 ### Changes
 
-A counter on each partition's row numbers the partition's changes: each
-takes the next number, adds and deletions alike, so the numbers order the
-partition's history. The log is kept compacted. An add is a change that holds
-its ingot while the ingot is live. A deletion deletes the add and records a
-*tombstone*, a change that holds no ingot. A tombstone stays while a job
-references it, and is deleted with the last such job, or when that job's
-consumer is unregistered. So the log holds the partition's live ingots, and
-the deletions that consumers have yet to finish.
+A counter on each partition's row numbers the partition's changes: each takes
+the next number, adds and deletions alike, so the numbers order the
+partition's history. The log is kept compacted. An add is a change whose ingot
+is kept, while live, in a row of its own under the add's number. A deletion
+deletes the add, and its ingot with it, and records a *tombstone*, a change
+with no ingot. A tombstone stays while a job references it, and is deleted
+with the last such job, or when that job's consumer is unregistered. So the
+log holds an add for each live ingot, and the deletions that consumers have
+yet to finish.
 
 Every add, deletion, and purge batch of a partition locks the partition's row
 first, in the mode the counter's update takes, so the partition's writes take
@@ -211,10 +212,11 @@ An add is checked on its ingots alone, then accepted in one transaction:
    Each ingot is at most the store's maximum size, its content's bytes and
    its properties' encoded bytes, and the request at most the store's
    maximum of bytes.
-2. The partition's counter gives the ingots its next numbers, and each ingot
-   is stored as an add: its partition, number, ingot UUID, incarnation, the
-   time of acceptance, content kind, content, and properties. A UUID a live
-   ingot of the partition holds refuses the request whole.
+2. The partition's counter gives the ingots its next numbers. Each ingot's
+   add is stored, its partition, number, and incarnation, then the ingot
+   under the add's number: its ingot UUID, incarnation, the time of
+   acceptance, content kind, content, and properties. A UUID a live ingot of
+   the partition holds refuses the request whole.
 3. One add job is stored for each ingot and each registered consumer.
 
 The request is accepted when the transaction commits. A refused request
@@ -262,8 +264,8 @@ An ingot is fully delivered to a consumer when its add job is gone.
 ### Deletion
 
 A deletion is one transaction: it deletes the adds of its ingots, which
-deletes their add jobs by cascade, records a tombstone for each deleted
-incarnation, and stores one delete job for each tombstone and each
+deletes the ingots and their add jobs by cascade, records a tombstone for each
+deleted incarnation, and stores one delete job for each tombstone and each
 registered consumer. With no consumer registered, it records no tombstone.
 Reads stop returning the ingots when it commits; their content is gone from
 the store with them.
@@ -332,7 +334,7 @@ The store keeps every partition's changes and jobs under the partition's UUID,
 and is a `PartitionedStore`: its owner's partition manager creates, purges,
 and drops its partitions with the owner's other stores. A purge walks the
 partition's changes in number order, in bounded batches from a cursor on the
-partition's row; deleting a change deletes its jobs by cascade.
+partition's row; deleting a change deletes its ingot and its jobs by cascade.
 Each change takes a number past every earlier change's under the row's lock,
 so none appears behind the cursor, and the walk ends at the first call that
 finds nothing after it. Dropping the partition deletes its row, and its
@@ -368,11 +370,19 @@ unfinished:
 
 | Column | Type | Role |
 |---|---|---|
-| `partition_uuid`, `seq` | UUID, integer; primary key | The change's number in its partition, unique across both kinds. Serves the purge's walk and the backfill's ranges. |
-| `kind` | string | `add` or `delete`. |
-| `incarnation_uuid` | UUID | The incarnation the change starts or ends. (`incarnation_uuid`, `kind`) is unique: at most one add and one deletion of an incarnation. Serves reads by incarnation, the deletion of adds, tombstone lookups, and the jobs' foreign key. |
-| `changed_at` | timestamp | When the store accepted the change, on the database clock. |
-| `ingot_uuid`, `content_kind`, `content`, `properties` | UUID, string, bytes, JSON; nullable | The ingot, on an add alone; a check ties them to `kind`. (`partition_uuid`, `ingot_uuid`) is unique among adds, by a partial index, which refuses a UUID a live ingot holds. |
+| `partition_uuid`, `seq` | UUID, integer; primary key | The change's number in its partition, unique across both kinds. Serves the purge's walk. |
+| `kind` | string | `add` or `delete`, by a check. |
+| `incarnation_uuid` | UUID | The incarnation the change starts or ends. (`incarnation_uuid`, `kind`) is unique: at most one add and one deletion of an incarnation. Serves the deletion of adds, tombstone lookups, and the jobs' foreign key. |
+
+`ingot_store_ig`, the live ingots:
+
+| Column | Type | Role |
+|---|---|---|
+| `partition_uuid`, `seq` | UUID, integer; primary key | The number of the ingot's add, which it references and cascades from. Serves the backfill's ranges. |
+| `ingot_uuid` | UUID | The caller's address. (`partition_uuid`, `ingot_uuid`) is unique, which refuses a UUID a live ingot holds. |
+| `incarnation_uuid` | UUID | The incarnation: unique, and serves reads by incarnation. |
+| `added_at` | timestamp | When the store accepted the ingot, on the database clock. |
+| `content_kind`, `content`, `properties` | string, bytes, JSON | The ingot. |
 
 `ingot_store_jb`, the jobs:
 
@@ -465,13 +475,15 @@ are all the store's.
   job, with the passes a job has done in one column: an add's job has one
   pass, a deletion's two. The changes of both kinds share a table, so one
   primary key makes their numbers unique across kinds, and jobs have one
-  foreign key to cascade from. A tombstone is a change with no ingot, as a
-  Kafka tombstone is a record with no value and `SQLiteVectorStore`'s
-  pending operations leave the vector null on a delete; a check ties the
-  ingot's columns to the kind. A table per kind of change would leave the
+  foreign key to cascade from. A table per kind of change would leave the
   shared numbering undeclared, and give a job two foreign keys of which
-  exactly one is set; a table of ingot content beside the changes would cost
-  each add a second row, and could not require one.
+  exactly one is set.
+- **Live ingots in a table of their own.** A tombstone is a change with no
+  ingot, as a Kafka tombstone is a record with no value, so the ingots sit
+  beside the changes, keyed by their adds' numbers. Every column of both
+  tables is required, and reads of ingots name no kind. Each add costs a
+  second row, and the database does not require an add's ingot: the add writes
+  both in one transaction.
 - **A partition's writes take turns.** The counter's lock orders a
   partition's changes as they commit, so no number is passed by a later
   commit, and the changes need no lock order of their own. Concurrent adds
@@ -503,21 +515,22 @@ are all the store's.
   statement names, by a skip scan where the column is not the index's first,
   until autovacuum analyzes the table again. So a claim's update and its
   batch's renewals and ends find jobs by job UUID alone, and reads, deletions,
-  cascades, and tombstone lookups find changes and jobs by incarnation alone:
-  each names the columns of one index and no other. Ingot UUIDs are the
-  caller's, unique within a partition alone, so a lookup of them looks each
-  key up within the partition by itself. A claim takes its partition's other
-  jobs in no order, and a backfill reads a range of numbers with no order.
-  Where a tombstone's jobs are looked for, two lookups by incarnation replace
-  an anti-join, which a plan could run by reading an index once per tombstone.
-  A claim still rests on the job table's statistics, until autovacuum analyzes
-  the table again: every index holding the consumer can serve it, and one job
-  per change and consumer needs one besides the claim's own. It may take its
-  partition's other jobs through the index of the consumer's times, reading
-  the consumer's due jobs when the partition has fewer than the claim's limit,
-  and may choose its partition through another index and sort the consumer's
-  jobs. A backfill's range of numbers and a lookup of ingot UUIDs share the
-  segment store's exception for a partition the planner estimates at one row.
+  cascades, and tombstone lookups find changes, ingots, and jobs by
+  incarnation alone: each names the columns of one index and no other. Ingot
+  UUIDs are the caller's, unique within a partition alone, so a lookup of them
+  looks each key up within the partition by itself. A claim takes its
+  partition's other jobs in no order, and a backfill reads a range of numbers
+  with no order. Where a tombstone's jobs are looked for, two lookups by
+  incarnation replace an anti-join, which a plan could run by reading an index
+  once per tombstone. A claim still rests on the job table's statistics, until
+  autovacuum analyzes the table again: every index holding the consumer can
+  serve it, and one job per change and consumer needs one besides the claim's
+  own. It may take its partition's other jobs through the index of the
+  consumer's times, reading the consumer's due jobs when the partition has
+  fewer than the claim's limit, and may choose its partition through another
+  index and sort the consumer's jobs. A backfill's range of numbers and a
+  lookup of ingot UUIDs share the segment store's exception for a partition
+  the planner estimates at one row.
 - **The caller's identifiers are scoped by their partition; the store's
   are not.** An ingot UUID is the caller's, unique only where the caller
   keeps it unique, so its key holds its partition. The store mints
@@ -610,6 +623,10 @@ are all the store's.
   table's size. It would narrow the windows that remain, by tuning the
   planner through the schema, and would still leave a table analyzed while
   drained estimated at one row.
+- **One table of changes holding the ingots.** Each add would be one row,
+  and write less. A tombstone's ingot columns would be null, with a check
+  tying them to the kind and a partial index for the live UUIDs, and every
+  read of ingots would name the kind.
 - **Keys of the store's UUIDs scoped by their partition**, so no two
   partitions could hold the same one in any database. Every lookup by one
   would name the partition as well, and with the job table analyzed while
@@ -622,8 +639,9 @@ are all the store's.
   a consumer once that consumer has processed it.
 - A request fails only on what it carries: its size, its ingots' sizes and
   shapes, or a UUID already live.
-- Each ingot costs one add job per consumer, stored and deleted again, and
-  each deletion a tombstone and one delete job per consumer, claimed twice.
+- Each ingot costs an add and an ingot row, and one add job per consumer,
+  stored and deleted again; each deletion costs a tombstone and one delete
+  job per consumer, claimed twice.
 - Writes to one partition take turns.
 - Every read of a consumer includes one read of its hits' incarnations.
 - Registering a consumer holds off the store's writes while it records each
