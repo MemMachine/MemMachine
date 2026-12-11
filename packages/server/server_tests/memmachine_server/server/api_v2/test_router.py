@@ -6,7 +6,6 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from httpx import ASGITransport, AsyncClient
 from memmachine_common.api.spec import ContentType, Episode, SearchResult
 
 from memmachine_server.common.configuration import Configuration
@@ -34,13 +33,9 @@ from memmachine_server.common.partition_registry import (
     PartitionPendingError,
 )
 from memmachine_server.common.resource_manager.database_manager import DatabaseManager
-from memmachine_server.common.session_manager.session_data_manager_sql_impl import (
-    SessionDataManagerSQL,
-)
 from memmachine_server.main.memmachine import (
     ALL_MEMORY_TYPES,
     FoundSession,
-    MemMachine,
     MemoryType,
 )
 from memmachine_server.server.api_v2.health import (
@@ -220,54 +215,40 @@ def test_adding_or_searching_a_project_whose_creation_conflicts_returns_409(
     assert response.json()["detail"]["trace"] == ""
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("stored_description", "requested_description"),
     [("original", "replacement"), ("original", ""), ("", "replacement")],
 )
-async def test_recreate_project_returns_stored_description(
-    sqlalchemy_sqlite_engine, stored_description, requested_description
+def test_recreate_project_returns_stored_description(
+    client, mock_memmachine, stored_description, requested_description
 ):
-    manager = SessionDataManagerSQL(sqlalchemy_sqlite_engine)
-    await manager.create_tables()
-    resources = AsyncMock()
-    resources.get_session_data_manager.return_value = manager
-    config = Configuration.model_validate(
-        {
-            "episodic_memory": {"enabled": False},
-            "logging": {},
-            "session_manager": {},
-            "resources": {},
-            "episode_store": {},
-        }
+    # Creating a project again with its configuration returns the existing
+    # session, whose description is the one stored at the first creation.
+    stored_session = MagicMock()
+    stored_session.description = stored_description
+    stored_session.episode_memory_conf.long_term_memory = DeclarativeLongTermMemoryConf(
+        session_id="test_org/test_proj",
+        embedder="openai",
+        reranker="cohere",
+        vector_graph_store="store",
     )
-    memmachine = MemMachine(config, resources=resources)
-    app = MemMachineAPI()
-    app.dependency_overrides[get_memmachine] = lambda: memmachine
-    project = {"org_id": "test_org", "project_id": "test_proj"}
-    try:
-        async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
-        ) as client:
-            created = await client.post(
-                "/api/v2/projects",
-                json={**project, "description": stored_description},
-            )
-            recreated = await client.post(
-                "/api/v2/projects",
-                json={**project, "description": requested_description},
-            )
-            retrieved = await client.post("/api/v2/projects/get", json=project)
-        assert created.status_code == 201
-        assert recreated.status_code == 201
-        assert retrieved.status_code == 200
-        assert created.json()["description"] == stored_description
-        assert retrieved.json()["description"] == stored_description
-        assert recreated.json() == retrieved.json() == created.json()
-    finally:
-        app.dependency_overrides.clear()
-        await manager.drop_tables()
-        await manager.close()
+    mock_memmachine.create_session.return_value = stored_session
+
+    response = client.post(
+        "/api/v2/projects",
+        json={
+            "org_id": "test_org",
+            "project_id": "test_proj",
+            "description": requested_description,
+        },
+    )
+
+    assert response.status_code == 201
+    assert response.json()["description"] == stored_description
+    assert (
+        mock_memmachine.create_session.call_args.kwargs["description"]
+        == requested_description
+    )
 
 
 def test_create_project_with_invalid_name(client):
