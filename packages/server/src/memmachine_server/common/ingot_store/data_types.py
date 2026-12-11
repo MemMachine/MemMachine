@@ -96,8 +96,6 @@ class DeleteJob:
     A consumer's delete job for one deleted incarnation.
 
     Attributes:
-        ingot_uuid (UUID):
-            The UUID the deleted ingot was addressed by.
         incarnation_uuid (UUID):
             The deleted incarnation.
         second_pass (bool):
@@ -109,7 +107,6 @@ class DeleteJob:
             was abandoned.
     """
 
-    ingot_uuid: UUID
     incarnation_uuid: UUID
     second_pass: bool
     attempt: int
@@ -125,6 +122,15 @@ class IngotAlreadyExistsError(Exception):
             f"Ingots {sorted(str(ingot_uuid) for ingot_uuid in self.ingot_uuids)} "
             "already exist"
         )
+
+
+class PartitionDroppedError(Exception):
+    """Raised when adding ingots to a partition the store has dropped."""
+
+    def __init__(self, partition_uuid: UUID) -> None:
+        """Initialize with the dropped partition's UUID."""
+        self.partition_uuid = partition_uuid
+        super().__init__(f"Partition {partition_uuid} was dropped from the store")
 
 
 class RequestTooLargeError(ValueError):

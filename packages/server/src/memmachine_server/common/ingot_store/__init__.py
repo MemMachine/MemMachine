@@ -7,21 +7,19 @@ from .data_types import (
     IngotRecord,
     IngotTooLargeError,
     JobClaimStaleError,
+    PartitionDroppedError,
     RequestTooLargeError,
 )
 from .ingot_consumer import IngotConsumer
 from .ingot_job_runner import IngotJobRunner
 from .ingot_store import (
-    AddJobBatch,
-    DeleteJobBatch,
     IngotStore,
     IngotStorePartition,
+    JobBatch,
 )
 
 __all__ = [
-    "AddJobBatch",
     "DeleteJob",
-    "DeleteJobBatch",
     "Ingot",
     "IngotAlreadyExistsError",
     "IngotConsumer",
@@ -30,6 +28,8 @@ __all__ = [
     "IngotStore",
     "IngotStorePartition",
     "IngotTooLargeError",
+    "JobBatch",
     "JobClaimStaleError",
+    "PartitionDroppedError",
     "RequestTooLargeError",
 ]
