@@ -32,9 +32,7 @@ transaction commits. Its records stay in the backend until purge rounds
 reclaim them.
 
 A tombstone becomes *due* once the partition namespace's
-`tombstone_retention_seconds` has passed since its deletion. Event memory
-sets it in `episodic_memory.long_term_memory`, 86,400 (one day) unless
-configured; semantic memory fixes it in its code.
+`tombstone_retention_seconds` has passed since its deletion.
 
 - **Why wait.** A write that passed its liveness check before the deletion
   committed can land after it, and the backend cannot refuse it. Every such
@@ -81,11 +79,7 @@ configured; semantic memory fixes it in its code.
 part of every store's contract (`PartitionedStore`): a purge call deletes
 some or all of a deleted partition's records from storage the partition
 shares with other partitions, and returns False only when it finds none; a
-drop removes the storage the partition keeps for itself. Qdrant and Milvus
-purge records (per backend, below) and have nothing to drop; both SQLite
-vector stores find nothing to purge and drop the partition's tables at once;
-the segment store purges its rows in bounded batches, and its drop deletes
-the partition's row (see [its design](segment_store_shared_tables.md)).
+drop removes the storage the partition keeps for itself.
 
 `PartitionManager.run_purge_round()` returns whether it ran a round, `False`
 once no due tombstone is claimable, so a caller drains the queue by calling
