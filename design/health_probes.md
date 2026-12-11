@@ -158,10 +158,10 @@ A required store failing fails default requests on every replica alike, so
   deployment's configuration.
 - **Some refused requests would have worked.** During an outage of the default
   backend's store, project, list, and count requests do not reach it and would
-  succeed, apart from creating a project under the event backend, which reaches
-  its stores. During an outage of a semantic database the session and episode
-  stores do not share, adds and searches with `types: [episodic]` would
-  succeed.
+  succeed, apart from creating a project when the default backend is event:
+  creating any project reaches event memory's stores. During an outage of a
+  semantic database the session and episode stores do not share, adds and
+  searches with `types: [episodic]` would succeed.
 - **200 does not promise requests succeed.** Embedders, rerankers, and
   language models are not checked. A deployment that sets
   `episodic_memory.enabled` to `false` or `null` (omitting the key leaves its
