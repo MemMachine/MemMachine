@@ -109,10 +109,9 @@ class VectorSearchEngine(ABC):
         """
         Publish the index at `path`, replacing whatever index is there.
 
-        Once this returns, a later `load` of `path` reads this index or the
-        one it replaced, never a mixture of the two. A power failure after
-        this returns may revert `path` to what it held before, so a caller
-        may treat a loaded index as possibly stale, never as corrupt.
+        Once this returns, a later `load` of `path` reads this index,
+        including after a power failure. If this raises, a later `load` reads
+        this index or the one it replaced, never a mixture of the two.
 
         Args:
             path (str):

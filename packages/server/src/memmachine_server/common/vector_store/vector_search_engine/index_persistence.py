@@ -1,11 +1,12 @@
 """
-Atomic publication of an index file, shared by vector search engines.
+Atomic, durable publication of an index file, shared by vector search engines.
 
 An index is written to a sibling temp file, flushed, and renamed over its
-path. The flush completes before the rename is issued, so a crash leaves the
-previous index or the new one at the path, never the new name over incomplete
-bytes. The rename is not made durable: a power failure after a save returns
-may revert the path to what it held before the save.
+path, and the rename is then flushed. The first flush completes before the
+rename is issued, so a crash leaves the previous index or the new one at the
+path, never the new name over incomplete bytes. The second flush completes
+before the save returns, so the new index stays at the path through a power
+failure.
 """
 
 import contextlib
@@ -42,16 +43,14 @@ def clear_stale_index_temp(path: str) -> None:
 @contextlib.contextmanager
 def atomic_index_write(path: str) -> Iterator[str]:
     """
-    Write an index to a temp file, then atomically swap it into `path`.
+    Write an index to a temp file, then atomically and durably swap it into `path`.
 
     Yields a sibling temp path for the caller to write the index to. On normal
-    exit the temp file is flushed and atomically renamed onto `path`, so a
-    reader sees either the old index or the new one, never a partial write. If
-    the body raises, the temp file is removed and the exception propagates,
-    leaving any existing index at `path` intact.
-
-    The swap is atomic, not durable: a power failure after the swap may revert
-    `path` to what it held before.
+    exit the temp file is flushed, atomically renamed onto `path`, and the
+    rename is flushed. A reader sees either the old index or the new one,
+    never a partial write, and after the exit the new index stays at `path`
+    through a power failure. If the body raises, the temp file is removed and
+    the exception propagates, leaving any existing index at `path` intact.
 
     The body must write the yielded path **in place** -- opening it, or
     truncating and rewriting it, is fine; replacing it is not. A descriptor on
@@ -74,7 +73,9 @@ def atomic_index_write(path: str) -> Iterator[str]:
         OSError:
             If the yielded path was replaced rather than written in place, or
             if the index bytes could not be flushed to disk. In both cases any
-            existing index at `path` is left as it was.
+            existing index at `path` is left as it was. Also if the rename
+            could not be flushed, in which case `path` holds the new index and
+            a power failure may revert it.
     """
     temp = _temp_path(path)
     # Clear any temp left by a previously interrupted save before reusing it.
@@ -89,6 +90,7 @@ def atomic_index_write(path: str) -> Iterator[str]:
         finally:
             os.close(fd)
         Path(temp).replace(path)
+        _flush_rename(path)
     except BaseException:
         Path(temp).unlink(missing_ok=True)
         raise
@@ -123,16 +125,34 @@ def _flush_to_disk(fd: int, path: str) -> None:
     _fsync(fd)
 
 
+def _flush_rename(path: str) -> None:
+    """
+    Flush the rename that put the index at `path`.
+
+    A rename changes the directory that holds the name, so the directory is
+    flushed. Windows cannot open a directory through `os.open`, and flushing
+    the renamed file writes the rename there.
+    """
+    if sys.platform == "win32":
+        fd = os.open(path, os.O_RDWR)
+    else:
+        fd = os.open(Path(path).parent, os.O_RDONLY)
+    try:
+        _fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _fsync(fd: int) -> None:
     """
-    Flush `fd` to the storage device, ahead of any later rename.
+    Flush `fd` to the storage device.
 
     Darwin's `fsync` returns once the data reaches the drive, whose volatile
-    cache may write the rename that follows before the data, so this asks for
-    `F_FULLFSYNC`, which empties the cache. Its failure fails the save, with
-    no fallback to `fsync`: a filesystem that cannot order the data ahead of
-    the rename is not one to publish an index onto. Elsewhere `os.fsync`
-    reaches the device.
+    cache can lose it to a power failure and can write a later rename before
+    it, so this asks for `F_FULLFSYNC`, which empties the cache. Its failure
+    fails the save, with no fallback to `fsync`: a filesystem that cannot
+    flush to the device is not one to publish an index onto. Elsewhere
+    `os.fsync` reaches the device.
     """
     if sys.platform == "darwin":
         import fcntl

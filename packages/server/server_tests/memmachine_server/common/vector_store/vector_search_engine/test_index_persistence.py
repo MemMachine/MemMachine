@@ -1,5 +1,7 @@
 """Tests for the shared atomic index persistence helpers."""
 
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -122,6 +124,57 @@ class TestFlushFailsTheSave:
             Path(temp).write_bytes(b"new")
 
         assert target.read_bytes() == b"old"
+        assert not Path(f"{target}.tmp").exists()
+
+
+class TestRenameIsFlushed:
+    def test_the_rename_is_flushed_after_it_is_issued(
+        self, tmp_path: Path, monkeypatch
+    ):
+        """The save flushes what holds the new name, once `path` has it."""
+        target = tmp_path / "index.idx"
+        target.write_bytes(b"old")
+        flushed: list[tuple[tuple[int, int], bytes]] = []
+        real_fsync = index_persistence._fsync
+
+        def recording_fsync(fd: int) -> None:
+            held = os.fstat(fd)
+            flushed.append(((held.st_dev, held.st_ino), target.read_bytes()))
+            real_fsync(fd)
+
+        monkeypatch.setattr(index_persistence, "_fsync", recording_fsync)
+
+        with atomic_index_write(str(target)) as temp:
+            Path(temp).write_bytes(b"new")
+
+        # A directory holds the name, and is what gets flushed, except on
+        # Windows, where flushing the renamed file writes the rename.
+        holder = (target if sys.platform == "win32" else tmp_path).stat()
+        assert [content for _, content in flushed] == [b"old", b"new"]
+        assert flushed[-1][0] == (holder.st_dev, holder.st_ino)
+
+    def test_a_failed_flush_of_the_rename_fails_the_save(
+        self, tmp_path: Path, monkeypatch
+    ):
+        """A save whose rename was not flushed raises, with the new index in place."""
+        target = tmp_path / "index.idx"
+        target.write_bytes(b"old")
+        real_fsync = index_persistence._fsync
+
+        def fsync_failing_once_renamed(fd: int) -> None:
+            if target.read_bytes() == b"new":
+                raise OSError(5, "Input/output error")
+            real_fsync(fd)
+
+        monkeypatch.setattr(index_persistence, "_fsync", fsync_failing_once_renamed)
+
+        with (
+            pytest.raises(OSError, match="Input/output error"),
+            atomic_index_write(str(target)) as temp,
+        ):
+            Path(temp).write_bytes(b"new")
+
+        assert target.read_bytes() == b"new"
         assert not Path(f"{target}.tmp").exists()
 
 

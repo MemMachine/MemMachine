@@ -13,19 +13,20 @@ What survives a crash
 replays every operation the search engine has not been checkpointed with, so
 a process crash loses nothing.
 
-A power failure keeps less. An index is published atomically but not durably
-(see `VectorSearchEngine.save`), so a power failure can revert a partition's
-latest publications while the records table, and the trims of the pending
-log behind those publications, stay committed:
+The pending log is trimmed only after `VectorSearchEngine.save` has flushed
+the index that holds the trimmed operations, so after a power failure every
+operation SQLite holds is in the saved index or in the log.
 
-- If the index reverts to an earlier one, the records whose operations those
-  trims removed stay in the records table, but `query` cannot find them until
+A storage device that loses a flushed write while keeping a later one can
+revert a save whose trim it kept:
+
+- If the index reverts to an earlier one, the records whose operations the
+  trim removed stay in the records table, but `query` cannot find them until
   they are upserted again.
-- If the partition's first publication reverts, the partition is marked saved
-  with no index file, so opening it raises `IndexLoadError`.
+- If the partition's first save reverts, the partition is marked saved with
+  no index file, so opening it raises `IndexLoadError`.
 
-Nothing detects either state. Callers that need every record searchable after
-a power failure must be able to re-ingest.
+Nothing detects either state.
 """
 
 import asyncio

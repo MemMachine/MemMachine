@@ -1678,16 +1678,16 @@ class TestIndexFileDurability:
     async def test_a_reverted_publication_costs_search_not_the_record_row(
         self, tmp_path
     ):
-        """A publication lost to power failure leaves records unsearchable.
+        """A publication the storage device lost leaves records unsearchable.
 
-        The swap is atomic, not durable, so a power failure can revert the last
-        publication after the trim behind it has committed. Restoring the
-        previous index bytes reconstructs exactly that state, deterministically
-        rather than by pulling a plug, and pins the direction it fails in: the
-        row survives, and only search loses the record, until it is upserted
-        again. The partition contract has no read that can show the survivor --
-        `query` is the only read and it goes through the index that lost it --
-        so this looks at the row directly.
+        A device that loses a flushed write while keeping a later one can
+        revert the last publication after the trim behind it has committed.
+        Restoring the previous index bytes reconstructs exactly that state,
+        deterministically rather than by pulling a plug, and pins the direction
+        it fails in: the row survives, and only search loses the record, until
+        it is upserted again. The partition contract has no read that can show
+        the survivor -- `query` is the only read and it goes through the index
+        that lost it -- so this looks at the row directly.
         """
         db_path = tmp_path / "test.db"
         store1, engine1 = await _fresh_store(db_path, tmp_path, save_threshold=1)
@@ -1709,7 +1709,7 @@ class TestIndexFileDurability:
         await store1.shutdown()
         await engine1.dispose()
 
-        # Power failure: the publication that held r2 never reached the disk.
+        # The device lost the publication that held r2.
         idx_files[0].write_bytes(published_without_r2)
 
         store2, engine2 = await _fresh_store(db_path, tmp_path)
