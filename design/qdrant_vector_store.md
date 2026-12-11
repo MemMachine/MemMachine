@@ -137,7 +137,7 @@ callers still needed a uniqueness rule, and its cost stayed with the writer
 | 1,000 points | +1% new, +12% overwrite | x1.23-1.28 |
 | 8 clients, 1 new point each | 4,384-4,684 -> 3,440-3,554 requests/s (-24%) | x1.10 per request |
 
-## Filtered-search correctness (qdrant#10741)
+## Filtered-search correctness
 
 With per-tenant graphs, a search filtered on a tenant *and* a second condition
 can return nothing, or unrelated points, when the tenant's graph entry point
@@ -148,9 +148,10 @@ searches correct with the boolean indexed; 30 returned nothing while the exact
 search returned 10; 4 returned 10 points sharing nothing with the exact top
 10; none violated the filter. It first appears in 1.15.0 (0 of 60 wrong on
 1.14.1, 15 on 1.15.0, 30-45 on later versions) and is reachable for tenants of
-a few thousand points and up at default settings. The upstream fix,
-qdrant/qdrant#10741, is open. The store is written as if that fix has
-shipped: it has no graphless layout or exact-search workaround.
+a few thousand points and up at default settings. Qdrant 1.19.2 seeds such a
+search from the payload index when the entry point fails the filter
+(qdrant/qdrant#10903), and the store relies on that fix: it has no graphless
+layout or exact-search workaround.
 
 ## Purge
 
@@ -240,5 +241,5 @@ nothing writes one point from two places at once (see
 
 ## Consequences
 
-- A Qdrant tenant's filtered searches can be wrong on Qdrant 1.15 and later
-  until qdrant#10741 ships.
+- A Qdrant tenant's filtered searches can be wrong on Qdrant 1.15.0 through
+  1.19.1.
