@@ -184,6 +184,18 @@ alone, and was not chosen for its cost: 19 ms against 2.5 for 100 segments
 and 166 against 10 for 1,000, measured on a local PostgreSQL 18.6 with a
 0.34 ms round trip.
 
+### SQLite connections
+
+On SQLite, the store requires two pieces of per-connection state, which the
+engine's owner registers when it creates the engine: the foreign-key pragma,
+and transactions begun explicitly, a write transaction with `BEGIN
+IMMEDIATE`. A listener the store added later would miss connections already
+in the pool. The store does not verify the pragma, which is the reference
+practice for SQLite foreign keys (SQLAlchemy's dialect docs, Django's and
+Rails' adapters). An engine without the pragma leaves link rows that outlive
+their segments, and nothing reclaims them: the purge relies on the same
+cascade.
+
 ### Lookups by key
 
 A statement that reads a partition's rows for a list of keys (seed segments
@@ -335,17 +347,6 @@ requirement excludes.
   for an average tenant, so the statements whose best plan depends on the
   tenant's size take a form with one plan (see [lookups by
   key](#lookups-by-key)), and no plan-mode tuning is needed.
-- One architecture on every dialect. The remaining dialect splits are the
-  LATERAL-vs-loop read strategy, the lookup per key on PostgreSQL, and
-  SQLite's engine setup: the foreign-key pragma, and transactions begun
-  explicitly, a write transaction with `BEGIN IMMEDIATE`. Both are
-  per-connection state that the engine's owner registers at engine
-  creation. The store requires the pragma and does not verify it, which is
-  the reference practice for SQLite foreign keys (SQLAlchemy's dialect
-  docs, Django's and Rails' adapters); a listener added later by the store
-  would miss connections already in the pool. An engine without the pragma
-  leaves link rows that outlive their segments, and nothing reclaims them:
-  the purge relies on the same cascade.
 - Replication and sharding: three ordinary tables. Logical replication
   covers new tenants automatically (they are rows, not relations), and
   moving a tenant's rows between nodes is an indexed row copy: they keep
