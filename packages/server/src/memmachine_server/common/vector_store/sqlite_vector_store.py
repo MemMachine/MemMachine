@@ -5,28 +5,6 @@ Each partition gets its own records table, vector search engine, and index
 file. A pending operations table tracks search engine operations for crash
 recovery: on a store's startup, its partitions' unfinalized operations are
 replayed.
-
-What survives a crash
----------------------
-
-`upsert` and `delete` commit to SQLite before they return, and startup
-replays every operation the search engine has not been checkpointed with, so
-a process crash loses nothing.
-
-The pending log is trimmed only after `VectorSearchEngine.save` has flushed
-the index that holds the trimmed operations, so after a power failure every
-operation SQLite holds is in the saved index or in the log.
-
-A storage device that loses a flushed write while keeping a later one can
-revert a save whose trim it kept:
-
-- If the index reverts to an earlier one, the records whose operations the
-  trim removed stay in the records table, but `query` cannot find them until
-  they are upserted again.
-- If the partition's first save reverts, the partition is marked saved with
-  no index file, so opening it raises `IndexLoadError`.
-
-Nothing detects either state.
 """
 
 import asyncio
