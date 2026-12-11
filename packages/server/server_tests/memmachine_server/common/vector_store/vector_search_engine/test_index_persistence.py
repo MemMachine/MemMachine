@@ -21,8 +21,8 @@ class TestAtomicIndexWrite:
         path = tmp_path / "index.idx"
         path.write_text("OLD")
 
-        with atomic_index_write(str(path)) as temp:
-            Path(temp).write_text("NEW")
+        with atomic_index_write(str(path)) as temp_file_path:
+            Path(temp_file_path).write_text("NEW")
             # Until the context exits, the target still holds the old contents.
             assert path.read_text() == "OLD"
 
@@ -32,8 +32,8 @@ class TestAtomicIndexWrite:
     def test_creates_target_when_missing(self, tmp_path: Path):
         path = tmp_path / "index.idx"
 
-        with atomic_index_write(str(path)) as temp:
-            Path(temp).write_text("NEW")
+        with atomic_index_write(str(path)) as temp_file_path:
+            Path(temp_file_path).write_text("NEW")
 
         assert path.read_text() == "NEW"
 
@@ -42,8 +42,8 @@ class TestAtomicIndexWrite:
         path.write_text("GOOD")
 
         def write_then_fail() -> None:
-            with atomic_index_write(str(path)) as temp:
-                Path(temp).write_text("PARTIAL")
+            with atomic_index_write(str(path)) as temp_file_path:
+                Path(temp_file_path).write_text("PARTIAL")
                 raise RuntimeError("boom")
 
         with pytest.raises(RuntimeError, match="boom"):
@@ -57,8 +57,8 @@ class TestAtomicIndexWrite:
         path = tmp_path / "index.idx"
 
         def write_then_fail() -> None:
-            with atomic_index_write(str(path)) as temp:
-                Path(temp).write_text("PARTIAL")
+            with atomic_index_write(str(path)) as temp_file_path:
+                Path(temp_file_path).write_text("PARTIAL")
                 raise RuntimeError("boom")
 
         with pytest.raises(RuntimeError):
@@ -72,11 +72,11 @@ class TestAtomicIndexWrite:
         # A temp file left by a previously interrupted save.
         (tmp_path / "index.idx.tmp").write_text("STALE")
 
-        with atomic_index_write(str(path)) as temp:
-            # The temp is opened for the caller to write into, so what matters
+        with atomic_index_write(str(path)) as temp_file_path:
+            # The temp file is opened for the caller to write into, so what matters
             # is that none of the stale content survived into it.
-            assert Path(temp).read_text() == ""
-            Path(temp).write_text("NEW")
+            assert Path(temp_file_path).read_text() == ""
+            Path(temp_file_path).write_text("NEW")
 
         assert path.read_text() == "NEW"
 
@@ -84,12 +84,12 @@ class TestAtomicIndexWrite:
 class TestClearStaleIndexTemp:
     def test_removes_leftover_temp(self, tmp_path: Path):
         path = tmp_path / "index.idx"
-        temp = tmp_path / "index.idx.tmp"
-        temp.write_text("STALE")
+        stale_temp_file = tmp_path / "index.idx.tmp"
+        stale_temp_file.write_text("STALE")
 
         clear_stale_index_temp(str(path))
 
-        assert not temp.exists()
+        assert not stale_temp_file.exists()
 
     def test_no_temp_is_noop(self, tmp_path: Path):
         path = tmp_path / "index.idx"
@@ -120,9 +120,9 @@ class TestFlushFailsTheSave:
 
         with (
             pytest.raises(OSError, match="Input/output error"),
-            atomic_index_write(str(target)) as temp,
+            atomic_index_write(str(target)) as temp_file_path,
         ):
-            Path(temp).write_bytes(b"new")
+            Path(temp_file_path).write_bytes(b"new")
 
         assert target.read_bytes() == b"old"
         assert not Path(f"{target}.tmp").exists()
@@ -139,20 +139,28 @@ class TestRenameIsFlushed:
         real_fsync = index_persistence._fsync
 
         def recording_fsync(fd: int) -> None:
-            held = os.fstat(fd)
-            flushed.append(((held.st_dev, held.st_ino), target.read_bytes()))
+            flushed_status = os.fstat(fd)
+            flushed.append(
+                (
+                    (flushed_status.st_dev, flushed_status.st_ino),
+                    target.read_bytes(),
+                )
+            )
             real_fsync(fd)
 
         monkeypatch.setattr(index_persistence, "_fsync", recording_fsync)
 
-        with atomic_index_write(str(target)) as temp:
-            Path(temp).write_bytes(b"new")
+        with atomic_index_write(str(target)) as temp_file_path:
+            Path(temp_file_path).write_bytes(b"new")
 
         # A directory holds the name, and is what gets flushed, except on
         # Windows, where flushing the renamed file writes the rename.
-        holder = (target if sys.platform == "win32" else tmp_path).stat()
+        flushed_after_rename = target if sys.platform == "win32" else tmp_path
         assert [content for _, content in flushed] == [b"old", b"new"]
-        assert flushed[-1][0] == (holder.st_dev, holder.st_ino)
+        assert flushed[-1][0] == (
+            flushed_after_rename.stat().st_dev,
+            flushed_after_rename.stat().st_ino,
+        )
 
     def test_a_failed_flush_of_the_rename_fails_the_save(
         self, tmp_path: Path, monkeypatch
@@ -171,9 +179,9 @@ class TestRenameIsFlushed:
 
         with (
             pytest.raises(OSError, match="Input/output error"),
-            atomic_index_write(str(target)) as temp,
+            atomic_index_write(str(target)) as temp_file_path,
         ):
-            Path(temp).write_bytes(b"new")
+            Path(temp_file_path).write_bytes(b"new")
 
         assert target.read_bytes() == b"new"
         assert not Path(f"{target}.tmp").exists()
@@ -200,8 +208,8 @@ class TestCreateIndexDirectory:
         real_fsync = index_persistence._fsync
 
         def recording_fsync(fd: int) -> None:
-            held = os.fstat(fd)
-            flushed.append((held.st_dev, held.st_ino))
+            flushed_status = os.fstat(fd)
+            flushed.append((flushed_status.st_dev, flushed_status.st_ino))
             real_fsync(fd)
 
         monkeypatch.setattr(index_persistence, "_fsync", recording_fsync)
@@ -218,23 +226,23 @@ class TestFlushGuards:
     def test_a_writer_that_replaces_the_file_fails_the_save(self, tmp_path: Path):
         """Holding a descriptor across the write assumes the write is in place.
 
-        A caller that builds its own file and renames it over the temp leaves
+        A caller that builds its own file and renames it over the temp file leaves
         the held descriptor on an orphaned inode, so the fsync would report on
         a file nobody is about to publish. That must fail the save, not pass it.
         """
         target = tmp_path / "index.idx"
         target.write_bytes(b"old")
 
-        def replace_the_temp_instead_of_writing_it(temp: str) -> None:
-            sneaky = tmp_path / "elsewhere"
-            sneaky.write_bytes(b"new")
-            sneaky.replace(temp)
+        def replace_the_temp_file_instead_of_writing_it(temp_file_path: str) -> None:
+            file_built_elsewhere = tmp_path / "elsewhere"
+            file_built_elsewhere.write_bytes(b"new")
+            file_built_elsewhere.replace(temp_file_path)
 
         with (
             pytest.raises(OSError, match="replaced while it was being written"),
-            atomic_index_write(str(target)) as temp,
+            atomic_index_write(str(target)) as temp_file_path,
         ):
-            replace_the_temp_instead_of_writing_it(temp)
+            replace_the_temp_file_instead_of_writing_it(temp_file_path)
 
         assert target.read_bytes() == b"old"
         assert not Path(f"{target}.tmp").exists()

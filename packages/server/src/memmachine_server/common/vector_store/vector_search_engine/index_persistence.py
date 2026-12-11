@@ -15,18 +15,18 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 
-# Deterministic suffix so a crash leaves at most one stale temp per index file.
-# The next save overwrites it and load clears it, rather than accumulating
-# uniquely named leftovers.
-_TEMP_SUFFIX = ".tmp"
+# Deterministic suffix so a crash leaves at most one stale temp file per index
+# file. The next save overwrites it and load clears it, rather than
+# accumulating uniquely named leftovers.
+_TEMP_PATH_SUFFIX = ".tmp"
 
 
-def _temp_path(path: str) -> str:
-    """Return the sibling temp path used while writing the index at `path`."""
-    return f"{path}{_TEMP_SUFFIX}"
+def _temp_path(index_path: str) -> str:
+    """Return the path of the temp file for an index published at `index_path`."""
+    return f"{index_path}{_TEMP_PATH_SUFFIX}"
 
 
-def clear_stale_index_temp(path: str) -> None:
+def clear_stale_index_temp(index_path: str) -> None:
     """
     Remove a temp file left behind by a previously interrupted save.
 
@@ -34,23 +34,24 @@ def clear_stale_index_temp(path: str) -> None:
     does not leak a temp file across restarts. A missing temp file is a no-op.
 
     Args:
-        path (str):
+        index_path (str):
             The index file path whose sibling temp file should be cleared.
     """
-    Path(_temp_path(path)).unlink(missing_ok=True)
+    Path(_temp_path(index_path)).unlink(missing_ok=True)
 
 
 @contextlib.contextmanager
-def atomic_index_write(path: str) -> Iterator[str]:
+def atomic_index_write(index_path: str) -> Iterator[str]:
     """
-    Write an index to a temp file, then atomically and durably swap it into `path`.
+    Publish an index at `index_path` atomically and durably, through a temp file.
 
-    Yields a sibling temp path for the caller to write the index to. On normal
-    exit the temp file is flushed, atomically renamed onto `path`, and the
-    rename is flushed. A reader sees either the old index or the new one,
-    never a partial write, and after the exit the new index stays at `path`
-    through a power failure. If the body raises, the temp file is removed and
-    the exception propagates, leaving any existing index at `path` intact.
+    Yields the path of a sibling temp file for the caller to write the index
+    to. On normal exit the temp file is flushed, atomically renamed onto
+    `index_path`, and the rename is flushed. A reader sees either the old
+    index or the new one, never a partial write, and after the exit the new
+    index stays at `index_path` through a power failure. If the body raises,
+    the temp file is removed and the exception propagates, leaving any
+    existing index at `index_path` intact.
 
     The body must write the yielded path **in place** -- opening it, or
     truncating and rewriting it, is fine; replacing it is not. A descriptor on
@@ -62,79 +63,83 @@ def atomic_index_write(path: str) -> Iterator[str]:
     at its first save rather than at a power cut.
 
     Args:
-        path (str):
+        index_path (str):
             The final index file path to swap the written index into.
 
     Yields:
         str:
-            The temp path to write the index to, in place.
+            The path of the temp file to write the index to, in place.
 
     Raises:
         OSError:
             If the yielded path was replaced rather than written in place, or
             if the index bytes could not be flushed to disk. In both cases any
-            existing index at `path` is left as it was. Also if the rename
-            could not be flushed, in which case `path` holds the new index and
-            a power failure may revert it.
+            existing index at `index_path` is left as it was. Also if the
+            rename could not be flushed, in which case `index_path` holds the
+            new index and a power failure may revert it.
     """
-    temp = _temp_path(path)
-    # Clear any temp left by a previously interrupted save before reusing it.
-    Path(temp).unlink(missing_ok=True)
+    temp_path = _temp_path(index_path)
+    # Clear any temp file left by a previously interrupted save before reusing
+    # its path.
+    Path(temp_path).unlink(missing_ok=True)
     # Opened before the caller writes and held across that write. Linux reports
     # a writeback error to every descriptor that was open when it was recorded,
     # and to one opened later only if no other descriptor has reported it and
     # the file stayed in memory in between. A flush through this descriptor
     # therefore reports every error of the caller's write.
-    fd = os.open(temp, os.O_RDWR | os.O_CREAT, 0o644)
+    temp_fd = os.open(temp_path, os.O_RDWR | os.O_CREAT, 0o644)
     try:
         try:
-            yield temp
-            if not os.path.samestat(os.fstat(fd), Path(temp).stat()):
+            yield temp_path
+            if not os.path.samestat(os.fstat(temp_fd), Path(temp_path).stat()):
                 raise OSError(
-                    f"{temp} was replaced while it was being written, so the "
-                    f"descriptor held across the write no longer refers to it"
+                    f"{temp_path} was replaced while it was being written, "
+                    f"so the descriptor held across the write no longer refers "
+                    f"to it"
                 )
             # Flushed before the rename, so the new name never appears over
             # incomplete bytes.
-            _fsync(fd)
+            _fsync(temp_fd)
         finally:
-            os.close(fd)
-        Path(temp).replace(path)
+            os.close(temp_fd)
+        Path(temp_path).replace(index_path)
         # A rename changes the directory that holds the name. Windows cannot
         # open a directory through `os.open`, and flushing the renamed file
         # writes the rename there.
-        _flush_path(path if sys.platform == "win32" else Path(path).parent)
+        _flush_path(index_path if sys.platform == "win32" else Path(index_path).parent)
     except BaseException:
-        Path(temp).unlink(missing_ok=True)
+        Path(temp_path).unlink(missing_ok=True)
         raise
 
 
-def create_index_directory(directory: Path) -> None:
+def create_index_directory(index_directory: Path) -> None:
     """
-    Create `directory` and its missing parents, and flush their creation.
+    Create `index_directory` and its missing parents, and flush their creation.
 
     An index published into a directory survives a power failure only if the
     directory does. A directory's entry is held by its parent, so each
     directory this creates is flushed along with the existing directory that
-    holds the topmost of them. A directory that already exists is left as it
-    is.
+    the topmost of them is created in. A directory that already exists is
+    left as it is.
 
     Args:
-        directory (Path):
+        index_directory (Path):
             The directory that index files are published into.
     """
-    created: list[Path] = []
-    holder = directory
-    while not holder.exists():
-        created.append(holder)
-        holder = holder.parent
-    directory.mkdir(parents=True, exist_ok=True)
+    directories_to_create = [
+        directory
+        for directory in (index_directory, *index_directory.parents)
+        if not directory.exists()
+    ]
+    index_directory.mkdir(parents=True, exist_ok=True)
     # Windows cannot open a directory through `os.open`. The flush of a file
     # published into a directory writes the directory's creation there.
-    if sys.platform == "win32" or not created:
+    if sys.platform == "win32" or not directories_to_create:
         return
-    for path in (holder, *reversed(created)):
-        _flush_path(path)
+    topmost_created_directory = directories_to_create[-1]
+    existing_parent_directory = topmost_created_directory.parent
+    for directory in (existing_parent_directory, *reversed(directories_to_create)):
+        _flush_path(directory)
 
 
 def _flush_path(path: str | Path) -> None:
