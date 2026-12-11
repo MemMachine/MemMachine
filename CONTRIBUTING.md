@@ -194,6 +194,10 @@ the OpenClaw plugin to npm, and the images to Docker Hub.
 - **Versions:** every package's version comes from the release's tag, such as
   `v0.4.0` or `v0.5.0-rc1`. PyPI and npm get a pre-release only when the tag
   has a pre-release suffix, whatever GitHub's pre-release box says.
+- **Pins:** the release build pins each Python package's requirements on the
+  other MemMachine packages to the release's version, such as
+  `memmachine-common==0.5.0`. In `pyproject.toml`, list those requirements
+  without a version; the build fails if one has a version.
 - **Mistakes:** deleting a release and its tag doesn't remove what its workflows
   uploaded, and PyPI and npm won't accept the same version again, so a corrected
   release needs a new version number.
