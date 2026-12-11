@@ -147,8 +147,10 @@ the confirmation, it is live. The session data store writes the partition's
 record under the key, with the partition's description and configuration, and
 the long-term memory store creates the event memory partition when the
 deployment configures event memory. Every live partition therefore has its
-record, and its event memory partition when the deployment configures event
-memory.
+record, and its event memory partition when the deployment configured event
+memory at the partition's creation. A request that opens the long-term memory
+of a partition that uses event memory and has no event memory partition
+creates one.
 
 A create request under a name that a live partition has creates nothing. It
 compares the configuration in the request with the configuration in the stored
@@ -361,27 +363,16 @@ That data is therefore deleted after the two retentions, one after the other.
 - **Readiness counts event memory's stores as required whenever the deployment
   configures event memory.** Creating a project creates its event memory
   partition whatever the project's backend and whether its long-term memory is
-  on, and a default add on a new project creates the project, even when it then
-  refuses the request. Readiness counts as required the stores that a default
-  request on a new project reaches (see [Required and optional
+  on, and a default add on a new project runs the project's creation, even when
+  the request is then refused. Readiness counts as required the stores that a
+  default request on a new project reaches (see [Required and optional
   stores](health_probes.md#required-and-optional-stores)), so it counts event
   memory's vector store, segment store, and partition registry.
 
   The alternative was to create the event memory partition only for a project
   whose long-term memory uses event memory, so that readiness and creating any
-  other project would not depend on event memory's stores. It was not taken:
-
-  - It adds a branch on each project's configuration to creation.
-  - A resource of a project is either tied to the project, created and deleted
-    with it, or separate from it, created on its own and still deleted with the
-    project. An event memory partition created with some projects and at first
-    use for others is neither.
-  - A separate resource needs its own layer of lifecycle, as an AWS account's
-    EC2 instances have: they are not created with the account, an account can
-    have any number of them, and a pending instance does not keep the account
-    from being used. MemMachine partitions have no such layer. Without one, a
-    creation at first use that is abandoned leaves a live project with a
-    pending event memory partition (see [Creation](#creation)).
+  other project would not depend on event memory's stores. It was not taken,
+  because it adds a branch on each project's configuration to creation.
 - **A delete request unregisters the partition it resolved, by its UUID.** The
   request resolves the name first, to answer `SessionNotFoundError` and to run
   the semantic step for a live partition. Unregistering by name afterward would
@@ -483,6 +474,9 @@ That data is therefore deleted after the two retentions, one after the other.
 - **Whether a request other than a create request creates a partition.** An add,
   or a search of episodic memory, under a name that no partition has creates
   one.
+- **Whether a request creates a partition's event memory partition**, as one
+  that opens the long-term memory of a partition without one does (see
+  [Creation](#creation)).
 - **How the server's work is divided among the components:** whether short-term
   memory's summary moves out of the session data manager, whether the instance
   cache is shared across processes, and whether MemMachine stops writing an
