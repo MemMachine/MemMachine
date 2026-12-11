@@ -96,6 +96,34 @@ def atomic_index_write(path: str) -> Iterator[str]:
         raise
 
 
+def create_index_directory(directory: Path) -> None:
+    """
+    Create `directory` and its missing parents, and flush their creation.
+
+    An index published into a directory survives a power failure only if the
+    directory does. A directory's entry is held by its parent, so each
+    directory this creates is flushed along with the existing directory that
+    holds the topmost of them. A directory that already exists is left as it
+    is.
+
+    Args:
+        directory (Path):
+            The directory that index files are published into.
+    """
+    created: list[Path] = []
+    holder = directory
+    while not holder.exists():
+        created.append(holder)
+        holder = holder.parent
+    directory.mkdir(parents=True, exist_ok=True)
+    # Windows cannot open a directory through `os.open`. The flush of a file
+    # published into a directory writes the directory's creation there.
+    if sys.platform == "win32" or not created:
+        return
+    for path in (holder, *reversed(created)):
+        _flush_path(path, os.O_RDONLY)
+
+
 def _flush_to_disk(fd: int, path: str) -> None:
     """
     Fsync the index bytes, on a descriptor that predates them.
@@ -134,9 +162,14 @@ def _flush_rename(path: str) -> None:
     the renamed file writes the rename there.
     """
     if sys.platform == "win32":
-        fd = os.open(path, os.O_RDWR)
+        _flush_path(path, os.O_RDWR)
     else:
-        fd = os.open(Path(path).parent, os.O_RDONLY)
+        _flush_path(Path(path).parent, os.O_RDONLY)
+
+
+def _flush_path(path: str | Path, flags: int) -> None:
+    """Flush the file or directory at `path` through a descriptor opened with `flags`."""
+    fd = os.open(path, flags)
     try:
         _fsync(fd)
     finally:

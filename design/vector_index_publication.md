@@ -144,6 +144,17 @@ index saved and deletes the applied operations from the log. Nothing is
 trimmed unless the save returned. A save that a drop overtakes finds no
 partition row and removes the file it published.
 
+`prepare` creates the index directory. A directory's entry is held by its
+parent, so on Linux and macOS `prepare` flushes each directory it creates and
+the existing directory that holds the topmost of them. Without that, a power
+failure soon after `prepare` could remove the directory together with the
+indexes saved into it. Python cannot open a directory on Windows, and
+`prepare` flushes nothing there, because a save's own flush writes the
+creation of the directories: in the simulated power loss above, a new file
+written and flushed inside two newly created nested directories was complete
+in every trial on all three file systems, and missing in every trial without
+the flush.
+
 ## What a crash costs
 
 **A process crash costs nothing.** Every `upsert` and `delete` commits to
@@ -188,10 +199,6 @@ renamed file was flushed, left the renamed file unreadable on FAT32 in every
 trial. NTFS and exFAT held the old index or the new one after every sequence.
 On FAT32, a power failure between a save's rename and the flush that follows
 it can therefore leave a partition that raises `IndexLoadError`.
-
-**`prepare` does not flush the index directory it creates.** A power failure
-before the file system writes the directory's creation removes the directory
-and every index in it.
 
 **A temp file left by a crash** is removed by the partition's next load or
 save. A partition dropped before then leaves the temp file behind, as a crash

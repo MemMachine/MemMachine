@@ -92,6 +92,7 @@ from .utils import (
     validate_supported_filter,
 )
 from .vector_search_engine import VectorSearchEngine
+from .vector_search_engine.index_persistence import create_index_directory
 from .vector_store import VectorStore, VectorStoreParams, VectorStorePartition
 
 # Maximum number of values bound in a single `IN (...)` clause, leaving room
@@ -715,7 +716,7 @@ class SQLiteVectorStore(VectorStore):
     @override
     async def prepare(self) -> None:
         if self._index_directory is not None:
-            self._index_directory.mkdir(parents=True, exist_ok=True)
+            await asyncio.to_thread(create_index_directory, self._index_directory)
         async with self._sqlalchemy_engine.begin() as connection:
             await connection.run_sync(BaseSQLiteVectorStore.metadata.create_all)
 

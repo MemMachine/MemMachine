@@ -12,6 +12,7 @@ from memmachine_server.common.vector_store.vector_search_engine import (
 from memmachine_server.common.vector_store.vector_search_engine.index_persistence import (
     atomic_index_write,
     clear_stale_index_temp,
+    create_index_directory,
 )
 
 
@@ -176,6 +177,41 @@ class TestRenameIsFlushed:
 
         assert target.read_bytes() == b"new"
         assert not Path(f"{target}.tmp").exists()
+
+
+class TestCreateIndexDirectory:
+    def test_creates_the_directory_and_its_missing_parents(self, tmp_path: Path):
+        directory = tmp_path / "outer" / "inner"
+
+        create_index_directory(directory)
+        # A second call finds the directory there.
+        create_index_directory(directory)
+
+        assert directory.is_dir()
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="Windows cannot open a directory to flush it"
+    )
+    def test_flushes_each_new_directory_and_the_one_that_holds_them(
+        self, tmp_path: Path, monkeypatch
+    ):
+        """A directory's entry is in its parent, so the existing parent is flushed too."""
+        flushed: list[tuple[int, int]] = []
+        real_fsync = index_persistence._fsync
+
+        def recording_fsync(fd: int) -> None:
+            held = os.fstat(fd)
+            flushed.append((held.st_dev, held.st_ino))
+            real_fsync(fd)
+
+        monkeypatch.setattr(index_persistence, "_fsync", recording_fsync)
+
+        create_index_directory(tmp_path / "outer" / "inner")
+
+        assert flushed == [
+            (path.stat().st_dev, path.stat().st_ino)
+            for path in (tmp_path, tmp_path / "outer", tmp_path / "outer" / "inner")
+        ]
 
 
 class TestFlushGuards:
