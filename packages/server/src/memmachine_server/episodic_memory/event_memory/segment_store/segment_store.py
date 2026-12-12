@@ -39,6 +39,10 @@ class SegmentStorePartition(ABC):
         """
         Add segments and their associated derivative UUIDs to the partition.
 
+        A segment, or a derivative UUID of a segment, that the partition holds
+        already is kept as it is, so adding the same segments again changes
+        nothing.
+
         Args:
             segments_to_derivative_uuids (Mapping[Segment, Iterable[UUID]]):
                 A mapping from each segment to the UUIDs of its derivatives.
@@ -137,6 +141,52 @@ class SegmentStorePartition(ABC):
             dict[UUID, UUID]:
                 A mapping from each given derivative UUID the partition holds
                 to its segment's UUID.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def get_derivative_uuids_by_event_uuids(
+        self,
+        event_uuids: Iterable[UUID],
+    ) -> set[UUID]:
+        """
+        Get the derivative UUIDs of events: those of the events' segments, and those kept for the events when their segments were deleted.
+
+        Args:
+            event_uuids (Iterable[UUID]):
+                The UUIDs of the events.
+
+        Returns:
+            set[UUID]:
+                The derivative UUIDs.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def delete_events(
+        self,
+        event_uuids: Iterable[UUID],
+        *,
+        keep_derivative_uuids: bool,
+    ) -> set[UUID]:
+        """
+        Delete the segments of events, and their associated derivatives, in one transaction.
+
+        With `keep_derivative_uuids`, the deleted segments' derivative UUIDs
+        are kept for the events, and returned by later calls; without it, the
+        derivative UUIDs kept for the events are deleted too.
+
+        Args:
+            event_uuids (Iterable[UUID]):
+                The UUIDs of the events.
+            keep_derivative_uuids (bool):
+                Whether to keep the deleted segments' derivative UUIDs for the
+                events.
+
+        Returns:
+            set[UUID]:
+                The derivative UUIDs of the deleted segments, and those kept
+                for the events before the call.
         """
         raise NotImplementedError
 

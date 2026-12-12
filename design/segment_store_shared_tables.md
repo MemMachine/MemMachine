@@ -49,6 +49,11 @@ again; the store addresses everything by partition UUID.
   guarded against. A 16-byte UUID also keeps index entries narrower than a
   composite string key, and random UUIDs are unique across nodes without
   coordination, so a tenant's rows move between databases verbatim.
+- `segment_store_fd`, the derivative UUIDs kept for events whose segments
+  were deleted, until the events' last deletion (see [event memory as the
+  ingot store's consumer](event_memory_ingot_consumer.md#two-passes-of-forgetting)).
+  Keyed by partition UUID, event UUID, and derivative UUID, with no foreign
+  key; the purge deletes a partition's rows after its segments.
 
 The link table keeps its foreign key to the segment table (`ON DELETE
 CASCADE`), both sides keyed by partition UUID. The segment table has no

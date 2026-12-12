@@ -5,9 +5,9 @@ import datetime
 import json
 import logging
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
 from typing import Final, cast
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from pydantic import BaseModel, Field, InstanceOf
 
@@ -621,32 +621,39 @@ class EventMemoryPartition:
         events: Iterable[Event],
         *,
         format_options: FormatOptions | None = None,
+        before_write: Callable[[], Awaitable[Collection[UUID]]] | None = None,
     ) -> None:
         """
         Encode events.
+
+        Each event's segments and derivatives get UUIDs derived from the
+        event's UUID, and the stores keep what they hold already, so encoding
+        an event again stores nothing twice.
 
         Args:
             events (Iterable[Event]): The events to encode.
             format_options (FormatOptions | None):
                 Options for formatting.
                 (default: None).
+            before_write (Callable[[], Awaitable[Collection[UUID]]] | None):
+                Called once the events are segmented, derived, and embedded,
+                right before any write; only the events whose UUIDs it
+                returns are stored. None stores every event (default: None).
 
         Raises:
             ValueError:
                 If any event supplies an illegal property key, or one of
                 the memory's own reserved keys.
             PartitionDeletedError:
-                If the partition was deleted before or while the events were
-                stored.
+                If the partition was deleted before the events were stored,
+                or while they were.
         """
         async with self._tracker("encode_events"):
             events = list(events)
             self._validate_events(events)
-            # Checked before and after the writes: when the partition is
-            # deleted meanwhile, the call raises instead of reporting success,
-            # and the purge reclaims the writes.
-            await self._registration.require_current()
-            await self._encode_events(events, format_options=format_options)
+            await self._encode_events(
+                events, format_options=format_options, before_write=before_write
+            )
             await self._registration.require_current()
 
     async def _encode_events(
@@ -654,6 +661,7 @@ class EventMemoryPartition:
         events: list[Event],
         *,
         format_options: FormatOptions | None,
+        before_write: Callable[[], Awaitable[Collection[UUID]]] | None,
     ) -> None:
         t_start = time.monotonic()
 
@@ -664,7 +672,9 @@ class EventMemoryPartition:
             )
         )
         segments = [
-            segment for segment_list in segment_lists for segment in segment_list
+            _with_derived_uuid(segment)
+            for segment_list in segment_lists
+            for segment in segment_list
         ]
         t_segmentation = time.monotonic()
 
@@ -674,9 +684,17 @@ class EventMemoryPartition:
                 for segment in segments
             )
         )
-        segments_to_derivatives: dict[Segment, list[Derivative]] = dict(
-            zip(segments, derivative_lists, strict=True)
-        )
+        segments_to_derivatives: dict[Segment, list[Derivative]] = {
+            segment: [
+                derivative.model_copy(
+                    update={"uuid": uuid5(segment.uuid, f"derivative {position}")}
+                )
+                for position, derivative in enumerate(segment_derivatives)
+            ]
+            for segment, segment_derivatives in zip(
+                segments, derivative_lists, strict=True
+            )
+        }
 
         derivatives = [
             derivative
@@ -696,6 +714,26 @@ class EventMemoryPartition:
 
         derivative_embeddings = await self._embedder.ingest_embed(derivative_texts)
         t_embedding = time.monotonic()
+
+        if before_write is not None:
+            to_write = set(await before_write())
+            segments_to_derivatives = {
+                segment: segment_derivatives
+                for segment, segment_derivatives in segments_to_derivatives.items()
+                if segment.event_uuid in to_write
+            }
+            derivatives_to_write = {
+                derivative.uuid
+                for segment_derivatives in segments_to_derivatives.values()
+                for derivative in segment_derivatives
+            }
+            derivatives, derivative_embeddings = _keep_derivatives(
+                derivatives, derivative_embeddings, derivatives_to_write
+            )
+        # Checked after the slow steps, right before the writes, so a write
+        # that follows a deletion of the partition lands within the
+        # retention the purge waits out.
+        await self._registration.require_current()
 
         await self._segment_store_partition.add_segments(
             {
@@ -997,9 +1035,21 @@ class EventMemoryPartition:
         ]
         return await self._reranker.score(query, context_strings)
 
-    async def forget_events(self, event_uuids: Iterable[UUID]) -> None:
+    async def forget_events(
+        self, event_uuids: Iterable[UUID], *, final: bool = True
+    ) -> None:
         """
         Forget events by their UUIDs.
+
+        Deletes the events' segments and their derivatives. A forget that is
+        not final keeps the events' derivative UUIDs, and a later final
+        forget of the same events deletes again the derivatives that writes
+        in flight at the first one added, then deletes the UUIDs.
+
+        Args:
+            event_uuids (Iterable[UUID]): The UUIDs of the events to forget.
+            final (bool):
+                Whether this forget is the events' last (default: True).
 
         Raises:
             PartitionDeletedError:
@@ -1011,44 +1061,32 @@ class EventMemoryPartition:
             # Checked after the deletes only: a delete adds nothing a purge
             # must reclaim, and reaches only this partition's records.
             if event_uuids:
-                await self._forget_events(event_uuids)
+                await self._forget_events(event_uuids, final=final)
             await self._registration.require_current()
 
-    async def _forget_events(self, event_uuids: set[UUID]) -> None:
-
-        # Snapshot segment UUIDs for these events.
-        segments_by_event = (
-            await self._segment_store_partition.get_segment_uuids_by_event_uuids(
-                event_uuids=event_uuids,
+    async def _forget_events(self, event_uuids: set[UUID], *, final: bool) -> None:
+        if final:
+            # The vectors go first: their UUIDs are deleted with the
+            # segments, so a failed delete of the vectors leaves the UUIDs
+            # for a retry to find.
+            derivative_uuids = (
+                await self._segment_store_partition.get_derivative_uuids_by_event_uuids(
+                    event_uuids
+                )
             )
-        )
-        segment_uuids = {
-            segment_uuid
-            for event_segment_uuids in segments_by_event.values()
-            for segment_uuid in event_segment_uuids
-        }
-        if not segment_uuids:
+            if derivative_uuids:
+                await self._vector_store_partition.delete(record_uuids=derivative_uuids)
+            await self._segment_store_partition.delete_events(
+                event_uuids, keep_derivative_uuids=False
+            )
             return
-
-        # Get derivative UUIDs for those segments.
-        derivatives_by_segment = (
-            await self._segment_store_partition.get_derivative_uuids_by_segment_uuids(
-                segment_uuids=segment_uuids,
-            )
+        # The segments go first, with their derivative UUIDs kept, so a
+        # failed delete of the vectors leaves the UUIDs for a retry to find.
+        derivative_uuids = await self._segment_store_partition.delete_events(
+            event_uuids, keep_derivative_uuids=True
         )
-        derivative_uuids = {
-            derivative_uuid
-            for segment_derivative_uuids in derivatives_by_segment.values()
-            for derivative_uuid in segment_derivative_uuids
-        }
-
-        # Delete from vector DB first, then segment store.
         if derivative_uuids:
             await self._vector_store_partition.delete(record_uuids=derivative_uuids)
-
-        await self._segment_store_partition.delete_segments(
-            segment_uuids=segment_uuids,
-        )
 
 
 def _extract_text(block: Block) -> str | None:
@@ -1058,3 +1096,28 @@ def _extract_text(block: Block) -> str | None:
             return text
         case _:
             return None
+
+
+def _with_derived_uuid(segment: Segment) -> Segment:
+    """The segment under a UUID derived from its event's UUID and its place in the event, so segmenting an event again gives the same UUIDs."""
+    return segment.model_copy(
+        update={
+            "uuid": uuid5(
+                segment.event_uuid, f"segment {segment.index} {segment.offset}"
+            )
+        }
+    )
+
+
+def _keep_derivatives(
+    derivatives: list[Derivative],
+    embeddings: Sequence[Sequence[float]],
+    derivative_uuids: set[UUID],
+) -> tuple[list[Derivative], list[Sequence[float]]]:
+    """The derivatives whose UUIDs are in `derivative_uuids`, with their embeddings."""
+    kept = [
+        (derivative, embedding)
+        for derivative, embedding in zip(derivatives, embeddings, strict=True)
+        if derivative.uuid in derivative_uuids
+    ]
+    return [derivative for derivative, _ in kept], [embedding for _, embedding in kept]

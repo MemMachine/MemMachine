@@ -40,6 +40,8 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -52,6 +54,7 @@ from sqlalchemy.orm import (
     aliased,
     mapped_column,
 )
+from sqlalchemy.sql.dml import Insert
 
 from memmachine_server.common.filter.filter_parser import (
     FilterExpr,
@@ -208,6 +211,21 @@ class DerivativeLinkRow(BaseSegmentStore):
     )
 
 
+class ForgottenDerivativeRow(BaseSegmentStore):
+    """
+    A derivative UUID kept for an event whose segments were deleted.
+
+    Kept until the event's derivatives are deleted again, which deletes the
+    row.
+    """
+
+    __tablename__ = "segment_store_fd"
+
+    partition_uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
+    event_uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
+    uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
+
+
 class SQLAlchemySegmentStorePartition(SegmentStorePartition):
     """SQLAlchemy-backed partition handle."""
 
@@ -280,7 +298,9 @@ class SQLAlchemySegmentStorePartition(SegmentStorePartition):
             for segment in segments
         ]
         if segment_row_values:
-            await session.execute(insert(SegmentRow), segment_row_values)
+            await session.execute(
+                self._insert_keeping_existing(SegmentRow), segment_row_values
+            )
 
     async def _insert_derivative_links(
         self,
@@ -298,7 +318,9 @@ class SQLAlchemySegmentStorePartition(SegmentStorePartition):
             for derivative_uuid in derivative_uuids
         ]
         if derivative_row_values:
-            await session.execute(insert(DerivativeLinkRow), derivative_row_values)
+            await session.execute(
+                self._insert_keeping_existing(DerivativeLinkRow), derivative_row_values
+            )
 
     # Retrieval
 
@@ -719,6 +741,43 @@ class SQLAlchemySegmentStorePartition(SegmentStorePartition):
 
         return {row.uuid: row.segment_uuid for row in rows}
 
+    @override
+    async def get_derivative_uuids_by_event_uuids(
+        self,
+        event_uuids: Iterable[UUID],
+    ) -> set[UUID]:
+        event_uuids = set(event_uuids)
+        if not event_uuids:
+            return set()
+
+        async with (
+            self._tracker("get_derivative_uuids_by_event_uuids"),
+            self._create_session() as session,
+        ):
+            linked = await session.execute(
+                self._restrict_to_keys(
+                    select(DerivativeLinkRow.uuid)
+                    .join(
+                        SegmentRow,
+                        (SegmentRow.partition_uuid == DerivativeLinkRow.partition_uuid)
+                        & (SegmentRow.uuid == DerivativeLinkRow.segment_uuid),
+                    )
+                    .where(SegmentRow.partition_uuid == self._partition_uuid),
+                    SegmentRow.event_uuid,
+                    event_uuids,
+                )
+            )
+            kept = await session.execute(
+                self._restrict_to_keys(
+                    select(ForgottenDerivativeRow.uuid).where(
+                        ForgottenDerivativeRow.partition_uuid == self._partition_uuid
+                    ),
+                    ForgottenDerivativeRow.event_uuid,
+                    event_uuids,
+                )
+            )
+            return set(linked.scalars()) | set(kept.scalars())
+
     # Deletion
 
     @override
@@ -764,6 +823,130 @@ class SQLAlchemySegmentStorePartition(SegmentStorePartition):
                 ],
             )
 
+    @override
+    async def delete_events(
+        self,
+        event_uuids: Iterable[UUID],
+        *,
+        keep_derivative_uuids: bool,
+    ) -> set[UUID]:
+        event_uuids = set(event_uuids)
+        if not event_uuids:
+            return set()
+
+        async with (
+            self._tracker("delete_events"),
+            write_session(self._create_session) as session,
+        ):
+            # The partition's row is locked first, as for a deletion of
+            # segments, so the purge of the partition takes turns with this.
+            await session.execute(
+                select(PartitionRow.partition_uuid)
+                .where(PartitionRow.partition_uuid == self._partition_uuid)
+                .with_for_update(read=True, key_share=True)
+            )
+            # The events' segment rows are locked in event UUID order, one
+            # lookup per event, so deletions of overlapping events take their
+            # locks in one order and cannot deadlock.
+            segment_uuids = list(
+                (
+                    await session.execute(
+                        self._restrict_to_keys(
+                            select(SegmentRow.uuid)
+                            .where(SegmentRow.partition_uuid == self._partition_uuid)
+                            .with_for_update(),
+                            SegmentRow.event_uuid,
+                            event_uuids,
+                        )
+                    )
+                ).scalars()
+            )
+            kept_before = set(
+                (
+                    await session.execute(
+                        self._restrict_to_keys(
+                            select(ForgottenDerivativeRow.uuid).where(
+                                ForgottenDerivativeRow.partition_uuid
+                                == self._partition_uuid
+                            ),
+                            ForgottenDerivativeRow.event_uuid,
+                            event_uuids,
+                        )
+                    )
+                ).scalars()
+            )
+            linked: set[UUID] = set()
+            if segment_uuids:
+                in_segments = DerivativeLinkRow.segment_uuid.in_(segment_uuids)
+                linked = set(
+                    (
+                        await session.execute(
+                            select(DerivativeLinkRow.uuid).where(
+                                DerivativeLinkRow.partition_uuid
+                                == self._partition_uuid,
+                                in_segments,
+                            )
+                        )
+                    ).scalars()
+                )
+                if keep_derivative_uuids:
+                    # Built by the database from the links and their
+                    # segments.
+                    await session.execute(
+                        self._insert_keeping_existing(
+                            ForgottenDerivativeRow
+                        ).from_select(
+                            [
+                                ForgottenDerivativeRow.partition_uuid,
+                                ForgottenDerivativeRow.event_uuid,
+                                ForgottenDerivativeRow.uuid,
+                            ],
+                            select(
+                                DerivativeLinkRow.partition_uuid,
+                                SegmentRow.event_uuid,
+                                DerivativeLinkRow.uuid,
+                            )
+                            .join(
+                                SegmentRow,
+                                (
+                                    SegmentRow.partition_uuid
+                                    == DerivativeLinkRow.partition_uuid
+                                )
+                                & (SegmentRow.uuid == DerivativeLinkRow.segment_uuid),
+                            )
+                            .where(
+                                DerivativeLinkRow.partition_uuid
+                                == self._partition_uuid,
+                                in_segments,
+                            ),
+                        )
+                    )
+                # The link-table cascade deletes the segments' links.
+                await session.execute(
+                    delete(SegmentRow).where(
+                        SegmentRow.partition_uuid == self._partition_uuid,
+                        SegmentRow.uuid.in_(segment_uuids),
+                    )
+                )
+            if not keep_derivative_uuids and kept_before:
+                await session.execute(
+                    delete(ForgottenDerivativeRow).where(
+                        ForgottenDerivativeRow.partition_uuid == self._partition_uuid,
+                        ForgottenDerivativeRow.event_uuid.in_(event_uuids),
+                    )
+                )
+            return linked | kept_before
+
+    def _insert_keeping_existing(
+        self,
+        table: type[SegmentRow]
+        | type[DerivativeLinkRow]
+        | type[ForgottenDerivativeRow],
+    ) -> Insert:
+        """An insert into `table` that keeps a row the table holds already under the same key."""
+        dialect_insert = sqlite_insert if self._is_sqlite else postgresql_insert
+        return dialect_insert(table).on_conflict_do_nothing()
+
     # Helpers
 
     def _restrict_to_keys(
@@ -791,7 +974,7 @@ class SQLAlchemySegmentStorePartition(SegmentStorePartition):
         if self._is_sqlite:
             return rows.where(key_column.in_(keys))
         key_table = (
-            func.unnest(literal(list(keys), ARRAY(Uuid)))
+            func.unnest(literal(sorted(keys), ARRAY(Uuid)))
             .table_valued("key")
             .render_derived(name="keys")
         )
@@ -1085,7 +1268,23 @@ class SQLAlchemySegmentStore(SegmentStore):
                     .values(purged_through=None)
                 )
                 return True
-            return last is not None
+
+            # Once the segments' walk finds no full batch, the derivative
+            # UUIDs kept for the partition's deleted events, in a bounded
+            # batch of their own.
+            kept = ForgottenDerivativeRow
+            kept_purged = (
+                await connection.execute(
+                    delete(kept).where(
+                        tuple_(kept.partition_uuid, kept.event_uuid, kept.uuid).in_(
+                            select(kept.partition_uuid, kept.event_uuid, kept.uuid)
+                            .where(kept.partition_uuid == partition_uuid)
+                            .limit(self._purge_max_segments - found)
+                        )
+                    )
+                )
+            ).rowcount
+            return last is not None or kept_purged > 0
 
     @override
     async def drop_partition(self, partition_uuid: UUID) -> None:
