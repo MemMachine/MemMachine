@@ -58,7 +58,7 @@ later is protected without a list to update. Within it, each component
 writes under its own token, named for the lowest level that writes the
 key, the store wrapper or the memory type, rather than for a generic data
 model, so no central list of keys is needed. Tokens are short, so keys
-stay within the identifier rule's length with room to spare.
+stay within the identifier rule's length.
 
 The reservation also leaves the API free in how a caller reaches a
 component's field. Whether the field is a typed search parameter or a

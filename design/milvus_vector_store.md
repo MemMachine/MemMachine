@@ -229,7 +229,7 @@ read waits for every tenant's writes. When the node keeps up, a Bounded read
 waits for nothing and reads the node's latest state; when it falls further
 behind, the read waits rather than reads staler, and fails over to another
 replica if the node's tsafe stalls for 3 s (`queryNode.waitTsafeStallTimeout`,
-from 2.6.15).
+from 2.6.16).
 
 **The store reads at Bounded**: it creates its native collection at Bounded
 by name, rather than at whatever level pymilvus defaults to, and names no

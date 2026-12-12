@@ -57,10 +57,10 @@ same tenants and points).
 Qdrant's write ordering is not the counterpart of Milvus's Strong. It is a
 write setting: it orders one point's writes the same way on every replica, and
 what it costs, measured in the [Qdrant](qdrant_vector_store.md) document, is
-write throughput. Milvus orders every write through its log with no setting. A
-replicated Qdrant would need a read setting as well for reads to reflect every
-earlier write, read consistency `all` with a write consistency factor of 1,
-which is unmeasured.
+write throughput. Milvus orders every write through its log with no setting. On
+a replicated Qdrant the store states no delay: by Qdrant's documentation, a
+read can miss a write another replica has (see
+[Qdrant](qdrant_vector_store.md)).
 
 ## Decisions
 
@@ -73,9 +73,9 @@ with fresh properties, because `upsert` replaces a whole record.
   backend at every consistency level, and a read that missed the record failed
   the update after the row had committed (#1721).
 - A `get` safe to write from must reflect every write that returned before it
-  began, from any process. Qdrant gives that on one node, replicated Qdrant
-  only with read-consistency settings the store does not make, and Milvus only
-  at Strong, whose wait under steady writes is measured in the
+  began, from any process. Qdrant gives that on one node; on replicas, by its
+  documentation, a read can miss a write another replica has. Milvus gives it
+  only at Strong, whose wait under steady writes is measured in the
   [Milvus](milvus_vector_store.md) document.
 - Nothing replaces it. The feature row is the authority for everything but the
   embedding, and an update writes the vector store only when given a new
@@ -124,8 +124,8 @@ unavailable while a shard's permanent leader is down).
   weakest backend, and nothing would tell a store's author what to meet.
 - **Promise read-your-writes.** Strong on Milvus stalls every read behind
   every tenant's writes (measured in the [Milvus](milvus_vector_store.md)
-  document), and replicated Qdrant would need stronger read consistency on
-  every query.
+  document), and Qdrant documents that a read on a replicated collection can
+  miss a write another replica has.
 - **Keep `get`, read at Strong.** Cheaper to write, but it keeps the
   lost-update race and a contract clause the stores meet only at Strong's
   cost.
@@ -134,5 +134,5 @@ unavailable while a shard's permanent leader is down).
   for read-your-writes. No caller needs read-your-writes on search.
 - **Per-handle guarantee timestamps on Milvus**, so a tenant waits only for
   its own writes: pymilvus does not return a write's timestamp from its client
-  API and overwrites a caller's guarantee timestamp unless the request passes
-  the undocumented `Customized` level, and the timestamp lives in one process.
+  API and documents a caller's guarantee timestamp as valid only at the
+  `Customized` level, and the timestamp lives in one process.

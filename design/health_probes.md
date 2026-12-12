@@ -79,9 +79,10 @@ resolved it at startup, that is:
 3. event memory's `vector_store`, `segment_store`, and `partition_registry`
    whenever the deployment configures event memory (sets those three and
    `embedder`), whatever the backend and whether episodic or long-term memory
-   is enabled: a default add creates the project, even when it then refuses
-   the request, and creating a project creates its event memory partition (see
-   [MemMachine partitions](memmachine_partitions.md#creation));
+   is enabled: a default add on a new project runs the project's creation,
+   even when the request is then refused, and creating a project creates its
+   event memory partition (see [MemMachine
+   partitions](memmachine_partitions.md#creation));
 4. semantic memory's storage (`database`, or `feature_store` and
    `vector_collection` when `storage_backend` is `vector_store`) and its
    `config_database`, only while `semantic_memory.enabled` is true.
@@ -155,9 +156,10 @@ A required store failing fails default requests on every replica alike, so
   while the server holds a client for them, and as optional. Existing event
   projects then fail outright, because event memory reads its stores from the
   deployment's configuration.
-- **Some refused requests would have worked.** During an outage of the
-  default backend's store, project, list, and count requests use only the
-  session and episode databases and would succeed. During an outage of a
+- **Some refused requests would have worked.** During an outage of the default
+  backend's store, project, list, and count requests do not reach it and would
+  succeed, apart from creating a project when the default backend is event:
+  creating any project reaches event memory's stores. During an outage of a
   semantic database the session and episode stores do not share, adds and
   searches with `types: [episodic]` would succeed.
 - **200 does not promise requests succeed.** Embedders, rerankers, and

@@ -32,9 +32,7 @@ transaction commits. Its records stay in the backend until purge rounds
 reclaim them.
 
 A tombstone becomes *due* once the partition namespace's
-`tombstone_retention_seconds` has passed since its deletion. Event memory
-sets it in `episodic_memory.long_term_memory`, 86,400 (one day) unless
-configured; semantic memory fixes it in its code.
+`tombstone_retention_seconds` has passed since its deletion.
 
 - **Why wait.** A write that passed its liveness check before the deletion
   committed can land after it, and the backend cannot refuse it. Every such
@@ -43,11 +41,12 @@ configured; semantic memory fixes it in its code.
 - **What a round sees.** A round lists the partition's records with the
   store's own reads, which may lag writes by a delay the store states (see
   [consistency](vector_store_consistency.md)): at most `common.gracefulTime`
-  (5 s by default) on Milvus at Bounded. The retention exceeds that delay
-  too, so a round, which runs after the retention, proves the partition
-  empty when it finds nothing. A round that lists records an earlier round
-  deleted, before the deletion is reflected, deletes them again: a repeated
-  round, never a wrong result.
+  (5 s by default) on Milvus at Bounded. The retention exceeds that delay too,
+  so a round, which runs after the retention, proves the partition empty when
+  it finds nothing. Replicated Qdrant states no delay, so on it a round that
+  finds nothing proves only the replica it read empty. A round that lists
+  records an earlier round deleted, before the deletion is reflected, deletes
+  them again: a repeated round, never a wrong result.
 - **The retention decides nothing about validity.** A stale write is
   reported by its owner's check after it; the retention only has to outlast
   any write in flight. A write that lands after its tombstone is gone stays
@@ -80,11 +79,7 @@ configured; semantic memory fixes it in its code.
 part of every store's contract (`PartitionedStore`): a purge call deletes
 some or all of a deleted partition's records from storage the partition
 shares with other partitions, and returns False only when it finds none; a
-drop removes the storage the partition keeps for itself. Qdrant and Milvus
-purge records (per backend, below) and have nothing to drop; both SQLite
-vector stores find nothing to purge and drop the partition's tables at once;
-the segment store purges its rows in bounded batches, and its drop deletes
-the partition's row (see [its design](segment_store_shared_tables.md)).
+drop removes the storage the partition keeps for itself.
 
 `PartitionManager.run_purge_round()` returns whether it ran a round, `False`
 once no due tombstone is claimable, so a caller drains the queue by calling
@@ -134,14 +129,15 @@ session sits idle in a transaction, holding back vacuum or meeting
   Neither writes anything after its claim, which already counted the
   attempt; its tombstone is claimed again once the lease, and then the
   backoff, have passed.
-- **The lease should exceed a round.** A round's remote calls run one after
-  another, each bounded by the store's request timeout. A round that outlasts
-  its lease and backoff may run beside a later round on the same tombstone,
-  which is harmless but repeats work. When the earlier round ends, its end
-  raises `TombstoneClaimStaleError`, which the partition manager logs as a
-  warning naming the partition. The measured rounds take about 100 ms per
-  Milvus batch and, on Qdrant, whose single filter-delete makes the longest
-  round, about 1.3 s per million points (see the per-backend documents).
+- **The lease should exceed a round.** A round runs its stores at once, and
+  each store's remote calls one after another, each bounded by the store's
+  request timeout. A round that outlasts its lease and backoff may run beside a
+  later round on the same tombstone, which is harmless but repeats work. When
+  the earlier round ends, its end raises `TombstoneClaimStaleError`, which the
+  partition manager logs as a warning naming the partition. The measured rounds
+  take about 100 ms per Milvus batch and, on Qdrant, whose single filter-delete
+  makes the longest round, about 1.3 s per million points (see the per-backend
+  documents).
 - **The generation fences the claim's own writes.** A round completes the purge,
   records progress, or records a failure only while the tombstone's
   `claim_generation` is still its claim's, and each of those writes advances the

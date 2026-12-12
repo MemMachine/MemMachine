@@ -45,10 +45,10 @@ again; the store addresses everything by partition UUID.
 - `segment_store_sg` and `segment_store_dv_ln`, the segment and
   derivative-link tables, shared by all tenants and not partitioned. Rows
   carry no tenant name; they are keyed by the partition's UUID alone, so
-  addressing the wrong tenant is structurally impossible rather than
-  guarded against. A 16-byte UUID also keeps index entries narrower than a
-  composite string key, and random UUIDs are unique across nodes without
-  coordination, so a tenant's rows move between databases verbatim.
+  addressing the wrong tenant is structurally impossible rather than guarded
+  against. Random UUIDs are unique across nodes without coordination, so a
+  tenant's rows move between databases verbatim, and on PostgreSQL a 16-byte
+  UUID also keeps index entries narrower than a composite string key.
 
 The link table keeps its foreign key to the segment table (`ON DELETE
 CASCADE`), both sides keyed by partition UUID. The segment table has no
@@ -184,6 +184,18 @@ alone, and was not chosen for its cost: 19 ms against 2.5 for 100 segments
 and 166 against 10 for 1,000, measured on a local PostgreSQL 18.6 with a
 0.34 ms round trip.
 
+### SQLite connections
+
+On SQLite, the store requires two pieces of per-connection state, which the
+engine's owner registers when it creates the engine: the foreign-key pragma,
+and transactions begun explicitly, a write transaction with `BEGIN
+IMMEDIATE`. A listener the store added later would miss connections already
+in the pool. The store does not verify the pragma, which is the reference
+practice for SQLite foreign keys (SQLAlchemy's dialect docs, Django's and
+Rails' adapters). An engine without the pragma leaves link rows that outlive
+their segments, and nothing reclaims them: the purge relies on the same
+cascade.
+
 ### Lookups by key
 
 A statement that reads a partition's rows for a list of keys (seed segments
@@ -203,8 +215,9 @@ partition UUID, filtered by the list. It prices that scan by the number of
 rows it estimates the partition to hold. It has that number only for the
 partitions among the column's most common values (100 at the default
 statistics target), and only in a plan built for the statement's parameter
-values. For any other partition, and in the generic plan a prepared
-statement switches to after five executions, it uses the average over all
+values. For any other partition, it uses the average over the partitions
+outside the most common values, and in the generic plan a prepared
+statement switches to after five executions, the average over all
 partitions. Where most tenants are small, it prices the scan below the
 lookups once the list holds more than a few keys, and on a large tenant the
 scan reads every row the tenant has.
@@ -335,17 +348,6 @@ requirement excludes.
   for an average tenant, so the statements whose best plan depends on the
   tenant's size take a form with one plan (see [lookups by
   key](#lookups-by-key)), and no plan-mode tuning is needed.
-- One architecture on every dialect. The remaining dialect splits are the
-  LATERAL-vs-loop read strategy, the lookup per key on PostgreSQL, and
-  SQLite's engine setup: the foreign-key pragma, and transactions begun
-  explicitly, a write transaction with `BEGIN IMMEDIATE`. Both are
-  per-connection state that the engine's owner registers at engine
-  creation. The store requires the pragma and does not verify it, which is
-  the reference practice for SQLite foreign keys (SQLAlchemy's dialect
-  docs, Django's and Rails' adapters); a listener added later by the store
-  would miss connections already in the pool. An engine without the pragma
-  leaves link rows that outlive their segments, and nothing reclaims them:
-  the purge relies on the same cascade.
 - Replication and sharding: three ordinary tables. Logical replication
   covers new tenants automatically (they are rows, not relations), and
   moving a tenant's rows between nodes is an indexed row copy: they keep
@@ -359,14 +361,14 @@ requirement excludes.
 - Datetime convention: filter nodes normalize datetime values to UTC-aware
   instants at construction (`FilterExpr`'s contract), so every consumer
   sees instants. The Neo4j compiler parses ISO-string filter values and
-  applies the naive-means-UTC rule the rest of the
-  codebase uses. The in-memory short-term evaluator tags a naive stored
-  metadata datetime the same way at comparison time, since stored user
-  data is not rewritten. Storage write paths spell
-  `ensure_tz_aware(...).astimezone(UTC)` as two explicit steps at each
-  site. A composed `to_utc` helper was rejected: its name pins only the
-  conversion, not the naive-means-UTC decision, and it could not prevent
-  half-applied normalization anyway, because read paths need the tagging
-  step alone (segment reads reapply the stored offset; cluster and episode
-  reads only tag naive database values). The per-site repetition is
-  deliberate.
+  applies the naive-means-UTC rule the rest of the codebase uses. The
+  in-memory short-term evaluator tags a naive stored metadata datetime the
+  same way at comparison time, since stored user data is not rewritten.
+  Storage write paths tag a naive value with `ensure_tz_aware` at each
+  site, and those that store UTC convert it with `.astimezone(UTC)` as a
+  second, explicit step. A composed `to_utc` helper was rejected: its name
+  pins only the conversion, not the naive-means-UTC decision, and it could
+  not prevent half-applied normalization anyway, because read paths need
+  the tagging step alone (segment reads reapply the stored offset; cluster
+  and episode reads only tag naive database values). The per-site
+  repetition is deliberate.
