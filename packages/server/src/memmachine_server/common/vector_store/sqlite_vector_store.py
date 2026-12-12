@@ -46,6 +46,7 @@ from memmachine_server.common.data_types import (
     SimilarityMetric,
 )
 from memmachine_server.common.filter.filter_parser import FilterExpr
+from memmachine_server.common.rw_locks import AsyncRWLock
 from memmachine_server.common.sql import validate_engine_connections, write_session
 
 from .data_types import (
@@ -70,6 +71,7 @@ from .utils import (
     validate_supported_filter,
 )
 from .vector_search_engine import VectorSearchEngine
+from .vector_search_engine.index_persistence import create_index_directory
 from .vector_store import VectorStore, VectorStoreParams, VectorStorePartition
 
 # Maximum number of values bound in a single `IN (...)` clause, leaving room
@@ -165,10 +167,18 @@ async def _save_partition_index(
     vector_store_name: str,
     partition_uuid: UUID,
     search_engine: VectorSearchEngine,
-    path: str,
+    engine_lock: AsyncRWLock,
+    path: Path,
 ) -> None:
-    """Save a partition's index to disk, leaving no file if the partition is dropped."""
-    await search_engine.save(path)
+    """Publish a partition's index to disk and trim the operations it holds.
+
+    The pending log is the only other copy of these vectors, since the records
+    table has no vector column, so an applied operation is deleted only after
+    `save` has published the index that holds it. A save that a drop
+    overtakes leaves no file.
+    """
+    async with engine_lock.write_lock():
+        await search_engine.save(path)
 
     async with write_session(create_session) as session:
         # The write lock holds off a drop until this transaction commits, and
@@ -183,7 +193,7 @@ async def _save_partition_index(
             .values(index_saved=True)
         )
         if saved.rowcount == 0:
-            await asyncio.to_thread(Path(path).unlink, missing_ok=True)
+            await asyncio.to_thread(path.unlink, missing_ok=True)
             return
         await session.execute(
             delete(_PendingOperationRow).where(
@@ -251,10 +261,11 @@ class SQLiteVectorStorePartition(VectorStorePartition):
         sync_sqlalchemy_engine: Engine,
         records_table: Table,
         search_engine: VectorSearchEngine,
+        engine_lock: AsyncRWLock,
         vector_store_name: str,
         partition_uuid: UUID,
         store_schema: VectorStoreSchema,
-        index_path: str | None,
+        index_path: Path | None,
         save_threshold: int,
     ) -> None:
         """Initialize a handle on one partition."""
@@ -262,6 +273,7 @@ class SQLiteVectorStorePartition(VectorStorePartition):
         self._sync_sqlalchemy_engine = sync_sqlalchemy_engine
         self._records_table = records_table
         self._search_engine = search_engine
+        self._engine_lock = engine_lock
 
         self._vector_store_name = vector_store_name
         self._partition_uuid = partition_uuid
@@ -294,6 +306,7 @@ class SQLiteVectorStorePartition(VectorStorePartition):
                 vector_store_name=self._vector_store_name,
                 partition_uuid=self._partition_uuid,
                 search_engine=self._search_engine,
+                engine_lock=self._engine_lock,
                 path=self._index_path,
             )
 
@@ -382,8 +395,11 @@ class SQLiteVectorStorePartition(VectorStorePartition):
         }
 
         if engine_vectors:
-            await self._search_engine.remove(engine_vectors.keys())
-            await self._search_engine.add(engine_vectors)
+            # One hold for both, so no search sees the record's old vector gone
+            # and its new one not yet there.
+            async with self._engine_lock.write_lock():
+                await self._search_engine.remove(engine_vectors.keys())
+                await self._search_engine.add(engine_vectors)
 
             async with write_session(self._create_session) as session:
                 for batch in batched(engine_vectors, _MAX_IN_LIST_SIZE):
@@ -426,9 +442,10 @@ class SQLiteVectorStorePartition(VectorStorePartition):
 
         key_filter = self._build_key_filter(property_filter)
 
-        search_results = await self._search_engine.search(
-            query_vectors, limit=limit, allowed_keys=key_filter
-        )
+        async with self._engine_lock.read_lock():
+            search_results = await self._search_engine.search(
+                query_vectors, limit=limit, allowed_keys=key_filter
+            )
 
         results: list[QueryResult] = []
         for search_result in search_results:
@@ -549,7 +566,8 @@ class SQLiteVectorStorePartition(VectorStorePartition):
                     )
                 )
 
-        await self._search_engine.remove(record_row_ids)
+        async with self._engine_lock.write_lock():
+            await self._search_engine.remove(record_row_ids)
         async with write_session(self._create_session) as session:
             for batch in batched(record_row_ids, _MAX_IN_LIST_SIZE):
                 await session.execute(
@@ -661,6 +679,7 @@ class SQLiteVectorStore(VectorStore):
             self._sqlalchemy_engine, expire_on_commit=False
         )
         self._search_engines: dict[UUID, VectorSearchEngine] = {}
+        self._engine_locks: dict[UUID, AsyncRWLock] = {}
         self._sa_metadata = MetaData()
 
         self._sync_sqlalchemy_engine = create_engine(
@@ -687,7 +706,7 @@ class SQLiteVectorStore(VectorStore):
     @override
     async def prepare(self) -> None:
         if self._index_directory is not None:
-            self._index_directory.mkdir(parents=True, exist_ok=True)
+            await asyncio.to_thread(create_index_directory, self._index_directory)
         async with self._sqlalchemy_engine.begin() as connection:
             await connection.run_sync(BaseSQLiteVectorStore.metadata.create_all)
 
@@ -752,9 +771,10 @@ class SQLiteVectorStore(VectorStore):
         if not all_row_ids:
             return
 
-        await search_engine.remove(all_row_ids)
-        if upserted_vectors:
-            await search_engine.add(upserted_vectors)
+        async with self._engine_lock_for(partition_uuid).write_lock():
+            await search_engine.remove(all_row_ids)
+            if upserted_vectors:
+                await search_engine.add(upserted_vectors)
 
         async with write_session(self._create_session) as session:
             for batch in batched(all_row_ids, _MAX_IN_LIST_SIZE):
@@ -781,9 +801,11 @@ class SQLiteVectorStore(VectorStore):
                     vector_store_name=self._vector_store_name,
                     partition_uuid=partition_uuid,
                     search_engine=search_engine,
-                    path=str(path),
+                    engine_lock=self._engine_lock_for(partition_uuid),
+                    path=path,
                 )
         self._search_engines.clear()
+        self._engine_locks.clear()
         self._sync_sqlalchemy_engine.dispose()
         self._started = False
 
@@ -821,10 +843,11 @@ class SQLiteVectorStore(VectorStore):
             search_engine=await self._get_or_create_vector_search_engine(
                 partition_uuid
             ),
+            engine_lock=self._engine_lock_for(partition_uuid),
             vector_store_name=self._vector_store_name,
             partition_uuid=partition_uuid,
             store_schema=self._store_schema,
-            index_path=str(index_path) if index_path is not None else None,
+            index_path=index_path,
             save_threshold=self._save_threshold,
         )
 
@@ -853,6 +876,7 @@ class SQLiteVectorStore(VectorStore):
             )
         self._sa_metadata.remove(records_table)
         self._search_engines.pop(partition_uuid, None)
+        self._engine_locks.pop(partition_uuid, None)
 
         # A save that this drop overtakes unlinks its own file.
         index_path = self._index_path(partition_uuid)
@@ -883,9 +907,22 @@ class SQLiteVectorStore(VectorStore):
             Column("row_id", Integer, primary_key=True, autoincrement=True),
             Column("uuid", Uuid, nullable=False, unique=True),
             *property_columns(self._store_schema.indexed_properties),
+            # A plain rowid is reused once the highest row is deleted. query()
+            # resolves scored keys to rows without a lock, so a scored key could
+            # resolve to a record other than the one the engine scored.
+            sqlite_autoincrement=True,
         )
         property_indexes(records_table, self._store_schema.indexed_properties)
         return records_table
+
+    def _engine_lock_for(self, partition_uuid: UUID) -> AsyncRWLock:
+        """Get or create the lock guarding a partition's search engine.
+
+        Engines are not safe for concurrent use: searches take the read side,
+        everything else the write side. Shared by every handle on the
+        partition, and dropped with its engine when the partition is dropped.
+        """
+        return self._engine_locks.setdefault(partition_uuid, AsyncRWLock())
 
     def _index_path(self, partition_uuid: UUID) -> Path | None:
         """Return the on-disk index path for a partition, or None if in-memory."""
@@ -920,7 +957,8 @@ class SQLiteVectorStore(VectorStore):
                 # The engine just propagates whatever its backend raises.
                 # Wrap any failure as IndexLoadError so callers see one type.
                 try:
-                    await search_engine.load(str(index_path))
+                    async with self._engine_lock_for(partition_uuid).write_lock():
+                        await search_engine.load(index_path)
                 except Exception as e:
                     raise IndexLoadError(
                         self._vector_store_name, partition_uuid, index_path
