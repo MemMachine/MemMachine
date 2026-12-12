@@ -402,7 +402,10 @@ async def test_build_cross_encoder_reranker_rejects_prompt_without_default(
 
     with pytest.raises(
         ValueError,
-        match=r"never use the prompts \['memory'\]: it applies only no prompt",
+        match=(
+            r"never use the prompts \['memory'\]: it applies no prompt, since "
+            "neither the config nor the model sets default_prompt_name"
+        ),
     ):
         await reranker_manager.get_reranker("ce_ranker_id")
     assert not reranker_manager.has_reranker("ce_ranker_id")
