@@ -122,6 +122,14 @@ def find_config_file(filename: str, start_path: Path | None = None) -> Path:
     )
 
 
+def test_episode_count_cache_is_disabled_by_default():
+    assert EpisodeStoreConf().with_count_cache is False
+
+
+def test_episode_count_cache_can_be_enabled_explicitly():
+    assert EpisodeStoreConf(with_count_cache=True).with_count_cache is True
+
+
 def test_load_sample_cpu_config():
     config_path = find_config_file("episodic_memory_config.cpu.sample")
     conf = Configuration.load_yml_file(str(config_path))
