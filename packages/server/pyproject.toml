@@ -50,7 +50,7 @@ license = "Apache-2.0"
 
 [project.optional-dependencies]
 gpu = [
-    "sentence-transformers>=5.1.0",
+    "sentence-transformers>=5.4.0",
 ]
 hnswlib = [
     "hnswlib>=0.8.0",
