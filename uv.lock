@@ -2384,6 +2384,9 @@ qdrant = [
 sqlite-vec = [
     { name = "sqlite-vec" },
 ]
+turbovec = [
+    { name = "turbovec" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -2425,11 +2428,12 @@ requires-dist = [
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.43" },
     { name = "sqlite-vec", marker = "extra == 'sqlite-vec'", specifier = ">=0.1.9" },
     { name = "starlette", specifier = ">=0.48.0" },
+    { name = "turbovec", marker = "extra == 'turbovec'", specifier = ">=1.0.0" },
     { name = "tzdata", marker = "sys_platform == 'win32'", specifier = ">=2024.1" },
     { name = "usearch", specifier = ">=2.25.1" },
     { name = "uvicorn", specifier = ">=0.35.0" },
 ]
-provides-extras = ["gpu", "hnswlib", "nebula", "qdrant", "milvus", "litellm", "postgres", "bedrock", "cohere", "sqlite-vec"]
+provides-extras = ["gpu", "hnswlib", "nebula", "qdrant", "milvus", "litellm", "postgres", "bedrock", "cohere", "sqlite-vec", "turbovec"]
 
 [[package]]
 name = "minijinja"
@@ -4851,6 +4855,21 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/53/a3/1585216310e344e8102c22482f6060c7a6ea0322b63e026372e6dcefcfd6/truststore-0.10.4.tar.gz", hash = "sha256:9d91bd436463ad5e4ee4aba766628dd6cd7010cf3e2461756b3303710eebc301", size = 26169, upload-time = "2025-08-12T18:49:02.73Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/19/97/56608b2249fe206a67cd573bc93cd9896e1efb9e98bce9c163bcdc704b88/truststore-0.10.4-py3-none-any.whl", hash = "sha256:adaeaecf1cbb5f4de3b1959b42d41f6fab57b2b1666adb59e89cb0b53361d981", size = 18660, upload-time = "2025-08-12T18:49:01.46Z" },
+]
+
+[[package]]
+name = "turbovec"
+version = "1.1.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/70/c7/cbd2978b6cabdadb2ca3541c6ad0c84d541c38ae08868e25770ef7e2fa0e/turbovec-1.1.2.tar.gz", hash = "sha256:dee50114e3b22f5361513300498d9a3b8be6a085a6803407b530e1bfeb285a1d", size = 751245, upload-time = "2026-10-06T20:55:08.102Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/21/66/1fcac15968f09b9d0b78a8186cb95f318c2573f869e13b1d0787ea43662b/turbovec-1.1.2-cp39-abi3-macosx_11_0_arm64.whl", hash = "sha256:eacbb632cceb32e78ab56ebba38fdab3758a741cb959ea9ae5405d2bdd84fab8", size = 776101, upload-time = "2026-10-06T20:55:01.761Z" },
+    { url = "https://files.pythonhosted.org/packages/05/ef/13c5b250cc2fdfa64f5a2f499855ee9dfd17b31b486fd8d9784803a69b64/turbovec-1.1.2-cp39-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:97e97a965a983e5f00e625781131427c540834daf683cc0f9965f894aa901d4c", size = 813214, upload-time = "2026-10-06T20:55:03.43Z" },
+    { url = "https://files.pythonhosted.org/packages/1c/bd/3e3f0174fcd918812f5fb7b82821a04e081b68b55817f42f8894f0812ae3/turbovec-1.1.2-cp39-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:ea1404b82277fa1e93d64edba4bce6dcbb328a4e911bda104168d8ed36205a5c", size = 832757, upload-time = "2026-10-06T20:55:04.995Z" },
+    { url = "https://files.pythonhosted.org/packages/96/05/72688dbd3e63c293c78787a727327919a3a6f22b853d11fbc8656ad2217d/turbovec-1.1.2-cp39-abi3-win_amd64.whl", hash = "sha256:b9f8457e08d64d6dedc403c1f05f0280c1653a4ab11bf225c71f4352a7d2677c", size = 728694, upload-time = "2026-10-06T20:55:06.48Z" },
 ]
 
 [[package]]

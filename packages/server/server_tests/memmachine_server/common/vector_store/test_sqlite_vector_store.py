@@ -49,6 +49,9 @@ from memmachine_server.common.vector_store.sqlite_vector_store import (
 from memmachine_server.common.vector_store.vector_search_engine.usearch_engine import (
     USearchVectorSearchEngine,
 )
+from memmachine_server.common.vector_store.vector_search_engine.vector_search_engine import (
+    VectorSearchEngine,
+)
 from server_tests.memmachine_server.common.vector_store.declared_schema_contract import (
     DeclaredSchemaContract,
 )
@@ -1157,8 +1160,6 @@ class TestConcurrentAsync:
     @pytest.mark.asyncio
     async def test_concurrent_upserts(self, partition):
         """Multiple concurrent upserts should not error and all records should be persisted."""
-        import asyncio
-
         all_uuids: list[UUID] = []
 
         async def upsert_batch(start: int) -> None:
@@ -1181,8 +1182,6 @@ class TestConcurrentAsync:
     @pytest.mark.asyncio
     async def test_concurrent_upsert_and_query(self, partition):
         """Query during upsert should not error (eventual consistency)."""
-        import asyncio
-
         records = [
             _make_record(vector=_normalize([float(i), 1.0, 0.0])) for i in range(20)
         ]
@@ -1226,6 +1225,182 @@ class TestConcurrentAsync:
 
         await store.shutdown()
         await engine.dispose()
+
+
+# ── Engine access ──
+
+
+class _GatedAfterRemoveEngine(VectorSearchEngine):
+    """Delegates to a real engine; the next remove() parks after removing."""
+
+    def __init__(self, inner: VectorSearchEngine) -> None:
+        self.inner = inner
+        self.gate: asyncio.Event | None = None
+        self.gate_reached = asyncio.Event()
+
+    async def add(self, vectors):
+        await self.inner.add(vectors)
+
+    async def remove(self, keys):
+        await self.inner.remove(keys)
+        if self.gate is not None:
+            gate, self.gate = self.gate, None
+            self.gate_reached.set()
+            await gate.wait()
+
+    async def search(self, vectors, *, limit, allowed_keys=None):
+        return await self.inner.search(vectors, limit=limit, allowed_keys=allowed_keys)
+
+    async def save(self, path):
+        await self.inner.save(path)
+
+    async def load(self, path):
+        await self.inner.load(path)
+
+
+class TestEngineAccess:
+    """The store serializes engine access: searches share, mutations exclude."""
+
+    @pytest.mark.asyncio
+    async def test_a_reader_never_sees_a_rewrite_half_done(self, tmp_path):
+        """A rewrite removes the old vector and adds the new one as one step.
+
+        Engines are not safe for concurrent use, so the store holds the lock
+        across both calls. A query issued while the rewrite is parked between
+        them waits and sees the new vector, never neither.
+        """
+        db_path = tmp_path / "test.db"
+        engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+        enable_sqlite_explicit_begin(engine)
+        enable_sqlite_foreign_keys(engine)
+        wrapped: list[_GatedAfterRemoveEngine] = []
+
+        def factory(ndim, metric):
+            gated = _GatedAfterRemoveEngine(_engine_factory(ndim, metric))
+            wrapped.append(gated)
+            return gated
+
+        store = SQLiteVectorStore(_params(engine, vector_search_engine_factory=factory))
+        await store.prepare()
+        await store.startup()
+        # The store built one engine at construction, to refuse what no
+        # engine of the factory can serve; the partition's is the next.
+        wrapped.clear()
+        try:
+            partition = await _created(store)
+            (gated_engine,) = wrapped
+            record_uuid = uuid4()
+            await partition.upsert(
+                records=[
+                    _make_record(uuid=record_uuid, vector=_normalize([1.0, 0.0, 0.0]))
+                ]
+            )
+
+            gate = asyncio.Event()
+            gated_engine.gate = gate
+            rewrite_task = asyncio.create_task(
+                partition.upsert(
+                    records=[
+                        _make_record(
+                            uuid=record_uuid, vector=_normalize([0.0, 1.0, 0.0])
+                        )
+                    ]
+                )
+            )
+            await gated_engine.gate_reached.wait()
+
+            # Issued while the old vector is gone and the new one not yet added.
+            query_task = asyncio.create_task(
+                partition.query(query_vectors=[_normalize([0.0, 1.0, 0.0])], limit=1)
+            )
+
+            gate.set()
+            await rewrite_task
+            [result] = await query_task
+            assert [m.record_uuid for m in result.matches] == [record_uuid]
+        finally:
+            await store.shutdown()
+            await engine.dispose()
+
+
+# ── row_id reuse (issue #1468) ──
+
+
+class TestRowIdReuse:
+    """Regression tests for row_id reuse (issue #1468).
+
+    Without AUTOINCREMENT, SQLite assigns max(rowid) + 1, so a deleted record's
+    id can go to the next insert. The read path resolves scored keys to rows
+    without a lock, so these tests pin the id policy itself.
+    """
+
+    async def _row_id_of(self, partition, record_uuid):
+        async with partition._create_session() as session:
+            return (
+                await session.execute(
+                    select(partition._records_table.c.row_id).where(
+                        partition._records_table.c.uuid == record_uuid
+                    )
+                )
+            ).scalar_one()
+
+    @pytest.mark.asyncio
+    async def test_row_ids_are_never_reused(self, partition):
+        """A new record must not be assigned a previously deleted row_id."""
+        record_a = _make_record(vector=_normalize([1.0, 0.0, 0.0]))
+        await partition.upsert(records=[record_a])
+        row_id_a = await self._row_id_of(partition, record_a.uuid)
+
+        await partition.delete(record_uuids=[record_a.uuid])
+
+        record_b = _make_record(vector=_normalize([0.0, 1.0, 0.0]))
+        await partition.upsert(records=[record_b])
+        row_id_b = await self._row_id_of(partition, record_b.uuid)
+
+        assert row_id_b != row_id_a
+
+    @pytest.mark.asyncio
+    async def test_a_query_cannot_return_a_record_it_never_scored(
+        self, partition, monkeypatch
+    ):
+        """A key the engine scored must never resolve to a later record.
+
+        Writes run freely between scoring and row lookup, so a reused row_id
+        would return a never-scored record with another's score: here, a
+        record orthogonal to the query as a perfect hit. With ids never reused
+        the stale key matches no row and is dropped.
+        """
+        scored = _make_record(vector=_normalize([1.0, 0.0, 0.0]))
+        await partition.upsert(records=[scored])
+
+        # The query parks holding the scored key, after the engine search and
+        # before the row lookup: the highest row_id, and so the one a reused
+        # id would hand out next.
+        gate = asyncio.Event()
+        gate_reached = asyncio.Event()
+        build_matches = partition._build_matches
+
+        async def parked_build_matches(*args, **kwargs):
+            gate_reached.set()
+            await gate.wait()
+            return await build_matches(*args, **kwargs)
+
+        monkeypatch.setattr(partition, "_build_matches", parked_build_matches)
+        query_task = asyncio.create_task(
+            partition.query(query_vectors=[_normalize([1.0, 0.0, 0.0])], limit=1)
+        )
+        await gate_reached.wait()
+
+        await partition.delete(record_uuids=[scored.uuid])
+        successor = _make_record(vector=_normalize([0.0, 1.0, 0.0]))
+        await partition.upsert(records=[successor])
+
+        gate.set()
+        results = await query_task
+
+        assert [match.record_uuid for match in results[0].matches] == [], (
+            "a record the engine never scored was returned"
+        )
 
 
 # ── Crash recovery & pending operations ──
@@ -1497,6 +1672,18 @@ async def _get_index_saved(engine, partition_uuid: UUID) -> bool | None:
         ).scalar_one_or_none()
 
 
+async def _stored_record_uuids(
+    engine, store: SQLiteVectorStore, partition_uuid: UUID
+) -> set[UUID]:
+    """The UUIDs a partition's records table holds."""
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with session_factory() as session:
+        rows = (
+            await session.execute(select(store._records_table(partition_uuid).c.uuid))
+        ).all()
+    return {row.uuid for row in rows}
+
+
 class TestIndexFileDurability:
     """Once the index has been saved, the file is part of the durable contract."""
 
@@ -1662,6 +1849,59 @@ class TestIndexFileDurability:
         await store2.shutdown()
         await engine2.dispose()
 
+    @pytest.mark.asyncio
+    async def test_a_reverted_publication_costs_search_not_the_record_row(
+        self, tmp_path
+    ):
+        """A publication the storage device lost leaves records unsearchable.
+
+        A device that loses a flushed write while keeping a later one can
+        revert the last publication after the trim behind it has committed.
+        Restoring the previous index bytes reconstructs exactly that state,
+        deterministically rather than by pulling a plug, and pins the direction
+        it fails in: the row survives, and only search loses the record, until
+        it is upserted again. The partition contract has no read that can show
+        the survivor -- `query` is the only read and it goes through the index
+        that lost it -- so this looks at the row directly.
+        """
+        db_path = tmp_path / "test.db"
+        store1, engine1 = await _fresh_store(db_path, tmp_path, save_threshold=1)
+
+        partition = await _created(store1)
+        r1 = _make_record(vector=_normalize([1.0, 0.0, 0.0]))
+        await partition.upsert(records=[r1])
+
+        index_dir = tmp_path / "indexes"
+        idx_files = list(index_dir.glob("*.idx"))
+        assert len(idx_files) == 1
+        published_without_r2 = idx_files[0].read_bytes()
+
+        # Publishes an index holding both, then trims r2's only other copy.
+        r2 = _make_record(vector=_normalize([0.0, 1.0, 0.0]))
+        await partition.upsert(records=[r2])
+        assert await _pending_operation_count(engine1) == 0
+
+        await store1.shutdown()
+        await engine1.dispose()
+
+        # The device lost the publication that held r2.
+        idx_files[0].write_bytes(published_without_r2)
+
+        store2, engine2 = await _fresh_store(db_path, tmp_path)
+        partition_2 = await store2.get_partition(partition._partition_uuid)
+
+        # The record is still a row.
+        assert await _stored_record_uuids(
+            engine2, store2, partition._partition_uuid
+        ) == {r1.uuid, r2.uuid}
+
+        # The index just cannot find it any more.
+        results = await partition_2.query(query_vectors=[r2.vector], limit=10)
+        assert [match.record_uuid for match in results[0].matches] == [r1.uuid]
+
+        await store2.shutdown()
+        await engine2.dispose()
+
 
 # ── Partition resources ──
 
@@ -1753,7 +1993,7 @@ class TestPartitionResources:
         partition_uuid = uuid4()
 
         class _DroppedWhileSaving(USearchVectorSearchEngine):
-            async def save(self, path: str) -> None:
+            async def save(self, path: Path) -> None:
                 await _purge_and_drop(stores[0], partition_uuid)
                 await super().save(path)
 
