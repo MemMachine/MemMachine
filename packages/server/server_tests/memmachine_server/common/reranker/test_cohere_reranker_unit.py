@@ -1,7 +1,9 @@
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 pytest.importorskip("cohere", reason="needs the cohere extra")
@@ -19,7 +21,7 @@ def stub_client(relevance_scores: list[float] | None = None) -> AsyncMock:
     """Stub of cohere.AsyncClientV2 whose rerank returns canned results."""
     client = AsyncMock(spec=cohere.AsyncClientV2)
 
-    async def rerank(*, model, query, documents):
+    async def rerank(*, model, query, documents, request_options=None):
         scores = relevance_scores or [
             1.0 / (index + 1) for index in range(len(documents))
         ]
@@ -80,7 +82,7 @@ async def test_blank_query_is_replaced(reranker, client):
     await reranker.score("  ", ["a"])
 
     client.rerank.assert_awaited_once_with(
-        model="rerank-v3.5", query=".", documents=["a"]
+        model="rerank-v3.5", query=".", documents=["a"], request_options=None
     )
 
 
@@ -89,7 +91,10 @@ async def test_request_parameters_passed_through(reranker, client):
     await reranker.score("query", ["a", "b"])
 
     client.rerank.assert_awaited_once_with(
-        model="rerank-v3.5", query="query", documents=["a", "b"]
+        model="rerank-v3.5",
+        query="query",
+        documents=["a", "b"],
+        request_options=None,
     )
 
 
@@ -107,7 +112,7 @@ async def test_concurrent_scores_are_in_flight_simultaneously(reranker, client):
     in_flight = 0
     all_in_flight = asyncio.Event()
 
-    async def rerank(*, model, query, documents):
+    async def rerank(*, model, query, documents, request_options=None):
         nonlocal in_flight
         in_flight += 1
         if in_flight == num_calls:
@@ -123,3 +128,246 @@ async def test_concurrent_scores_are_in_flight_simultaneously(reranker, client):
         asyncio.gather(*(reranker.score("query", ["a"]) for _ in range(num_calls))),
         timeout=5,
     )
+
+
+@pytest.mark.asyncio
+async def test_additional_body_parameters_sent_as_request_options(client):
+    additional_body_parameters = {
+        "instruction": "Find memories that answer the question.",
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    reranker = CohereReranker(
+        CohereRerankerParams(
+            client=client,
+            model="rerank-v3.5",
+            additional_body_parameters=additional_body_parameters,
+        )
+    )
+
+    await reranker.score("query", ["a"])
+
+    client.rerank.assert_awaited_once_with(
+        model="rerank-v3.5",
+        query="query",
+        documents=["a"],
+        request_options={"additional_body_parameters": additional_body_parameters},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "expected_query"),
+    [
+        (
+            "Where does Alice live?",
+            "Instruct: memory search\nQuery: Where does Alice live?",
+        ),
+        # The template applies to the "." that replaces a blank query.
+        ("  ", "Instruct: memory search\nQuery: ."),
+        # Fields and braces in the query are inserted as they are.
+        ("{query} {} {0}", "Instruct: memory search\nQuery: {query} {} {0}"),
+    ],
+)
+async def test_query_template_renders_query(client, query, expected_query):
+    reranker = CohereReranker(
+        CohereRerankerParams(
+            client=client,
+            model="rerank-v3.5",
+            query_template="Instruct: memory search\nQuery: {query}",
+        )
+    )
+
+    await reranker.score(query, ["a"])
+
+    client.rerank.assert_awaited_once_with(
+        model="rerank-v3.5", query=expected_query, documents=["a"], request_options=None
+    )
+
+
+@pytest.mark.asyncio
+async def test_query_template_fills_every_placeholder_and_unescapes_braces(
+    client,
+):
+    reranker = CohereReranker(
+        CohereRerankerParams(
+            client=client,
+            model="rerank-v3.5",
+            query_template='{{"task": "memory search"}} {query} / {query}',
+        )
+    )
+
+    await reranker.score("query", ["a"])
+
+    assert (
+        client.rerank.await_args.kwargs["query"]
+        == '{"task": "memory search"} query / query'
+    )
+
+
+@pytest.mark.asyncio
+async def test_document_template_renders_each_document():
+    client = stub_client(relevance_scores=[0.2, 0.9, 0.5])
+    reranker = CohereReranker(
+        CohereRerankerParams(
+            client=client,
+            model="rerank-v3.5",
+            document_template='{{"source": "memory"}} {document} / {document}',
+        )
+    )
+
+    scores = await reranker.score("query", ["a", "{document} {}", ""])
+
+    # Scores map back to the original candidates, and every candidate,
+    # blank or holding fields and braces, is rendered the same way.
+    assert scores == [0.2, 0.9, 0.5]
+    client.rerank.assert_awaited_once_with(
+        model="rerank-v3.5",
+        query="query",
+        documents=[
+            '{"source": "memory"} a / a',
+            '{"source": "memory"} {document} {} / {document} {}',
+            '{"source": "memory"}  / ',
+        ],
+        request_options=None,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query_template", "document_template", "query_first", "expected_text"),
+    [
+        (
+            "<part1>{query}<part2>",
+            "{document}<part3>",
+            True,
+            "<part1>query<part2>document<part3>",
+        ),
+        (
+            "{query}<part3>",
+            "<part1>{document}<part2>",
+            False,
+            "<part1>document<part2>query<part3>",
+        ),
+        (
+            "Question: {query}\nMemory: ",
+            "{document}\nAnswer:",
+            True,
+            "Question: query\nMemory: document\nAnswer:",
+        ),
+    ],
+)
+async def test_query_and_document_templates_fill_a_template_that_joins_them(
+    client, query_template, document_template, query_first, expected_text
+):
+    reranker = CohereReranker(
+        CohereRerankerParams(
+            client=client,
+            model="rerank-v3.5",
+            query_template=query_template,
+            document_template=document_template,
+        )
+    )
+
+    await reranker.score("query", ["document"])
+
+    kwargs = client.rerank.await_args.kwargs
+    (document,) = kwargs["documents"]
+    joined = kwargs["query"] + document if query_first else document + kwargs["query"]
+    assert joined == expected_text
+
+
+@pytest.mark.asyncio
+async def test_blank_candidates_do_not_call_api_with_prompt(client):
+    reranker = CohereReranker(
+        CohereRerankerParams(
+            client=client,
+            model="rerank-v3.5",
+            additional_body_parameters={"instruction": "Find memories."},
+            query_template="Question: {query}",
+            document_template="Memory: {document}",
+        )
+    )
+
+    assert await reranker.score("query", ["", "  "]) == [0.0, 0.0]
+    client.rerank.assert_not_awaited()
+
+
+def fake_rerank_api(requests: list[httpx.Request]) -> httpx.MockTransport:
+    """Transport that records each request and answers like the rerank API."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        documents = json.loads(request.content)["documents"]
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {"index": index, "relevance_score": 1.0 / (index + 1)}
+                    for index in range(len(documents))
+                ]
+            },
+        )
+
+    return httpx.MockTransport(handle)
+
+
+@pytest.mark.asyncio
+async def test_sdk_request_body_without_prompt():
+    requests: list[httpx.Request] = []
+    async with httpx.AsyncClient(transport=fake_rerank_api(requests)) as http_client:
+        reranker = CohereReranker(
+            CohereRerankerParams(
+                client=cohere.AsyncClientV2(
+                    api_key="test-key",
+                    base_url="http://reranker.test",
+                    httpx_client=http_client,
+                ),
+                model="Qwen/Qwen3-Reranker-8B",
+            )
+        )
+
+        scores = await reranker.score("query", ["a", "b"])
+
+    assert scores == [1.0, 0.5]
+    (request,) = requests
+    assert request.url.path == "/v2/rerank"
+    assert json.loads(request.content) == {
+        "model": "Qwen/Qwen3-Reranker-8B",
+        "query": "query",
+        "documents": ["a", "b"],
+    }
+
+
+@pytest.mark.asyncio
+async def test_sdk_request_body_carries_prompt():
+    requests: list[httpx.Request] = []
+    async with httpx.AsyncClient(transport=fake_rerank_api(requests)) as http_client:
+        reranker = CohereReranker(
+            CohereRerankerParams(
+                client=cohere.AsyncClientV2(
+                    api_key="test-key",
+                    base_url="http://reranker.test",
+                    httpx_client=http_client,
+                ),
+                model="Qwen/Qwen3-Reranker-8B",
+                additional_body_parameters={
+                    "instruction": "Find memories that answer the question.",
+                    "chat_template_kwargs": {"enable_thinking": False},
+                },
+                query_template="Question: {query}",
+                document_template="Memory: {document}",
+            )
+        )
+
+        scores = await reranker.score("Where does Alice live?", ["a", "b"])
+
+    assert scores == [1.0, 0.5]
+    (request,) = requests
+    assert request.url.path == "/v2/rerank"
+    assert json.loads(request.content) == {
+        "model": "Qwen/Qwen3-Reranker-8B",
+        "query": "Question: Where does Alice live?",
+        "documents": ["Memory: a", "Memory: b"],
+        "instruction": "Find memories that answer the question.",
+        "chat_template_kwargs": {"enable_thinking": False},
+    }

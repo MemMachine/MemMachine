@@ -1,15 +1,67 @@
 """Reranker configuration models."""
 
+import json
+import string
 from typing import ClassVar, Self
 from urllib.parse import urlparse
 
 import yaml
-from pydantic import BaseModel, Field, PrivateAttr, SecretStr, field_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    JsonValue,
+    PrivateAttr,
+    SecretStr,
+    field_validator,
+)
 
 from memmachine_server.common.configuration.mixin_confs import (
     MetricsFactoryIdMixin,
     YamlSerializableMixin,
 )
+
+# The Cohere SDK merges additional_body_parameters over the request body, so
+# model, query and documents would replace what CohereReranker sends, and
+# top_n would drop candidates.
+_COHERE_RESERVED_BODY_PARAMETERS = {
+    "model": "it would replace the model field; set model instead",
+    "query": "it would replace the query; set query_template to change it",
+    "documents": "it would replace the documents; set document_template to change them",
+    "top_n": "it would drop candidates, but every candidate needs a score",
+}
+
+
+def _validate_template(field_name: str, template: str, placeholder: str) -> None:
+    """Ensure a str.format template has the placeholder and no other field."""
+    try:
+        fields = [
+            (name, conversion, format_spec)
+            for _, name, format_spec, conversion in string.Formatter().parse(template)
+            if name is not None
+        ]
+    except ValueError as e:
+        raise ValueError(
+            f"{field_name} is not a valid template ({e}); "
+            f"write a literal brace as {{{{ or }}}}: {field_name}={template!r}"
+        ) from e
+    for name, conversion, format_spec in fields:
+        if name != placeholder or conversion is not None or format_spec:
+            written = (
+                "{"
+                + name
+                + (f"!{conversion}" if conversion is not None else "")
+                + (f":{format_spec}" if format_spec else "")
+                + "}"
+            )
+            raise ValueError(
+                f"{field_name} can contain only the field {{{placeholder}}}, "
+                f"not {written}; write a literal brace as {{{{ or }}}}: "
+                f"{field_name}={template!r}"
+            )
+    if not fields:
+        raise ValueError(
+            f"{field_name} must contain {{{placeholder}}}: {field_name}={template!r}"
+        )
 
 
 class BM25RerankerConf(YamlSerializableMixin):
@@ -69,6 +121,30 @@ class CohereRerankerConf(YamlSerializableMixin):
         default=None,
         description="Cohere-compatible Rerank API base URL",
     )
+    additional_body_parameters: dict[str, JsonValue] = Field(
+        default_factory=dict,
+        description=(
+            "Fields to merge into the body of every rerank request, "
+            "such as the instruction or chat_template_kwargs "
+            "that vLLM's rerank API accepts"
+        ),
+    )
+    query_template: str | None = Field(
+        default=None,
+        description=(
+            "Template for the query text sent to the rerank API, "
+            "filled with str.format: {query} is the query, "
+            "and a literal brace is written {{ or }}"
+        ),
+    )
+    document_template: str | None = Field(
+        default=None,
+        description=(
+            "Template for the text of each document sent to the rerank API, "
+            "filled with str.format: {document} is the document, "
+            "and a literal brace is written {{ or }}"
+        ),
+    )
 
     @field_validator("base_url")
     @classmethod
@@ -78,6 +154,42 @@ class CohereRerankerConf(YamlSerializableMixin):
             parsed_url = urlparse(v)
             if not parsed_url.scheme or not parsed_url.netloc:
                 raise ValueError(f"Invalid base URL: base_url={v}")
+        return v
+
+    @field_validator("additional_body_parameters")
+    @classmethod
+    def validate_additional_body_parameters(
+        cls, v: dict[str, JsonValue]
+    ) -> dict[str, JsonValue]:
+        """Reject fields that the reranker sends itself, and values JSON can't carry."""
+        for key, reason in _COHERE_RESERVED_BODY_PARAMETERS.items():
+            if key in v:
+                raise ValueError(
+                    f"additional_body_parameters must not contain {key!r}: {reason}"
+                )
+        # JsonValue accepts NaN and infinity, but a request body can't carry them.
+        try:
+            json.dumps(v, allow_nan=False)
+        except ValueError as e:
+            raise ValueError(
+                f"additional_body_parameters must be valid JSON: {e}"
+            ) from e
+        return v
+
+    @field_validator("query_template")
+    @classmethod
+    def validate_query_template(cls, v: str | None) -> str | None:
+        """Ensure the template has {query} and no other field."""
+        if v is not None:
+            _validate_template("query_template", v, "query")
+        return v
+
+    @field_validator("document_template")
+    @classmethod
+    def validate_document_template(cls, v: str | None) -> str | None:
+        """Ensure the template has {document} and no other field."""
+        if v is not None:
+            _validate_template("document_template", v, "document")
         return v
 
 
