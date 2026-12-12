@@ -328,7 +328,9 @@ class IngotStore(PartitionedStore):
         jobs under its lease, or its last claim failed and its backoff has
         not passed, or it has had the store's maximum of attempts since its
         last pass. The store reports a claim that takes a job's last attempt.
-        A deleted partition's jobs are claimed like any other until the
+        The claim after one of the partition's that never ended takes one
+        job, so a job that keeps its claims from ending runs out of attempts
+        alone. A deleted partition's jobs are claimed like any other until the
         partition's purge deletes them. A claim holds its jobs for
         `lease_seconds`. Safe to call from several processes at once.
 

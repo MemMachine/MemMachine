@@ -135,8 +135,7 @@ async def _make_claimable(
     async with engine.begin() as connection:
         await connection.execute(
             update(PositionRow).values(
-                claimable_at=_earlier(engine, PositionRow.claimable_at),
-                leased_until=_earlier(engine, PositionRow.leased_until),
+                claimable_at=_earlier(engine, PositionRow.claimable_at)
             )
         )
         await connection.execute(

@@ -90,8 +90,7 @@ async def _make_claimable(
     async with engine.begin() as connection:
         await connection.execute(
             update(PositionRow).values(
-                claimable_at=_earlier(engine, PositionRow.claimable_at),
-                leased_until=_earlier(engine, PositionRow.leased_until),
+                claimable_at=_earlier(engine, PositionRow.claimable_at)
             )
         )
         await connection.execute(
@@ -642,7 +641,52 @@ async def test_a_failed_change_lets_its_position_move_on_and_is_retried(
 
 
 @pytest.mark.asyncio
-async def test_a_position_whose_claims_never_end_sets_its_first_change_aside(
+async def test_failing_a_change_deleted_during_its_batch_sets_nothing_aside(
+    sqlalchemy_engine,
+):
+    store = await _store(sqlalchemy_engine)
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    [deleted, kept] = await partition.add([_ingot(), _ingot()])
+    batch = await _claim_some(store, "memory")
+    await partition.delete([deleted.ingot.ingot_uuid])
+
+    await batch.fail({deleted.incarnation_uuid: RuntimeError("the embedder refused")})
+    await batch.complete([kept.incarnation_uuid])
+
+    assert await _count(store, FailureRow) == 0
+    # The position is past both adds, and delivers the deletion.
+    records, delete_jobs = await _claim_all(store, "memory")
+    assert records == []
+    assert [job.incarnation_uuid for job in delete_jobs] == [deleted.incarnation_uuid]
+
+
+@pytest.mark.asyncio
+async def test_a_claim_after_one_that_never_ended_takes_one_change(sqlalchemy_engine):
+    store = await _store(sqlalchemy_engine)
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    [first, second, third] = await partition.add([_ingot() for _ in range(3)])
+
+    # A claim that never ends, as when a change brings the consumer down.
+    abandoned = await _claim_some(store, "memory")
+    assert abandoned.records == [first, second, third]
+    await _make_claimable(store)
+
+    alone = await _claim_some(store, "memory")
+    assert alone.records == [first]
+    assert alone.attempts == {first.incarnation_uuid: 2}
+    await alone.complete([first.incarnation_uuid])
+
+    # The batch released the position, so the next claim takes up to its
+    # limit.
+    rest = await _claim_some(store, "memory")
+    assert rest.records == [second, third]
+    assert rest.attempts == {second.incarnation_uuid: 1, third.incarnation_uuid: 1}
+
+
+@pytest.mark.asyncio
+async def test_a_position_whose_claims_never_end_sets_aside_the_change_they_took_alone(
     sqlalchemy_engine, caplog
 ):
     store = await _store(sqlalchemy_engine, max_claim_attempts=2)
@@ -650,10 +694,13 @@ async def test_a_position_whose_claims_never_end_sets_its_first_change_aside(
     _, partition = await _partition(store)
     [stuck, after] = await partition.add([_ingot(), _ingot()])
 
-    # Two claims that never end, as when a change brings the consumer down.
-    for _ in range(2):
-        await _claim_some(store, "memory")
-        await _make_claimable(store)
+    # Two claims that never end, as when a change brings the consumer down:
+    # the second takes the first change alone.
+    await _claim_some(store, "memory")
+    await _make_claimable(store)
+    alone = await _claim_some(store, "memory")
+    assert alone.records == [stuck]
+    await _make_claimable(store)
     with caplog.at_level(logging.ERROR):
         batch = await _claim_some(store, "memory")
 
@@ -664,6 +711,43 @@ async def test_a_position_whose_claims_never_end_sets_its_first_change_aside(
     await _make_claimable(store)
     assert await _claim(store, "memory") is None
     assert stuck.incarnation_uuid not in batch.attempts
+
+
+@pytest.mark.asyncio
+async def test_a_position_stuck_on_a_second_pass_sets_the_pass_aside(
+    sqlalchemy_engine, caplog
+):
+    store = await _store(sqlalchemy_engine, max_claim_attempts=2)
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    [record] = await partition.add([_ingot()])
+    await partition.delete([record.ingot.ingot_uuid])
+    first_pass = await _claim_some(store, "memory")
+    await first_pass.progress([record.incarnation_uuid])
+
+    # Two claims of the second pass that never end.
+    for _ in range(2):
+        await _make_claimable(store, second_passes=True)
+        second_pass = await _claim_some(store, "memory")
+        assert [job.second_pass for job in second_pass.delete_jobs] == [True]
+    await _make_claimable(store, second_passes=True)
+    with caplog.at_level(logging.ERROR):
+        assert await _claim(store, "memory") is None
+
+    assert "change 2 is set aside" in caplog.text
+    assert (
+        await _count(
+            store,
+            FailureRow,
+            FailureRow.second_pass.is_(True),
+            FailureRow.attempts == 2,
+        )
+        == 1
+    )
+    # The position's second passes are past the tombstone, which stays while
+    # the failure owes it a pass.
+    assert (await _position(store, "memory"))[1] == 2
+    assert await _tombstones(store) == 1
 
 
 # Deletion passes
@@ -902,6 +986,22 @@ async def test_a_consumer_registered_later_walks_each_partition_from_its_start(
 
 
 @pytest.mark.asyncio
+async def test_a_claim_reads_on_past_numbers_whose_changes_are_gone(sqlalchemy_engine):
+    store = await _store(sqlalchemy_engine)
+    _, partition = await _partition(store)
+    gone = await partition.add([_ingot() for _ in range(30)])
+    await partition.delete(record.ingot.ingot_uuid for record in gone)
+    [live] = await partition.add([_ingot()])
+    await store.register_consumer("late")
+
+    batch = await _claim_some(store, "late", limit=5)
+
+    assert batch.records == [live]
+    await batch.complete([live.incarnation_uuid])
+    assert await _claim(store, "late", limit=5) is None
+
+
+@pytest.mark.asyncio
 async def test_tombstones_from_before_a_registration_need_no_passes_from_it(
     sqlalchemy_engine,
 ):
@@ -1058,6 +1158,216 @@ async def _blocked_or_done(engine: AsyncEngine, task: asyncio.Task) -> str:
     return "done"
 
 
+async def _until_waiting(engine: AsyncEngine, count: int) -> None:
+    """Wait until `count` other backends wait on locks."""
+    deadline = asyncio.get_running_loop().time() + 30
+    while True:
+        async with engine.connect() as connection:
+            waiting = (
+                await connection.execute(
+                    text(
+                        "SELECT count(*) FROM pg_stat_activity "
+                        "WHERE wait_event_type = 'Lock' "
+                        "AND datname = current_database() "
+                        "AND pid != pg_backend_pid()"
+                    )
+                )
+            ).scalar_one()
+        if waiting == count:
+            return
+        if asyncio.get_running_loop().time() > deadline:
+            raise TimeoutError(f"{waiting} backends wait on locks, not {count}")
+        await asyncio.sleep(0.01)
+
+
+async def _retried_failure(
+    store: SQLAlchemyIngotStore, partition: SQLAlchemyIngotStorePartition
+) -> IngotRecord:
+    """Add an ingot whose add fails once for consumer "memory", and make the failure claimable."""
+    [record] = await partition.add([_ingot()])
+    batch = await _claim_some(store, "memory")
+    await batch.fail({record.incarnation_uuid: RuntimeError("the embedder refused")})
+    await _make_claimable(store)
+    return record
+
+
+@pytest.mark.asyncio
+async def test_an_end_that_clears_a_failure_takes_its_turn_after_a_deletion(
+    sqlalchemy_engine,
+):
+    if sqlalchemy_engine.dialect.name != "postgresql":
+        pytest.skip("SQLite serializes writers")
+    store = await _store(sqlalchemy_engine)
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    record = await _retried_failure(store, partition)
+    retry = await _claim_some(store, "memory")
+    assert retry.records == [record]
+
+    async with sqlalchemy_engine.connect() as hold:
+        # Holds the deletion in its turn, after it deleted the add and its
+        # failure: its read of the consumers waits on this lock.
+        await hold.execute(text("LOCK TABLE ingot_store_cs IN ACCESS EXCLUSIVE MODE"))
+        deletion = asyncio.create_task(partition.delete([record.ingot.ingot_uuid]))
+        await _until_waiting(sqlalchemy_engine, 1)
+        end = asyncio.create_task(retry.complete([record.incarnation_uuid]))
+        await _until_waiting(sqlalchemy_engine, 2)
+        await hold.rollback()
+    await deletion
+    await end
+
+    assert await _count(store, FailureRow) == 0
+    [job] = (await _claim_some(store, "memory")).delete_jobs
+    assert job.incarnation_uuid == record.incarnation_uuid
+
+
+@pytest.mark.asyncio
+async def test_a_claim_counts_its_failures_attempts_in_its_turn_after_a_deletion(
+    sqlalchemy_engine,
+):
+    if sqlalchemy_engine.dialect.name != "postgresql":
+        pytest.skip("SQLite serializes writers")
+    store = await _store(sqlalchemy_engine)
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    record = await _retried_failure(store, partition)
+
+    async with sqlalchemy_engine.connect() as hold:
+        # Holds the deletion in its turn, after it deleted the add and its
+        # failure: its read of the consumers waits on this lock.
+        await hold.execute(text("LOCK TABLE ingot_store_cs IN ACCESS EXCLUSIVE MODE"))
+        deletion = asyncio.create_task(partition.delete([record.ingot.ingot_uuid]))
+        await _until_waiting(sqlalchemy_engine, 1)
+        claim = asyncio.create_task(_claim(store, "memory"))
+        await _until_waiting(sqlalchemy_engine, 2)
+        await hold.rollback()
+    await deletion
+    batch = await claim
+
+    # The failure was deleted with its add, so the claim delivers the
+    # deletion alone.
+    assert batch is not None
+    assert batch.records == []
+    assert [job.incarnation_uuid for job in batch.delete_jobs] == [
+        record.incarnation_uuid
+    ]
+    assert await _count(store, FailureRow) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_claim_with_nothing_to_deliver_locks_its_position_alone(
+    sqlalchemy_engine,
+):
+    if sqlalchemy_engine.dialect.name != "postgresql":
+        pytest.skip("SQLite serializes writers")
+    store = await _store(sqlalchemy_engine)
+    partition_uuid, partition = await _partition(store)
+    [record] = await partition.add([_ingot()])
+    await partition.delete([record.ingot.ingot_uuid])
+    # The position starts due, and the partition's log holds nothing.
+    await store.register_consumer("late")
+
+    async with write_connection(sqlalchemy_engine) as drop:
+        # The lock a drop's first statement takes on the partition's row.
+        await drop.execute(
+            select(PartitionRow.partition_uuid)
+            .where(PartitionRow.partition_uuid == partition_uuid)
+            .with_for_update()
+        )
+        claim = asyncio.create_task(_claim(store, "late"))
+        assert await _blocked_or_done(sqlalchemy_engine, claim) == "done"
+    assert await claim is None
+    assert (await _position(store, "late"))[0] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_renewal_and_an_end_that_moves_its_position_lock_it_alone(
+    sqlalchemy_engine,
+):
+    if sqlalchemy_engine.dialect.name != "postgresql":
+        pytest.skip("SQLite serializes writers")
+    store = await _store(sqlalchemy_engine)
+    await store.register_consumer("memory")
+    partition_uuid, partition = await _partition(store)
+    [record] = await partition.add([_ingot()])
+    batch = await _claim_some(store, "memory")
+
+    async with write_connection(sqlalchemy_engine) as drop:
+        # The lock a drop's first statement takes on the partition's row.
+        await drop.execute(
+            select(PartitionRow.partition_uuid)
+            .where(PartitionRow.partition_uuid == partition_uuid)
+            .with_for_update()
+        )
+        renewal = asyncio.create_task(batch.renew(lease_seconds=LEASE_SECONDS))
+        assert await _blocked_or_done(sqlalchemy_engine, renewal) == "done"
+        end = asyncio.create_task(batch.complete([record.incarnation_uuid]))
+        assert await _blocked_or_done(sqlalchemy_engine, end) == "done"
+    assert await renewal == {record.incarnation_uuid}
+    await end
+    assert (await _position(store, "memory"))[0] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_claim_that_retries_a_failure_waits_for_its_partitions_turn(
+    sqlalchemy_engine,
+):
+    if sqlalchemy_engine.dialect.name != "postgresql":
+        pytest.skip("SQLite serializes writers")
+    store = await _store(sqlalchemy_engine)
+    await store.register_consumer("memory")
+    partition_uuid, partition = await _partition(store)
+    record = await _retried_failure(store, partition)
+
+    async with write_connection(sqlalchemy_engine) as turn:
+        # A turn's first statement.
+        await turn.execute(
+            update(PartitionRow)
+            .where(PartitionRow.partition_uuid == partition_uuid)
+            .values(last_seq=PartitionRow.last_seq)
+        )
+        claim = asyncio.create_task(_claim(store, "memory"))
+        assert await _blocked_or_done(sqlalchemy_engine, claim) == "blocked"
+    batch = await claim
+
+    assert batch is not None
+    assert batch.records == [record]
+    assert batch.attempts == {record.incarnation_uuid: 2}
+
+
+@pytest.mark.asyncio
+async def test_an_unregistration_waits_for_a_turn_in_flight(sqlalchemy_engine):
+    if sqlalchemy_engine.dialect.name != "postgresql":
+        pytest.skip("SQLite serializes writers")
+    store = await _store(sqlalchemy_engine)
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    [record] = await partition.add([_ingot()])
+    await partition.delete([record.ingot.ingot_uuid])
+    first_pass = await _claim_some(store, "memory")
+    await first_pass.fail(
+        {record.incarnation_uuid: RuntimeError("the vector store refused")}
+    )
+    await _make_claimable(store, second_passes=True)
+    second_pass = await _claim_some(store, "memory")
+    assert [job.second_pass for job in second_pass.delete_jobs] == [True]
+
+    async with sqlalchemy_engine.connect() as hold:
+        # Holds the end in its turn, after it moved its position: its
+        # deletion of the failure the second pass covers waits on this lock.
+        await hold.execute(select(FailureRow.seq).with_for_update())
+        end = asyncio.create_task(second_pass.complete([record.incarnation_uuid]))
+        await _until_waiting(sqlalchemy_engine, 1)
+        unregistration = asyncio.create_task(store.unregister_consumer("memory"))
+        await _until_waiting(sqlalchemy_engine, 2)
+        await hold.rollback()
+    await end
+    await unregistration
+
+    assert await _count(store, PositionRow) == 0
+    assert await _tombstones(store) == 0
+
+
 @pytest.mark.asyncio
 async def test_adds_of_overlapping_uuids_in_any_order_do_not_deadlock(
     sqlalchemy_engine,
@@ -1120,15 +1430,40 @@ async def test_a_deletion_waits_for_a_purge_of_its_partition(sqlalchemy_engine):
     [record] = await partition.add([_ingot()])
 
     async with write_connection(sqlalchemy_engine) as purge:
-        # The purge's first statement.
+        # The purge's first statement, taking the partition's turn.
         await purge.execute(
-            select(PartitionRow.partition_uuid)
+            update(PartitionRow)
             .where(PartitionRow.partition_uuid == partition_uuid)
-            .with_for_update(key_share=True)
+            .values(last_seq=PartitionRow.last_seq)
         )
         deletion = asyncio.create_task(partition.delete([record.ingot.ingot_uuid]))
         assert await _blocked_or_done(sqlalchemy_engine, deletion) == "blocked"
     await deletion
+
+
+@pytest.mark.asyncio
+async def test_a_purge_waits_for_a_deletion_of_its_partition(sqlalchemy_engine):
+    if sqlalchemy_engine.dialect.name != "postgresql":
+        pytest.skip("SQLite serializes writers")
+    store = await _store(sqlalchemy_engine)
+    await store.register_consumer("memory")
+    partition_uuid, partition = await _partition(store)
+    records = await partition.add([_ingot(), _ingot()])
+
+    async with sqlalchemy_engine.connect() as hold:
+        # Holds the deletion in its turn: its read of the consumers waits on
+        # this lock.
+        await hold.execute(text("LOCK TABLE ingot_store_cs IN ACCESS EXCLUSIVE MODE"))
+        deletion = asyncio.create_task(partition.delete([records[0].ingot.ingot_uuid]))
+        await _until_waiting(sqlalchemy_engine, 1)
+        purge = asyncio.create_task(store.purge_partition(partition_uuid))
+        await _until_waiting(sqlalchemy_engine, 2)
+        await hold.rollback()
+    await deletion
+
+    # The purge found the deletion's tombstone with the add it left.
+    assert await purge is True
+    assert await _count(store, ChangeRow) == 0
 
 
 @pytest.mark.asyncio

@@ -199,15 +199,15 @@ partition's history. The log is kept compacted. An add is a change whose
 ingot is kept, while live, in a row of its own under the add's number. A
 deletion deletes the add, and its ingot with it, and records a *tombstone*,
 a change with no ingot. Each change records when the store accepted it, read
-on the database clock under the partition's lock, so the times of a
-partition's changes follow their numbers. A tombstone stays until every
-consumer's second passes are past it and no failure references it. So the
-log holds an add for each live ingot, and the deletions that consumers have
-yet to finish.
+on the database clock in the partition's turn, so the times of a
+partition's changes follow their numbers. An ingot keeps its add's time. A
+tombstone stays until every consumer's second passes are past it and no
+failure references it. So the log holds an add for each live ingot, and the
+deletions that consumers have yet to finish.
 
-Every add, deletion, and purge batch of a partition locks the partition's row
-first, in the mode the counter's update takes, so the partition's writes take
-turns, and its numbers follow the order in which they commit.
+Every add and deletion of a partition takes the partition's turn (see
+[Locking](#locking)), so its numbers follow the order in which its changes
+commit.
 
 ### Acceptance
 
@@ -221,8 +221,8 @@ An add is checked on its ingots alone, then accepted in one transaction:
 2. The partition's counter gives the ingots its next numbers. Each ingot's
    add is stored, its partition, number, incarnation, and the time of
    acceptance, then the ingot under the add's number: its ingot UUID,
-   incarnation, content kind, content, and properties. A UUID a live ingot
-   of the partition holds refuses the request whole.
+   incarnation, that time, content kind, content, and properties. A UUID a
+   live ingot of the partition holds refuses the request whole.
 3. Each registered consumer's position in the partition is told the
    partition's latest number.
 
@@ -245,13 +245,15 @@ A claim takes the consumer's position that came due first and holds it under
 a lease. Through it, the claim takes up to its limit of changes: the
 position's due second passes, then its due failures, then the next window of
 numbers past it, whose adds come as records and whose tombstones as first
-passes. A position's window comes in number order, so a consumer gets a
-partition's changes in the order the partition accepted them. A claim takes
-one partition's changes. A held position is not claimed again until its
-batch ends or its lease and backoff pass, and claims running at once take
-different positions. A position released with changes still waiting past it
-comes due at once, behind the positions that came due before it, so the
-partitions with work take turns. The runner hands the consumer the batch's
+passes. A claim reads on past numbers whose changes are gone, to the next
+change the position is owed. A position's window comes in number order, so a
+consumer gets a partition's changes in the order the partition accepted
+them. A claim takes one partition's changes. A held position is not claimed
+again until its batch ends or its lease and backoff pass, whatever the
+partition accepts meanwhile, and claims running at once take different
+positions. A position released with changes still waiting past it comes due
+at once, behind the positions that came due before it, so the partitions
+with work are claimed in rotation. The runner hands the consumer the batch's
 delete jobs, then its records and a renewal; it completes the jobs the
 consumer processed, records the first passes it ran, and fails the others
 with the errors the consumer reported.
@@ -271,12 +273,19 @@ batch has ended, so a batch ended in parts moves it as it goes. A change
 that fails is set aside as a failure, retried through its position after a
 backoff that doubles from a base up to a maximum, so one failing change never
 holds up its partition. A failure that has had the store's maximum of
-attempts since its last pass is no longer retried. A position whose claims
-end the maximum number of times without moving it, as when a change brings
-its consumer down, sets aside the first change it would deliver, with no
-attempts left, so the rest move on. The store reports the claim that takes a
-change's last attempt, and the failure of a change at the maximum. Changes
-may be delivered more than once, so a consumer processes an incarnation
+attempts since its last pass is no longer retried.
+
+A claim that never ends, as when a change brings its consumer down, leaves
+its position to its lease and backoff. The claim after it takes one change,
+and so does each claim until one ends, so the claims that go on failing to
+end hold the same change alone. When a position has had the maximum of
+claims since a batch last released it, the store sets aside, with no
+attempts left, the second pass or the change past the position that its next
+claim would take, and the rest move on. A failure counts each claim's
+attempt on it, so one that keeps its claims from ending runs out of attempts
+by its own count. The store reports the claim that takes a change's last
+attempt, and the failure of a change at the maximum. Changes may be
+delivered more than once, so a consumer processes an incarnation
 idempotently.
 
 An ingot is fully delivered to a consumer once the consumer's position is
@@ -324,8 +333,8 @@ the ingots, for a read path that returns derived data alone.
 
 The registered consumers are the store's own durable state.
 `register_consumer` and `unregister_consumer` lock the partitions' table in
-a mode that a partition's write conflicts with: they wait for the adds and
-deletions in flight, and hold off new ones until they commit. So every add
+a mode that a turn's first statement conflicts with: they wait for the adds
+and deletions in flight, and hold off new ones until they commit. So every add
 and deletion tells the positions of the consumers registered when it takes
 its turn, whichever process runs it, and a registration may run while other
 processes use the store.
@@ -350,7 +359,7 @@ partition manager creates, purges, and drops its partitions with the
 owner's other stores. A purge walks the partition's changes in number
 order, in bounded batches from a cursor on the partition's row; deleting a
 change deletes its ingot and its failures by cascade. Each change takes a
-number past every earlier change's under the row's lock, so none appears
+number past every earlier change's in the partition's turn, so none appears
 behind the cursor, and the walk ends at the first call that finds nothing
 after it. Dropping the partition deletes its row, and its positions by
 cascade. A deleted partition's changes are delivered like any other's until
@@ -362,7 +371,7 @@ its purge deletes them.
 
 | Column | Type | Role |
 |---|---|---|
-| `partition_uuid` | UUID, primary key | The partition. Its writes and purge batches lock the row in the mode an update takes. Its positions reference it and cascade from it. |
+| `partition_uuid` | UUID, primary key | The partition. A turn updates the row, which locks it. Its positions reference it and cascade from it. |
 | `last_seq` | integer | The number of the partition's latest change, 0 before its first. |
 | `changes_purged_through` | integer, nullable | How far the purge's walk got. |
 
@@ -379,7 +388,7 @@ its purge deletes them.
 | `partition_uuid`, `seq` | UUID, integer; primary key | The change's number in its partition, unique across both kinds. Serves the purge's walk and the claims' windows. |
 | `kind` | string | `add` or `delete`, by a check. An index on (`partition_uuid`, `seq`) of the tombstones alone serves second passes and their due times. |
 | `incarnation_uuid` | UUID | The incarnation the change starts or ends. (`incarnation_uuid`, `kind`) is unique: at most one add and one deletion of an incarnation. Serves the deletion of adds. |
-| `changed_at` | timestamp | When the store accepted the change, on the database clock, under the partition's lock. An add's is its ingot's time; a tombstone's starts the second-pass delay. |
+| `changed_at` | timestamp | When the store accepted the change, on the database clock, in the partition's turn. A tombstone's starts the second-pass delay. |
 
 `ingot_store_ig`, the live ingots:
 
@@ -388,6 +397,7 @@ its purge deletes them.
 | `partition_uuid`, `seq` | UUID, integer; primary key | The number of the ingot's add, which it references and cascades from. |
 | `ingot_uuid` | UUID | The caller's address. (`partition_uuid`, `ingot_uuid`) is unique, which refuses a UUID a live ingot holds. |
 | `incarnation_uuid` | UUID | The incarnation: unique, and serves reads by incarnation and renewals. |
+| `added_at` | timestamp | When the store accepted the ingot: its add's time, kept on the ingot so that a read of ingots reads one table. |
 | `content_kind`, `content`, `properties` | string, bytes, JSON | The ingot. |
 
 `ingot_store_ps`, the consumers' positions:
@@ -399,8 +409,7 @@ its purge deletes them.
 | `second_seq` | integer | Every tombstone at or below it had its second pass, was set aside, or was recorded before the consumer registered. |
 | `head_seq` | integer | The partition's latest number, as its latest add or deletion told the position. A check keeps `first_seq` at or below it. |
 | `claimable_at` | timestamp, nullable | When a claim may take the position: now while changes wait past it, else when its next second pass or failure comes due, or once a claim's lease and backoff have passed; NULL while nothing waits. (`consumer_name`, `claimable_at`), over the positions with a time, serves claims. |
-| `leased_until` | timestamp, nullable | When the lease of the claim that holds the position ends. An add or deletion leaves a held position's due time to its claim's end. |
-| `attempts_without_progress` | integer | Claims since the position last moved. |
+| `attempts_without_progress` | integer | Claims since a batch last released the position: zero under no claim. An add or deletion leaves the due time of a position with claims as it is. |
 | `claim_generation` | integer | The generation of the claim that holds the position: advanced by each claim and by the end that releases it. |
 
 `ingot_store_fl`, the changes consumers set aside:
@@ -414,33 +423,44 @@ its purge deletes them.
 
 ### Locking
 
-On PostgreSQL the store's locks follow two rules: every write to a partition
-locks the partition's row first, and a position's row is locked before the
-tombstones it passes, which are locked in number order.
+On PostgreSQL every transaction of the store is of one of three kinds, and
+none of them relies on the order in which another takes its locks.
 
-- **Adds, deletions, and purge batches** lock the partition's row in the
-  mode an update takes, so a partition's writes take turns; nothing else
-  writes a partition's changes, so they need no order among the changes they
-  touch. An add or deletion then updates the partition's positions. A
-  deletion finds its ingots with one lookup per UUID, so the planner chooses
-  its plan for one key at a time. The purge locks the row in the writers'
-  mode, not exclusively, so a registration's foreign key checks on the
-  partitions' rows, which take a shared key lock, never wait on it.
-- **Claims** lock the consumer's position that came due first, with `SKIP
-  LOCKED`, and read its changes without locking them. Renewals and ends lock
-  the batch's position alone. An add or deletion that updates a position an
-  end holds waits for it, so an end that releases a position reads every
-  head committed before it, and an add after it makes the position due.
-- **An end that passes tombstones** locks them, in number order, before it
-  deletes the ones every position has passed, as the purge deletes changes
-  in number order. Of two consumers passing a tombstone last at once, the
-  later sees the earlier's position and deletes the tombstone. An
-  unregistration locks the tombstones the consumer still owes the same way
-  first, partition by partition.
-- **Registrations and unregistrations** lock the partitions' table in a mode
-  that a row update conflicts with, and that conflicts with itself: they
-  wait for the adds and deletions in flight, hold off new ones, and take
-  turns with each other.
+- **A turn.** A transaction that locks more than one of a partition's rows
+  updates the partition's row in its first statement, which locks the row
+  until the transaction ends. So at most one of them holds locks on a
+  partition's rows at a time, whichever rows each locks and in whatever
+  order. Adds, deletions, and purge batches take turns. So do the batch
+  ends that write failures or delete tombstones, a claim's count of an
+  attempt on each failure it retries, and the set-aside of a stuck
+  position's change. A drop takes the turn by deleting the row.
+- **One position.** Every other transaction locks one row, a position, in
+  one statement, and waits for nothing while it holds it: a claim's lease,
+  which takes the position that came due first with `SKIP LOCKED`, so it
+  does not wait for that either; a renewal; a batch end that only moves its
+  position; and the release of a position its claim found nothing to
+  deliver through. Each reads without locking.
+- **Every turn at once.** A registration or unregistration locks the
+  partitions' table, as its first lock, in a mode that conflicts with an
+  update or deletion of any of its rows, and with itself. It waits for the
+  turns in flight, holds off new ones, and takes its turn among
+  registrations.
+
+A deadlock is a cycle of transactions that each hold a lock while waiting
+for the next one's. A transaction that holds one position waits for
+nothing, so it is in no cycle. A turn's holder waits only for positions
+that such transactions hold: every other row it locks is its partition's,
+which no other turn's holder locks, or a consumer's row, which it locks in
+a shared mode and only an unregistration locks otherwise. A registration
+or unregistration waits, once it holds its lock, only for positions that
+such transactions hold. So no cycle forms.
+
+One behavior that PostgreSQL's documentation does not state is relied on,
+and tests hold the store to it: an update that leaves a row's foreign key
+columns as they were, of a row another transaction wrote, takes no lock on
+the rows it references. A transaction that holds one position updates it
+once for that reason, since the check of a second update of the row in one
+transaction locks the partition's and the consumer's rows.
 
 On SQLite every write transaction takes the database's write lock at
 `BEGIN`, so writers take turns.
@@ -491,10 +511,15 @@ and the registered consumers are all the store's.
   needs acceptance order relies on.
 - **A failing change is set aside.** A change whose processing fails gets a
   row of its own, retried through its position after a backoff, so the
-  position moves on and one change never holds up its partition. A position
-  whose claims keep ending without moving it sets aside the first change it
-  would deliver, so a change that brings its consumer down holds up its
-  partition only for that many attempts.
+  position moves on and one change never holds up its partition.
+- **A claim after one that never ended takes one change.** A claim that
+  never ends reports nothing, so the store cannot tell which of its changes
+  kept it from ending. Taking one change at a time from then on means that
+  the claims that go on failing to end all hold the same change, and it is
+  the one set aside when they reach the maximum of attempts. A consumer
+  that was only restarted mid-batch pays one small batch. An add or
+  deletion leaves the position to its lease and backoff, so a partition
+  that keeps accepting changes does not hurry the attempts.
 - **Changes have kinds.** The changes of both kinds share a table, so one
   primary key makes their numbers unique across kinds, and a position reads
   one sequence. A table per kind of change would leave the shared numbering
@@ -504,22 +529,32 @@ and the registered consumers are all the store's.
   beside the changes, keyed by their adds' numbers. Every column of both
   tables is required, and reads of ingots name no kind. Each add costs a
   second row, and the database does not require an add's ingot: the add
-  writes both in one transaction.
+  writes both in one transaction. An ingot carries what a read of it
+  returns, its incarnation and its time among them, so reads never join the
+  changes.
 - **A partition's writes take turns.** The counter's lock orders a
   partition's changes as they commit, so no number is passed by a later
-  commit, a position can pass a number knowing nothing will appear behind
-  it, and the changes need no lock order of their own. Concurrent adds to
-  one partition run one at a time, which a partition's usual rate of writes
-  leaves far from binding. A write that stalls holds up its partition's
-  writes, not its reads or other partitions.
+  commit, and a position can pass a number knowing nothing will appear
+  behind it. Concurrent adds to one partition run one at a time, which a
+  partition's usual rate of writes leaves far from binding. A write that
+  stalls holds up its partition's writes, not its reads or other partitions.
+- **No lock order between transactions.** A position is locked by its
+  consumer's claims, renewals, and ends, and by every add and deletion of
+  its partition, which also lock changes and failures; so an agreed order
+  among those rows would be a rule each of those transactions has to keep,
+  with nothing to refuse one that stops keeping it. Instead a transaction
+  that locks more than one row takes the partition's turn first, and the
+  others lock one position and wait for nothing. The turn costs a batch end
+  a statement only where it writes failures or deletes tombstones, and the
+  common claim, renewal, and end stay one write to one row.
 - **A batch holds one position's changes.** A batch of one partition is
   checked for liveness once and written through one partition's handles.
   Ending it moves the position past the prefix the batch has ended, so a
   batch ended in parts makes progress as it goes.
 - **A claim takes the position that came due first.** A position comes due
   when changes arrive past it, and again when its batch ends with more
-  waiting, so the partitions with work take turns in the order they came
-  due, and a bulk import's partition takes its turns among the others'.
+  waiting, so the partitions with work are claimed in rotation, in the order
+  they came due, and a bulk import's partition is claimed among the others.
 - **The second pass is due a delay after the deletion.** The writes it
   guards against began before the deletion committed, so the delay bounds
   them from the deletion, whenever each consumer's first pass ran. One delay
@@ -530,9 +565,11 @@ and the registered consumers are all the store's.
   partition holds far more, and a prepared statement's generic plan cannot
   see which partition it serves. So a claim searches positions, which stay,
   by consumer and due time; it reads a partition's changes by numbers
-  bounded by the position; renewals and ends find the batch's position by
-  its key; reads and the deletion of adds find ingots and changes by
-  incarnation alone; and the purge walks a partition's changes by number.
+  bounded by the position, and finds the next change past numbers whose
+  changes are gone by the partition and the number; renewals and ends find
+  the batch's position by its key; reads and the deletion of adds find
+  ingots and changes by incarnation alone; and the purge walks a
+  partition's changes by number.
   Ingot UUIDs are the caller's, unique within a partition alone, so a lookup
   of them looks each key up within the partition by itself, and shares the
   segment store's exception for a partition the planner estimates at one
@@ -612,6 +649,29 @@ and the registered consumers are all the store's.
   history and de-duplication do. Claims would name a finished condition,
   whose statistics can record nothing pending as a table's can record it
   empty, and each job would be written twice more.
+- **Every claim, renewal, and end taking the partition's turn.** One rule
+  for every transaction, but each step of each batch would cost a statement
+  more, and a partition's claims and renewals would wait in line with its
+  adds.
+- **Setting aside the first change of a batch whose claims never end.** A
+  batch holds many changes, and the first is the cause no more often than
+  any other, so changes that were never at fault would be set aside one
+  after another until the one at fault came first.
+- **Setting aside every change of such a batch**, as a job row per change
+  would count each claim's attempt on each. The partition moves on after one
+  round of attempts, with every change that shared the batch set aside.
+- **One change per claim until the position is past the whole batch that
+  never ended.** A change at fault late in the batch would be reached with
+  fewer claims that never end, for a column more on each position, and a
+  consumer restarted mid-batch would work through the batch one change at a
+  time.
+- **A limit on the positions one claim releases with nothing to deliver.**
+  The claim would answer that nothing is claimable while positions were
+  due.
+- **The ingot's time read from its add.** The time would be kept once, and
+  every read of ingots would join the changes. On PostgreSQL 18, with a
+  million ingots in memory, a read of 100 ingots took 0.96 ms with the join
+  and 0.76 ms without, and a read of 10 took 0.45 ms and 0.41 ms.
 - **A single pass after the delay.** Cheaper by a pass, but every
   deletion's derived data would stay in consumers' stores for the whole
   delay, not only a write that was in flight.
@@ -634,7 +694,10 @@ and the registered consumers are all the store's.
   tells one position per consumer. Each deletion costs a tombstone, which
   each consumer passes twice.
 - Writes to one partition take turns, and so do a partition's batches for
-  one consumer.
+  one consumer. A batch end that writes failures or deletes tombstones takes
+  its partition's turn among the writes.
+- After a claim that never ended, its position's next claim holds one
+  change.
 - Every read of a consumer includes one read of its hits' incarnations.
 - Registering a consumer holds off the store's writes while it creates a
   position in each partition with changes; the consumer then walks every
