@@ -5,6 +5,7 @@ import re
 from datetime import timedelta
 from enum import Enum
 from typing import ClassVar, Self, cast
+from urllib.parse import urlparse
 
 import yaml
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
@@ -189,6 +190,49 @@ class ApiKeyMixin(BaseModel, WithValueFromEnv):
         """Resolve environment variable references in the API key."""
         v = cls._resolve_env(v)
         return SecretStr(v) if isinstance(v, str) else v
+
+
+class AzureOpenAIMixin(BaseModel, WithValueFromEnv):
+    """
+    Mixin for configurations that call a model deployed on Azure OpenAI.
+
+    Requests go to the OpenAI v1 API under `endpoint`. With `api_key` unset,
+    they authenticate with Microsoft Entra ID instead of a key.
+    """
+
+    endpoint: str = Field(
+        ...,
+        description="Endpoint of the Azure OpenAI or Azure AI Foundry resource, "
+        "such as `https://my-resource.openai.azure.com`, or of a gateway in "
+        "front of it. Requests go to `<endpoint>/openai/v1/`. Can reference an "
+        "environment variable using $ENV_NAME syntax.",
+    )
+    api_key: SecretStr | None = Field(
+        default=None,
+        description="API key of the resource. When unset, requests authenticate "
+        "with Microsoft Entra ID through azure-identity's DefaultAzureCredential, "
+        "which needs the `azure` extra. Can reference an environment variable "
+        "using $ENV_NAME syntax.",
+    )
+
+    @field_validator("endpoint", mode="before")
+    @classmethod
+    def resolve_endpoint(cls, v: str) -> str:
+        """Resolve environment variable references and check the URL."""
+        v = cls._resolve_env(v)
+        parsed_url = urlparse(v)
+        if parsed_url.scheme not in ("http", "https") or not parsed_url.netloc:
+            raise ValueError(f"Invalid Azure OpenAI endpoint: endpoint={v}")
+        return v
+
+    @field_validator("api_key", mode="before")
+    @classmethod
+    def resolve_api_key(cls, v: SecretStr | str | None) -> SecretStr | None:
+        """Resolve environment variable references; an empty key means none."""
+        if v is None:
+            return None
+        v = cls._resolve_env(v)
+        return SecretStr(v) if v else None
 
 
 class YamlSerializableMixin(BaseModel):

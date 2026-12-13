@@ -36,6 +36,8 @@ class LanguageModelManager(BaseResourceManager[LanguageModel]):
         return (
             name in self.conf.openai_responses_language_model_confs
             or name in self.conf.openai_chat_completions_language_model_confs
+            or name in self.conf.azure_openai_responses_language_model_confs
+            or name in self.conf.azure_openai_chat_completions_language_model_confs
             or name in self.conf.amazon_bedrock_language_model_confs
             or name in self.conf.litellm_language_model_confs
         )
@@ -49,6 +51,8 @@ class LanguageModelManager(BaseResourceManager[LanguageModel]):
         names = set()
         names.update(self.conf.openai_responses_language_model_confs)
         names.update(self.conf.openai_chat_completions_language_model_confs)
+        names.update(self.conf.azure_openai_responses_language_model_confs)
+        names.update(self.conf.azure_openai_chat_completions_language_model_confs)
         names.update(self.conf.amazon_bedrock_language_model_confs)
         names.update(self.conf.litellm_language_model_confs)
         return names
@@ -78,6 +82,12 @@ class LanguageModelManager(BaseResourceManager[LanguageModel]):
             removed = True
         if name in self.conf.openai_chat_completions_language_model_confs:
             del self.conf.openai_chat_completions_language_model_confs[name]
+            removed = True
+        if name in self.conf.azure_openai_responses_language_model_confs:
+            del self.conf.azure_openai_responses_language_model_confs[name]
+            removed = True
+        if name in self.conf.azure_openai_chat_completions_language_model_confs:
+            del self.conf.azure_openai_chat_completions_language_model_confs[name]
             removed = True
         if name in self.conf.amazon_bedrock_language_model_confs:
             del self.conf.amazon_bedrock_language_model_confs[name]
@@ -158,6 +168,10 @@ class LanguageModelManager(BaseResourceManager[LanguageModel]):
             ret = self._build_openai_responses_language_model(name)
         elif name in self.conf.openai_chat_completions_language_model_confs:
             ret = self._build_openai_chat_completions_language_model(name)
+        elif name in self.conf.azure_openai_responses_language_model_confs:
+            ret = self._build_azure_openai_responses_language_model(name)
+        elif name in self.conf.azure_openai_chat_completions_language_model_confs:
+            ret = self._build_azure_openai_chat_completions_language_model(name)
         elif name in self.conf.amazon_bedrock_language_model_confs:
             ret = self._build_amazon_bedrock_language_model(name)
         elif name in self.conf.litellm_language_model_confs:
@@ -215,6 +229,52 @@ class LanguageModelManager(BaseResourceManager[LanguageModel]):
                 client=openai.AsyncOpenAI(
                     api_key=api_key,
                     base_url=conf.base_url,
+                ),
+                model=conf.model,
+                max_retry_interval_seconds=conf.max_retry_interval_seconds,
+                metrics_factory=conf.get_metrics_factory(),
+            ),
+        )
+
+    def _build_azure_openai_responses_language_model(self, name: str) -> LanguageModel:
+        from memmachine_server.common.azure_openai_client import (
+            build_azure_openai_client,
+        )
+        from memmachine_server.common.language_model.openai_responses_language_model import (
+            OpenAIResponsesLanguageModel,
+            OpenAIResponsesLanguageModelParams,
+        )
+
+        conf = self.conf.azure_openai_responses_language_model_confs[name]
+
+        return OpenAIResponsesLanguageModel(
+            OpenAIResponsesLanguageModelParams(
+                client=build_azure_openai_client(
+                    conf, f"Azure OpenAI language model '{name}'"
+                ),
+                model=conf.model,
+                max_retry_interval_seconds=conf.max_retry_interval_seconds,
+                metrics_factory=conf.get_metrics_factory(),
+            ),
+        )
+
+    def _build_azure_openai_chat_completions_language_model(
+        self, name: str
+    ) -> LanguageModel:
+        from memmachine_server.common.azure_openai_client import (
+            build_azure_openai_client,
+        )
+        from memmachine_server.common.language_model.openai_chat_completions_language_model import (
+            OpenAIChatCompletionsLanguageModel,
+            OpenAIChatCompletionsLanguageModelParams,
+        )
+
+        conf = self.conf.azure_openai_chat_completions_language_model_confs[name]
+
+        return OpenAIChatCompletionsLanguageModel(
+            OpenAIChatCompletionsLanguageModelParams(
+                client=build_azure_openai_client(
+                    conf, f"Azure OpenAI language model '{name}'"
                 ),
                 model=conf.model,
                 max_retry_interval_seconds=conf.max_retry_interval_seconds,
