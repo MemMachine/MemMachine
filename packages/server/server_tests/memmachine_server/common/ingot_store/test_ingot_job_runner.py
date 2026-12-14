@@ -33,8 +33,8 @@ class _Consumer(IngotConsumer):
     Records each call.
 
     While `error` is set, every call raises it, and while `delete_error` is
-    set, every delete call. `failing` names the incarnations whose processing
-    it reports as failed. `during_add` runs inside each add, before the
+    set, every delete call. `failing` names the incarnations whose jobs it
+    reports as failed. `during_add` runs inside each add, before the
     renewal.
     """
 
@@ -78,7 +78,11 @@ class _Consumer(IngotConsumer):
         self.deleted.append(
             (partition_uuid, [(job.incarnation_uuid, job.second_pass) for job in jobs])
         )
-        return {}
+        return {
+            job.incarnation_uuid: RuntimeError("this job failed")
+            for job in jobs
+            if job.incarnation_uuid in self.failing
+        }
 
 
 async def _setup(
@@ -201,20 +205,44 @@ async def test_the_records_a_consumer_reports_failed_are_retried(sqlalchemy_engi
 
 
 @pytest.mark.asyncio
-async def test_a_batch_whose_consumer_raises_is_failed_and_retried(sqlalchemy_engine):
+async def test_a_batch_whose_call_raises_is_left_unfinished(sqlalchemy_engine):
     store, partition, consumer, runner = await _setup(sqlalchemy_engine)
     records = await partition.add([_ingot(), _ingot()])
-    consumer.error = RuntimeError("the embedder refused")
+    consumer.error = RuntimeError("the embedder is down")
 
-    with pytest.raises(RuntimeError, match="the embedder refused") as raised:
+    with pytest.raises(RuntimeError, match="the embedder is down"):
         await runner.run_jobs()
-    assert "attempt 1" in raised.value.__notes__[0]
+
+    # Nothing is set aside, and the batch stays claimed.
+    assert await _count(store, FailureRow) == 0
     assert not await runner.run_jobs()
 
+    # Once its lease and backoff have passed, its records run again, one at
+    # first.
     consumer.error = None
     await _make_claimable(store)
     assert await runner.run_jobs()
-    assert set(consumer.added[-1][1]) == {record.incarnation_uuid for record in records}
+    assert consumer.added[-1][1] == [records[0].incarnation_uuid]
+    assert await runner.run_jobs()
+    assert consumer.added[-1][1] == [records[1].incarnation_uuid]
+
+
+@pytest.mark.asyncio
+async def test_a_batch_whose_every_record_is_reported_failed_is_left_unfinished(
+    sqlalchemy_engine,
+):
+    store, partition, consumer, runner = await _setup(sqlalchemy_engine)
+    records = await partition.add([_ingot(), _ingot()])
+    consumer.failing = {record.incarnation_uuid for record in records}
+
+    assert await runner.run_jobs()
+
+    assert await _count(store, FailureRow) == 0
+    assert not await runner.run_jobs()
+    consumer.failing = set()
+    await _make_claimable(store)
+    assert await runner.run_jobs()
+    assert consumer.added[-1][1] == [records[0].incarnation_uuid]
 
 
 @pytest.mark.asyncio
@@ -260,17 +288,17 @@ async def test_a_batch_of_delete_jobs_runs_its_two_passes(sqlalchemy_engine):
 
 
 @pytest.mark.asyncio
-async def test_a_batch_of_delete_jobs_whose_consumer_raises_is_failed(
+async def test_a_batch_of_delete_jobs_whose_call_raises_is_left_unfinished(
     sqlalchemy_engine,
 ):
     store, partition, consumer, runner = await _setup(sqlalchemy_engine)
     [record] = await partition.add([_ingot()])
     await partition.delete([record.ingot.ingot_uuid])
-    consumer.error = RuntimeError("the vector store refused")
+    consumer.error = RuntimeError("the vector store is down")
 
-    with pytest.raises(RuntimeError, match="the vector store refused") as raised:
+    with pytest.raises(RuntimeError, match="the vector store is down"):
         await runner.run_jobs()
-    assert "First pass" in raised.value.__notes__[0]
+    assert await _count(store, FailureRow) == 0
     assert not await runner.run_jobs()
 
     consumer.error = None
@@ -279,6 +307,29 @@ async def test_a_batch_of_delete_jobs_whose_consumer_raises_is_failed(
     assert consumer.deleted == [
         (partition._partition_uuid, [(record.incarnation_uuid, False)])
     ]
+    assert await _tombstones(store) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_batch_whose_every_delete_job_is_reported_failed_is_left_unfinished(
+    sqlalchemy_engine,
+):
+    store, partition, consumer, runner = await _setup(sqlalchemy_engine)
+    [record] = await partition.add([_ingot()])
+    await partition.delete([record.ingot.ingot_uuid])
+    consumer.failing = {record.incarnation_uuid}
+
+    assert await runner.run_jobs()
+
+    assert await _count(store, FailureRow) == 0
+    assert not await runner.run_jobs()
+    consumer.failing = set()
+    await _make_claimable(store)
+    assert await runner.run_jobs()
+    assert consumer.deleted[-1] == (
+        partition._partition_uuid,
+        [(record.incarnation_uuid, False)],
+    )
     assert await _tombstones(store) == 1
 
 
@@ -311,7 +362,8 @@ async def test_a_batch_whose_deletions_raise_still_runs_its_adds(sqlalchemy_engi
         await runner.run_jobs()
 
     assert [added for _, added, _ in consumer.added] == [[kept.incarnation_uuid]]
-    # The deletion's first pass failed and waits out its backoff.
+    # The deletion's first pass is set aside nowhere, and stays claimed.
+    assert await _count(store, FailureRow) == 0
     assert not await runner.run_jobs()
     consumer.delete_error = None
     await _make_claimable(store)

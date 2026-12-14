@@ -380,13 +380,13 @@ class SQLAlchemyIngotStoreParams(BaseModel):
             The most bytes of ingots an add holds (default: 16777216).
         max_claim_attempts (int):
             The most claims of a change since its last pass, after which no
-            claim takes it (default: 10).
+            claim takes it (default: 30).
         base_claim_retry_backoff_seconds (int):
             Seconds before a change is claimable again after a failed claim,
             or after the lease of a claim never ended, doubled for each
             further attempt (default: 30).
         max_claim_retry_backoff_seconds (int):
-            The longest the claim retry backoff grows to (default: 86400).
+            The longest the claim retry backoff grows to (default: 3600).
         purge_max_rows (int):
             The most changes a purge call finds and deletes. Each change's
             ingot and failures are deleted with it by cascade (default:
@@ -438,7 +438,7 @@ class SQLAlchemyIngotStoreParams(BaseModel):
         description="The most bytes of ingots an add holds",
     )
     max_claim_attempts: int = Field(
-        10,
+        30,
         gt=0,
         description=(
             "The most claims of a change since its last pass, after which no "
@@ -455,7 +455,7 @@ class SQLAlchemyIngotStoreParams(BaseModel):
         ),
     )
     max_claim_retry_backoff_seconds: int = Field(
-        86400, gt=0, description="The longest the claim retry backoff grows to"
+        3600, gt=0, description="The longest the claim retry backoff grows to"
     )
     purge_max_rows: int = Field(
         10_000,

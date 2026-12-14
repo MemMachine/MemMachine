@@ -22,6 +22,11 @@ class IngotConsumer(ABC):
     method is safe to repeat and to run on several processes at once. A
     job's partition may have been deleted, since a partition's jobs run until
     its purge deletes them.
+
+    A job that fails while another job of its call succeeds is retried apart
+    from its partition's other jobs, which go on. The jobs of a call in which
+    none succeeded are run again later, one at a time at first, before any
+    later job of their partition.
     """
 
     @abstractmethod
