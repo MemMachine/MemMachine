@@ -310,6 +310,29 @@ class TestPersistence:
         assert not (tmp_path / "test.idx.tmp").exists()
 
     @pytest.mark.asyncio
+    async def test_a_failed_save_keeps_the_previous_index(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        engine = USearchVectorSearchEngine(
+            num_dimensions=NDIM, similarity_metric=SimilarityMetric.COSINE
+        )
+        await engine.add({1: _normalize([1, 0, 0])})
+        path = tmp_path / "test.idx"
+        await engine.save(path)
+        previous_index = path.read_bytes()
+
+        def write_half_then_fail(file_path: Path) -> None:
+            file_path.write_bytes(previous_index[: len(previous_index) // 2])
+            raise RuntimeError("Failed to serialize into stream")
+
+        monkeypatch.setattr(engine._index, "save", write_half_then_fail)
+        with pytest.raises(RuntimeError, match="Failed to serialize into stream"):
+            await engine.save(path)
+
+        assert path.read_bytes() == previous_index
+        assert not (tmp_path / "test.idx.tmp").exists()
+
+    @pytest.mark.asyncio
     async def test_load_clears_stale_temp_file(self, tmp_path: Path):
         engine = USearchVectorSearchEngine(
             num_dimensions=NDIM, similarity_metric=SimilarityMetric.COSINE
