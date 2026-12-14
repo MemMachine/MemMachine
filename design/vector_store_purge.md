@@ -43,10 +43,13 @@ A tombstone becomes *due* once the partition namespace's
   [consistency](vector_store_consistency.md)): at most `common.gracefulTime`
   (5 s by default) on Milvus at Bounded. The retention exceeds that delay too,
   so a round, which runs after the retention, proves the partition empty when
-  it finds nothing. Replicated Qdrant states no delay, so on it a round that
-  finds nothing proves only the replica it read empty. A round that lists
-  records an earlier round deleted, before the deletion is reflected, deletes
-  them again: a repeated round, never a wrong result.
+  it finds nothing, unless the store is a replicated Qdrant. Replicated Qdrant
+  states no delay, so on it a round that finds nothing proves only the replica
+  it read empty, and completes the purge while another replica can keep
+  records of the partition: they stay in a deleted partition no handle reads,
+  leaked storage, never a wrong result. A round that lists records an earlier
+  round deleted, before the deletion is reflected, deletes them again: a
+  repeated round, never a wrong result.
 - **The retention decides nothing about validity.** A stale write is
   reported by its owner's check after it; the retention only has to outlast
   any write in flight. A write that lands after its tombstone is gone stays
@@ -316,6 +319,8 @@ Measured 2026-10-06 on AC power, against PostgreSQL in a container capped at
 
 - Deleted records stay in the backend at least the retention: storage is
   reclaimed a day after deletion by default.
+- On replicated Qdrant, a purge can complete while a replica its last round did
+  not read keeps records of the partition, and nothing reclaims them.
 - An operator watches for repeated retry warnings and failed rounds' errors.
   A tombstone whose rounds keep failing keeps its records until the cause is
   fixed, and the next round after that purges them.

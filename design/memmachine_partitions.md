@@ -188,6 +188,14 @@ Deciding that a pending partition was abandoned is left to the caller, who
 deletes the partition and can then create it again. The drop that completes the
 deleted partition's purge rounds deletes its record, if one was written.
 
+Event memory creates its partitions in the same three steps, so an event memory
+partition that a request creates for a live partition stays pending in the same
+cases. The partition stays live, and a get request reports it live, but every
+later request that opens its long-term memory waits and tries again a bounded
+number of times, then raises `PartitionPendingError`. The caller can delete the
+partition, with its data, and create it again; the deleted partition's purge
+rounds delete its event memory partition by name, pending or live.
+
 An add, or a search of episodic memory, under a name that no partition has
 creates the partition in the same three steps, with the deployment's default
 configuration. When another creation has the name pending, the add or search
