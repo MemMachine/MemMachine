@@ -68,7 +68,7 @@ class IngotConsumer(ABC):
         Remove what the consumer keeps for deleted incarnations, as its own policy decides.
 
         A job's first pass runs right after the deletion, and its second
-        once the store's second-pass delay has passed since the first, to
+        once the store's second-pass delay has passed since the deletion, to
         remove what writes in flight at the first pass added.
 
         Args:
