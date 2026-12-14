@@ -108,8 +108,17 @@ async def test_client_error_wrapped(reranker, client):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("error_type", [httpx.ReadError, httpx.WriteError])
-async def test_request_is_sent_once_more_when_the_connection_drops(error_type, caplog):
+@pytest.mark.parametrize(
+    "error",
+    [
+        # The API reset the connection. httpx gives this error no message.
+        httpx.ReadError(""),
+        # The API closed the connection.
+        httpx.RemoteProtocolError("Server disconnected without sending a response."),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+async def test_request_is_sent_once_more_when_the_connection_drops(error, caplog):
     client = stub_client(relevance_scores=[0.2, 0.9])
     answer = client.rerank.side_effect
     calls = 0
@@ -118,7 +127,7 @@ async def test_request_is_sent_once_more_when_the_connection_drops(error_type, c
         nonlocal calls
         calls += 1
         if calls == 1:
-            raise error_type("connection reset by peer")
+            raise error
         return await answer(**kwargs)
 
     client.rerank.side_effect = drop_the_first_request
@@ -146,31 +155,39 @@ async def test_request_is_sent_once_more_when_the_connection_drops(error_type, c
         "request_options": {"additional_body_parameters": additional_body_parameters},
     }
     assert second_request == first_request
-    assert f"after the connection dropped with {error_type.__name__}" in caplog.text
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == CohereReranker.__module__
+    ] == [
+        (
+            "Retrying rerank with Cohere model rerank-v3.5 once "
+            f"after the connection dropped with {type(error).__name__}"
+        )
+    ]
 
 
 @pytest.mark.asyncio
 async def test_gives_up_when_the_connection_drops_again(reranker, client):
     client.rerank.side_effect = [
         httpx.ReadError("first drop"),
-        httpx.WriteError("second drop"),
+        httpx.RemoteProtocolError("second drop"),
     ]
 
     with pytest.raises(
-        ExternalServiceAPIError, match="due to WriteError: second drop"
+        ExternalServiceAPIError, match="due to RemoteProtocolError: second drop"
     ) as exc_info:
         await reranker.score("query", ["a"])
 
     assert client.rerank.await_count == 2
-    assert isinstance(exc_info.value.__cause__, httpx.WriteError)
+    assert isinstance(exc_info.value.__cause__, httpx.RemoteProtocolError)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "error",
     [
-        # Cohere's client retries these two itself since version 6.0.0.
-        httpx.RemoteProtocolError("Server disconnected without sending a response."),
+        # Not a dropped connection: the request was never sent.
         httpx.ConnectError("Connection refused"),
         # A slow API would hold the search twice as long.
         httpx.ReadTimeout("timed out"),
@@ -390,7 +407,7 @@ def fake_rerank_api(
     """Transport that records each request and answers like the rerank API.
 
     The first dropped_requests requests fail with ReadError, as on a
-    connection that the API has closed.
+    connection that the API has reset.
     """
 
     def handle(request: httpx.Request) -> httpx.Response:
@@ -519,6 +536,6 @@ async def test_sdk_request_is_sent_at_most_twice_when_the_connection_keeps_dropp
         with pytest.raises(ExternalServiceAPIError, match="due to ReadError"):
             await reranker.score("query", ["a", "b"])
 
-    # Cohere's client doesn't retry a dropped connection itself, so the two
-    # requests are the reranker's.
+    # Cohere's client doesn't retry a ReadError itself, so the two requests
+    # are the reranker's.
     assert len(requests) == 2

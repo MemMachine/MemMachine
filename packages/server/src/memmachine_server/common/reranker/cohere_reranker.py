@@ -12,12 +12,11 @@ from .reranker import Reranker
 
 logger = logging.getLogger(__name__)
 
-# The errors raised when a connection breaks while a request is sent or its
-# response read, as when the rerank API closes an idle pooled connection just
-# as a request is sent on it. Cohere's client doesn't retry them. It retries
-# ConnectError and RemoteProtocolError itself since version 6.0.0, so those
-# aren't retried here.
-_CONNECTION_DROPPED_ERRORS = (httpx.ReadError, httpx.WriteError)
+# The errors a request gets when its connection breaks before the whole
+# response is read, as when the rerank API closes an idle pooled connection
+# just as a request is sent on it: httpx raises ReadError if the API resets
+# the connection, and RemoteProtocolError if it closes it cleanly.
+_CONNECTION_DROPPED_ERRORS = (httpx.ReadError, httpx.RemoteProtocolError)
 
 
 class CohereRerankerParams(BaseModel):
@@ -97,10 +96,9 @@ class CohereReranker(Reranker):
                 # connection.
                 logger.info(
                     "Retrying rerank with Cohere model %s once "
-                    "after the connection dropped with %s: %s",
+                    "after the connection dropped with %s",
                     self._model,
                     type(e).__name__,
-                    e,
                 )
                 response = await self._send_rerank_request(query, documents)
         except Exception as e:
