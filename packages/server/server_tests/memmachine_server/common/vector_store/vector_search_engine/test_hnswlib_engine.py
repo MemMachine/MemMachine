@@ -3,6 +3,7 @@
 import math
 import os
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -317,6 +318,20 @@ class TestSearchDot:
 # -- Persistence --
 
 
+class _ShortWritingIndex:
+    """An hnswlib index whose save ends early without raising, as on a full disk."""
+
+    def __init__(self, index: Any) -> None:
+        self._index = index
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._index, name)
+
+    def save_index(self, path_to_index: str) -> None:
+        self._index.save_index(path_to_index)
+        os.truncate(path_to_index, self._index.index_file_size() // 2)
+
+
 class TestPersistence:
     @pytest.mark.asyncio
     async def test_save_and_load(self, tmp_path: Path):
@@ -374,6 +389,26 @@ class TestPersistence:
         await engine.save(path)
 
         assert path.exists()
+        assert not (tmp_path / "test.hnswlib.tmp").exists()
+
+    @pytest.mark.asyncio
+    async def test_a_short_write_fails_the_save_and_keeps_the_previous_index(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        engine = HnswlibVectorSearchEngine(
+            num_dimensions=NDIM, similarity_metric=SimilarityMetric.COSINE
+        )
+        await engine.add({1: _normalize([1, 0, 0])})
+        path = tmp_path / "test.hnswlib"
+        await engine.save(path)
+        previous_index = path.read_bytes()
+
+        await engine.add({2: _normalize([0, 1, 0])})
+        monkeypatch.setattr(engine, "_index", _ShortWritingIndex(engine._index))
+        with pytest.raises(RuntimeError, match="hnswlib wrote"):
+            await engine.save(path)
+
+        assert path.read_bytes() == previous_index
         assert not (tmp_path / "test.hnswlib.tmp").exists()
 
     @pytest.mark.asyncio

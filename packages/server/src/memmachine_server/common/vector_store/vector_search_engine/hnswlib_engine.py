@@ -303,6 +303,15 @@ class HnswlibVectorSearchEngine(VectorSearchEngine):
         with index_file_replacement(path) as index_temp_file_path:
             # hnswlib takes a path only as a str.
             self._index.save_index(str(index_temp_file_path))
+            # hnswlib does not report a failed write: on a full disk,
+            # `save_index` returns after writing part of the file.
+            saved_size = index_temp_file_path.stat().st_size
+            expected_size = self._index.index_file_size()
+            if saved_size != expected_size:
+                raise RuntimeError(
+                    f"hnswlib wrote {saved_size} of {expected_size} bytes to "
+                    f"{index_temp_file_path}"
+                )
         # Reconcile _known_labels with hnswlib's label_lookup_.
         if self._allow_replace_deleted:
             self._known_labels = {int(k) for k in self._index.get_ids_list()}
