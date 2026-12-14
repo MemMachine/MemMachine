@@ -51,6 +51,9 @@ previous index at `path`. A failure in the fourth leaves the new index at
 `path` and fails the save, so the store trims nothing. A load removes a temp
 file that a crash left behind, and the next save replaces it.
 
+The previous index stays at `path` until the rename, so a save needs free
+space for a second copy of the index.
+
 hnswlib does not report a failed write: on a full disk its save returns after
 writing part of the file. The hnswlib engine compares the temp file's size
 with the size hnswlib computes for the index, and fails the save when they
