@@ -332,7 +332,10 @@ class IngotStore(PartitionedStore):
         job, so a job that keeps its claims from ending runs out of attempts
         alone. A deleted partition's jobs are claimed like any other until the
         partition's purge deletes them. A claim holds its jobs for
-        `lease_seconds`. Safe to call from several processes at once.
+        `lease_seconds`. An implementation may pass over a partition while
+        another operation writes it, so a claim made then may return None
+        with that partition's jobs still claimable. Safe to call from several
+        processes at once.
 
         Args:
             consumer_name (str):

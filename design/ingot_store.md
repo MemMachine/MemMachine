@@ -250,8 +250,9 @@ change the position is owed. A position's window comes in number order, so a
 consumer gets a partition's changes in the order the partition accepted
 them. A claim takes one partition's changes. A held position is not claimed
 again until its batch ends or its lease and backoff pass, whatever the
-partition accepts meanwhile, and claims running at once take different
-positions. A position released with changes still waiting past it comes due
+partition accepts meanwhile. A claim passes over a partition that another
+transaction is writing, so claims running at once take different
+partitions' positions. A position released with changes still waiting past it comes due
 at once, behind the positions that came due before it, so the partitions
 with work are claimed in rotation. The runner hands the consumer the batch's
 delete jobs, then its records and a renewal; it completes the jobs the
@@ -423,44 +424,30 @@ its purge deletes them.
 
 ### Locking
 
-On PostgreSQL every transaction of the store is of one of three kinds, and
-none of them relies on the order in which another takes its locks.
+On PostgreSQL every transaction that writes a partition's rows takes the
+partition's *turn* first: its first statement updates the partition's row,
+which locks the row until the transaction ends. So one transaction at a
+time holds locks on a partition's rows, whichever rows it locks and in
+whatever order, and none relies on the order in which another takes its
+locks.
 
-- **A turn.** A transaction that locks more than one of a partition's rows
-  updates the partition's row in its first statement, which locks the row
-  until the transaction ends. So at most one of them holds locks on a
-  partition's rows at a time, whichever rows each locks and in whatever
-  order. Adds, deletions, and purge batches take turns. So do the batch
-  ends that write failures or delete tombstones, a claim's count of an
-  attempt on each failure it retries, and the set-aside of a stuck
-  position's change. A drop takes the turn by deleting the row.
-- **One position.** Every other transaction locks one row, a position, in
-  one statement, and waits for nothing while it holds it: a claim's lease,
-  which takes the position that came due first with `SKIP LOCKED`, so it
-  does not wait for that either; a renewal; a batch end that only moves its
-  position; and the release of a position its claim found nothing to
-  deliver through. Each reads without locking.
-- **Every turn at once.** A registration or unregistration locks the
-  partitions' table, as its first lock, in a mode that conflicts with an
-  update or deletion of any of its rows, and with itself. It waits for the
-  turns in flight, holds off new ones, and takes its turn among
-  registrations.
+- **Adds, deletions, purge batches, renewals, and batch ends** wait for
+  their partition's turn. A drop takes the turn by deleting the row.
+- **A claim** takes the turn of the first due position's partition whose
+  turn is free, and passes over the partitions whose turns are taken. So
+  claims running at once take different partitions, and a claim waits for
+  no turn.
+- **A registration or unregistration** takes every partition's turn at
+  once: it locks the partitions' table, as its first lock, in a mode that
+  conflicts with an update or deletion of any of its rows, and with itself.
+  It waits for the turns in flight and holds off new ones.
 
 A deadlock is a cycle of transactions that each hold a lock while waiting
-for the next one's. A transaction that holds one position waits for
-nothing, so it is in no cycle. A turn's holder waits only for positions
-that such transactions hold: every other row it locks is its partition's,
-which no other turn's holder locks, or a consumer's row, which it locks in
-a shared mode and only an unregistration locks otherwise. A registration
-or unregistration waits, once it holds its lock, only for positions that
-such transactions hold. So no cycle forms.
-
-One behavior that PostgreSQL's documentation does not state is relied on,
-and tests hold the store to it: an update that leaves a row's foreign key
-columns as they were, of a row another transaction wrote, takes no lock on
-the rows it references. A transaction that holds one position updates it
-once for that reason, since the check of a second update of the row in one
-transaction locks the partition's and the consumer's rows.
+for the next one's. A transaction waits for its turn holding no lock. Once
+it has the turn, every row it locks is its partition's, which no other
+transaction locks meanwhile, or a consumer's row, which it locks in a
+shared mode and only an unregistration locks otherwise. So a transaction
+that holds a lock waits for none, and no cycle forms.
 
 On SQLite every write transaction takes the database's write lock at
 `BEGIN`, so writers take turns.
@@ -538,15 +525,16 @@ and the registered consumers are all the store's.
   behind it. Concurrent adds to one partition run one at a time, which a
   partition's usual rate of writes leaves far from binding. A write that
   stalls holds up its partition's writes, not its reads or other partitions.
-- **No lock order between transactions.** A position is locked by its
-  consumer's claims, renewals, and ends, and by every add and deletion of
-  its partition, which also lock changes and failures; so an agreed order
-  among those rows would be a rule each of those transactions has to keep,
-  with nothing to refuse one that stops keeping it. Instead a transaction
-  that locks more than one row takes the partition's turn first, and the
-  others lock one position and wait for nothing. The turn costs a batch end
-  a statement only where it writes failures or deletes tombstones, and the
-  common claim, renewal, and end stay one write to one row.
+- **One locking rule.** Every transaction that writes a partition's rows
+  takes the partition's turn first, so ruling out deadlocks needs no account
+  of which rows each transaction locks, or in what order. The rule
+  costs each claim, renewal, and batch end a statement, and puts each
+  consumer's batches of a partition in line with the partition's writes;
+  other partitions are unaffected, and a consumer's own work on a batch runs
+  outside any turn. A claim passes over a partition whose turn is taken
+  instead of waiting for it, so claimers spread over the partitions with
+  work. On PostgreSQL 18, with four writers adding to one partition without
+  pause, claims delivered 98.8% of the ingots while the writes went on.
 - **A batch holds one position's changes.** A batch of one partition is
   checked for liveness once and written through one partition's handles.
   Ending it moves the position past the prefix the batch has ended, so a
@@ -649,10 +637,17 @@ and the registered consumers are all the store's.
   history and de-duplication do. Claims would name a finished condition,
   whose statistics can record nothing pending as a table's can record it
   empty, and each job would be written twice more.
-- **Every claim, renewal, and end taking the partition's turn.** One rule
-  for every transaction, but each step of each batch would cost a statement
-  more, and a partition's claims and renewals would wait in line with its
-  adds.
+- **An agreed order in which transactions lock positions, failures, and
+  changes.** Each transaction would have to keep the order, with nothing to
+  refuse one that stops keeping it.
+- **Turns only for the transactions that lock several rows.** A claim's
+  lease, a renewal, and a batch end that only moves its position each lock
+  one row, and need no turn if each is one statement that waits for nothing
+  while it holds the row. That saves each a statement, and turns the rule
+  into one with an exception to keep: a claim that also writes failures
+  splits into several transactions, and a second update of a position in
+  one transaction locks the rows the position references, for the
+  database's check of its foreign keys.
 - **Setting aside the first change of a batch whose claims never end.** A
   batch holds many changes, and the first is the cause no more often than
   any other, so changes that were never at fault would be set aside one
@@ -693,9 +688,9 @@ and the registered consumers are all the store's.
 - Each ingot costs an add and an ingot row; each add or deletion request
   tells one position per consumer. Each deletion costs a tombstone, which
   each consumer passes twice.
-- Writes to one partition take turns, and so do a partition's batches for
-  one consumer. A batch end that writes failures or deletes tombstones takes
-  its partition's turn among the writes.
+- A partition's writes, and its consumers' claims, renewals, and batch
+  ends, take turns. The consumers' own work on a batch runs outside any
+  turn.
 - After a claim that never ended, its position's next claim holds one
   change.
 - Every read of a consumer includes one read of its hits' incarnations.
