@@ -146,19 +146,11 @@ filtered on the tenant and the boolean, against the same query run exactly):
 26 of 60 searches correct with the boolean indexed; 30 returned nothing while
 the exact search returned 10; 4 returned 10 points sharing nothing with the
 exact top 10; none violated the filter. It first appears in 1.15.0 (0 of 60
-returned nothing on 1.14.1, 15 on 1.15.0, 30-45 on later versions through
+returned nothing on 1.14.1, 15 on 1.15.0, and 30-45 on 1.15.5, 1.17.0, and
 1.19.1) and is reachable for tenants of a few thousand points and up at
-default settings.
-
-A search returns nothing when the tenant's graph entry point fails the second
-condition. Qdrant 1.19.2 seeds such a search from the payload index
-(qdrant/qdrant#10903), and none of the 60 returned nothing on 1.19.2 or
-1.20.2. The unrelated points remain: 9 of the 60 on 1.19.2 and 17 on 1.20.2
-returned 10 points sharing nothing with the exact top 10. A search that
-requests ACORN (`SearchParams.acorn`), which Qdrant runs on these graphs from
-1.20.0 (qdrant/qdrant#10907), returned the exact top 10 for all 60 on 1.20.2.
-The store requests no ACORN, and has no graphless layout or exact-search
-workaround.
+default settings. The store is written as if Qdrant answered these searches
+correctly: it has no graphless layout or exact-search workaround.
+[#1742](https://github.com/MemMachine/MemMachine/issues/1742) tracks the bug.
 
 ## Purge
 
@@ -248,6 +240,5 @@ nothing writes one point from two places at once (see
 
 ## Consequences
 
-- A Qdrant tenant's filtered searches can return nothing on Qdrant 1.15.0
-  through 1.19.1, and unrelated points through 1.20.2, the latest version
-  measured.
+- A Qdrant tenant's filtered searches can be wrong on Qdrant 1.15.0 and
+  later.
