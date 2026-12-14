@@ -112,7 +112,8 @@ directory there, and `MoveFileEx`'s `MOVEFILE_WRITE_THROUGH` documents its
 guarantee only for a move performed as a copy and delete, which a move within
 one volume is not. On Windows the helper flushes the renamed file. No
 documentation promises that this writes the rename, so it was tested by
-simulating power loss:
+simulating power loss
+([the script and its workflow](https://github.com/MemMachine/MemMachine/pull/1460#issuecomment-7717704726)):
 
 - A file system was created on a virtual disk and a sequence of file
   operations ran on it. Every block of the disk was then copied through the
