@@ -29,8 +29,6 @@ from sqlalchemy import (
     create_engine,
     select,
 )
-from sqlalchemy.dialects import postgresql as postgresql_dialect
-from sqlalchemy.dialects import sqlite as sqlite_dialect
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import DeclarativeBase, Session
@@ -779,7 +777,7 @@ class TestColumnDatetimeNormalization:
 
 
 # ============================================================================
-# Raw JSON numeric casts - mixed-type and string-only values (#1917)
+# Raw JSON numbers and booleans over values of every type (#1917)
 # ============================================================================
 
 
@@ -801,58 +799,92 @@ def _resolve_mixed_field(field: str):
     raise ValueError(f"Unknown filter field: {field!r}")
 
 
+# Every kind of value a row can hold for one key: JSON numbers, booleans,
+# null and objects, and strings like the ones the REST API writes.
+_MIXED_SIZES: dict[str, Any] = {
+    "num_5": 5,
+    "num_2": 2,
+    "num_1": 1,
+    "num_3.5": 3.5,
+    "str_5": "5",
+    "str_3.5": "3.5",
+    "str_large": "large",
+    "str_3abc": "3abc",
+    "str_space_5": " 5",
+    "str_overflow": "1e999999",
+    "str_too_long": "1" * 101,
+    "str_longest": "9" * 96 + "e999",
+    "bool_true": True,
+    "bool_false": False,
+    "str_true": "true",
+    "str_FALSE": "FALSE",
+    "null": None,
+    "object": {"size": 5},
+}
+
+
 @pytest_asyncio.fixture
 async def mixed_session(sqlalchemy_engine):
-    """Rows where the filtered key holds both JSON numbers and text (#1917)."""
+    """Rows whose `size` holds a value of every type; `rank` is 1 but once."""
     async with sqlalchemy_engine.begin() as conn:
         await conn.run_sync(_MixedBase.metadata.create_all)
 
     async with AsyncSession(sqlalchemy_engine) as s:
         s.add_all(
             [
-                _MixedRow(name="text", json_metadata={"size": "large"}),
-                _MixedRow(name="big", json_metadata={"size": 5}),
-                _MixedRow(name="small", json_metadata={"size": 2}),
-                _MixedRow(name="decimal_text", json_metadata={"size": "3.5"}),
+                _MixedRow(
+                    name=name,
+                    json_metadata={"size": size, "rank": 2 if name == "num_5" else 1},
+                )
+                for name, size in _MIXED_SIZES.items()
             ]
         )
+        s.add(_MixedRow(name="missing", json_metadata={"rank": 1}))
         await s.commit()
         yield s
 
 
 async def _query_mixed_names(session: AsyncSession, filter_str: str) -> set[str]:
-    """Query with the session's real dialect, like the episode store does."""
     expr = parse_filter(filter_str)
-    dialect_name = session.bind.dialect.name
-    clause = compile_sql_filter(expr, _resolve_mixed_field, dialect_name=dialect_name)
+    clause = compile_sql_filter(expr, _resolve_mixed_field)
     stmt = select(_MixedRow.name).where(clause)
     return {row[0] for row in (await session.execute(stmt))}
 
 
-class TestJsonNumericCastMixedTypes:
-    @pytest.mark.asyncio
-    async def test_numeric_comparison_excludes_unparseable_text(self, mixed_session):
-        # PostgreSQL used to answer 500 here: CAST('large' AS INTEGER) fails
-        # for the whole query. The CASE guard answers NULL for the text row.
-        assert await _query_mixed_names(mixed_session, "m.size > 3") == {
-            "big",
-            "decimal_text",
-        }
+_ABOVE_3 = {"num_5", "num_3.5", "str_5", "str_3.5", "str_longest"}
 
-    @pytest.mark.asyncio
-    async def test_numeric_equality_matches_only_numbers(self, mixed_session):
-        assert await _query_mixed_names(mixed_session, "m.size = 2") == {"small"}
 
-    @pytest.mark.asyncio
-    async def test_numeric_in_matches_only_numbers(self, mixed_session):
-        assert await _query_mixed_names(mixed_session, "m.size IN (2, 5)") == {
-            "big",
-            "small",
-        }
-
-    @pytest.mark.asyncio
-    async def test_string_comparison_unaffected(self, mixed_session):
-        assert await _query_mixed_names(mixed_session, "m.size = 'large'") == {"text"}
+# Each filter has one expected answer, and runs on SQLite and on
+# PostgreSQL, so the two databases must agree on every value.
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("filter_str", "expected"),
+    [
+        ("m.size > 3", _ABOVE_3),
+        ("m.size > 3.0", _ABOVE_3),
+        ("m.size >= 5", {"num_5", "str_5", "str_longest"}),
+        ("m.size < 3", {"num_2", "num_1"}),
+        ("m.size <= 2", {"num_2", "num_1"}),
+        ("m.size = 5", {"num_5", "str_5"}),
+        ("m.size = 1", {"num_1"}),
+        ("m.size = 0", set()),
+        ("m.size != 5", {"num_2", "num_1", "num_3.5", "str_3.5", "str_longest"}),
+        ("NOT m.size > 3", {"num_2", "num_1"}),
+        ("m.size IN (2, 5)", {"num_2", "num_5", "str_5"}),
+        ("m.size NOT IN (2, 5)", {"num_1", "num_3.5", "str_3.5", "str_longest"}),
+        ("m.size > 3 AND m.rank = 1", _ABOVE_3 - {"num_5"}),
+        ("m.size = true", {"bool_true", "str_true"}),
+        ("m.size = false", {"bool_false", "str_FALSE"}),
+        ("m.size != true", {"bool_false", "str_FALSE"}),
+        ("NOT m.size = false", {"bool_true", "str_true"}),
+        ("m.size = 'large'", {"str_large"}),
+        ("m.size IS NULL", {"null", "missing"}),
+    ],
+)
+async def test_raw_json_literal_matches_only_values_of_its_type(
+    mixed_session, filter_str, expected
+):
+    assert await _query_mixed_names(mixed_session, filter_str) == expected
 
 
 @pytest_asyncio.fixture
@@ -887,21 +919,5 @@ class TestNumericLiteralOverStringMetadata:
 
     @pytest.mark.asyncio
     async def test_non_numeric_string_excluded_without_error(self, rest_session):
-        assert await _query_mixed_names(rest_session, "m.user_id = 999") == set()
-
-
-def test_json_numeric_cast_compiles_case_guard_on_postgresql():
-    expr = parse_filter("m.size > 3")
-    clause = compile_sql_filter(expr, _resolve_mixed_field, dialect_name="postgresql")
-    compiled = str(clause.compile(dialect=postgresql_dialect.dialect()))
-    assert "CASE" in compiled
-    assert "~" in compiled
-    assert "NUMERIC" in compiled
-
-
-def test_json_numeric_gate_absent_without_dialect():
-    """Unknown dialects keep the ungated behavior (no backend-specific SQL)."""
-    expr = parse_filter("m.size > 3")
-    clause = compile_sql_filter(expr, _resolve_mixed_field)
-    compiled = str(clause.compile(dialect=sqlite_dialect.dialect()))
-    assert "typeof" not in compiled
+        # A cast would read "abc" as 0 on SQLite and match it here.
+        assert await _query_mixed_names(rest_session, "m.user_id < 100") == {"str_45"}

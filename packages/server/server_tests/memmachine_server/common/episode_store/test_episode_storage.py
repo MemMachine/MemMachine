@@ -543,6 +543,43 @@ async def test_history_metadata_filter(episode_storage: EpisodeStorage):
 
 
 @pytest.mark.asyncio
+async def test_history_numeric_metadata_filter_skips_values_that_are_not_numbers(
+    episode_storage: EpisodeStorage,
+):
+    # #1917: one text value for the key failed the whole query on
+    # PostgreSQL, and SQLite ordered text above every number.
+    sizes: dict[str, JsonValue] = {
+        "large": "large",
+        "five": 5,
+        "two": 2,
+        "five_text": "5",
+        "three_and_a_half_text": "3.5",
+    }
+    ids = [
+        await create_history_entry(
+            episode_storage, content=content, metadata={"size": size}
+        )
+        for content, size in sizes.items()
+    ]
+    try:
+        above = await episode_storage.get_episode_messages(
+            filter_expr=_filter("m.size > 3"),
+        )
+        assert {entry.content for entry in above} == {
+            "five",
+            "five_text",
+            "three_and_a_half_text",
+        }
+
+        below = await episode_storage.get_episode_messages(
+            filter_expr=_filter("m.size < 3"),
+        )
+        assert {entry.content for entry in below} == {"two"}
+    finally:
+        await episode_storage.delete_episodes(ids)
+
+
+@pytest.mark.asyncio
 async def test_history_pagination_with_page_offset(
     episode_storage: EpisodeStorage,
 ):
