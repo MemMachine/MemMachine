@@ -248,7 +248,8 @@ class TestFlushGuards:
 
         with (
             pytest.raises(
-                OSError, match=r"replaced while it was being written|\[WinError 5\]"
+                (RuntimeError, PermissionError),
+                match=r"replaced while it was being written|\[WinError 5\]",
             ),
             index_file_replacement(index_file_path) as index_temp_file_path,
         ):

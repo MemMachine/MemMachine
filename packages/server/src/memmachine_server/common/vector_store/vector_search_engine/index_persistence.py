@@ -35,8 +35,8 @@ def index_file_replacement(index_file_path: Path) -> Iterator[Path]:
     from the body's own write, and a body that builds a different file and
     renames it over the yielded path leaves that descriptor on an orphaned
     inode. That is checked rather than trusted: it raises
-    `OSError` and publishes nothing, so a caller that breaks the rule finds out
-    at its first save rather than at a power cut.
+    `RuntimeError` and publishes nothing, so a caller that breaks the rule
+    finds out at its first save rather than at a power cut.
 
     Args:
         index_file_path (Path):
@@ -47,9 +47,11 @@ def index_file_replacement(index_file_path: Path) -> Iterator[Path]:
             The path of the temp file to write the index to, in place.
 
     Raises:
+        RuntimeError:
+            If the yielded path was replaced rather than written in place. Any
+            existing index at `index_file_path` is left as it was.
         OSError:
-            If the yielded path was replaced rather than written in place, or
-            if the index bytes could not be flushed to disk. In both cases any
+            If the index bytes could not be flushed to disk, in which case any
             existing index at `index_file_path` is left as it was. Also if the
             rename could not be flushed, in which case `index_file_path` holds the
             new index and a power failure may revert it.
@@ -68,7 +70,7 @@ def index_file_replacement(index_file_path: Path) -> Iterator[Path]:
         try:
             yield index_temp_file_path
             if not os.path.samestat(os.fstat(temp_fd), index_temp_file_path.stat()):
-                raise OSError(
+                raise RuntimeError(
                     f"{index_temp_file_path} was replaced while it was being written, "
                     f"so the descriptor held across the write no longer refers "
                     f"to it"
