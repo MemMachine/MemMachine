@@ -163,9 +163,9 @@ class IngotJobRunner:
 ```
 
 `Ingot` holds `ingot_uuid`, `content_kind`, `content`, and `properties`.
-`IngotRecord` is the store's record of an accepted ingot: the `ingot`, the
-`incarnation_uuid` the store minted for it, and `added_at`. What the store
-assigns belongs to the record, never to the ingot.
+`IngotRecord` is the store's record of an accepted ingot: the `ingot` and the
+`incarnation_uuid` the store minted for it. What the store assigns belongs
+to the record, never to the ingot.
 
 A `DeleteJob` holds a delete job's `incarnation_uuid`, `second_pass`, and
 `attempt`. A `JobBatch` holds a partition's jobs of both kinds, a job being
@@ -196,13 +196,13 @@ caller chooses, and an identity minted for each life under it.
 A counter on each partition's row numbers the partition's changes: each
 takes the next number, adds and deletions alike, so the numbers order the
 partition's history. The log is kept compacted. An add is a change whose
-ingot is kept, while live, in a row of its own under the add's number. A
+ingot is kept, while live, in a row of its own that references the add by
+the incarnation. A
 deletion deletes the add, and its ingot with it, and records a *tombstone*,
 a change with no ingot. Each change records when the store accepted it, read
 on the database clock in the partition's turn, so the times of a
-partition's changes follow their numbers. An ingot keeps its add's time. A
-tombstone stays until every consumer's second passes are past it and no
-failure references it. So the log holds an add for each live ingot, and the
+partition's changes follow their numbers. A tombstone stays until every
+consumer's second passes are past it and no failure references it. So the log holds an add for each live ingot, and the
 deletions that consumers have yet to finish.
 
 Every add and deletion of a partition takes the partition's turn (see
@@ -220,9 +220,9 @@ An add is checked on its ingots alone, then accepted in one transaction:
    maximum of bytes.
 2. The partition's counter gives the ingots its next numbers. Each ingot's
    add is stored, its partition, number, incarnation, and the time of
-   acceptance, then the ingot under the add's number: its ingot UUID,
-   incarnation, that time, content kind, content, and properties. A UUID a
-   live ingot of the partition holds refuses the request whole.
+   acceptance, then the ingot under its incarnation: its partition, ingot
+   UUID, content kind, content, and properties. A UUID a live ingot of the
+   partition holds refuses the request whole.
 3. Each registered consumer's position in the partition is told the
    partition's latest number.
 
@@ -243,12 +243,10 @@ failures comes due.
 
 A claim takes the consumer's position that came due first and holds it under
 a lease. Through it, the claim takes up to its limit of changes: the
-position's due second passes, then its due failures, then the next window of
-numbers past it, whose adds come as records and whose tombstones as first
-passes. A claim reads on past numbers whose changes are gone, to the next
-change the position is owed. A position's window comes in number order, so a
-consumer gets a partition's changes in the order the partition accepted
-them. A claim takes one partition's changes. A held position is not claimed
+position's due second passes, then its due failures, then the next changes
+past it in number order, whose adds come as records and whose tombstones as
+first passes. So a consumer gets a partition's changes in the order the
+partition accepted them. A claim takes one partition's changes. A held position is not claimed
 again until its batch ends or its lease and backoff pass, whatever the
 partition accepts meanwhile. A claim passes over a partition that another
 transaction is writing, so claims running at once take different
@@ -269,8 +267,9 @@ outlasted its lease and was taken over changes nothing, its ends raise
 `JobClaimStaleError`, and the claim that took over processes the changes
 again.
 
-Ending a batch moves the position past every prefix of its window that the
-batch has ended, so a batch ended in parts moves it as it goes. A change
+Ending a batch moves the position past every prefix of the changes it took
+past the position that the batch has ended, so a batch ended in parts moves
+it as it goes. A change
 that fails is set aside as a failure, retried through its position after a
 backoff that doubles from a base up to a maximum, so one failing change never
 holds up its partition. A failure that has had the store's maximum of
@@ -386,19 +385,17 @@ its purge deletes them.
 
 | Column | Type | Role |
 |---|---|---|
-| `partition_uuid`, `seq` | UUID, integer; primary key | The change's number in its partition, unique across both kinds. Serves the purge's walk and the claims' windows. |
+| `partition_uuid`, `seq` | UUID, integer; primary key | The change's number in its partition, unique across both kinds. Serves the purge's walk and the claims' reads of the next changes. |
 | `kind` | string | `add` or `delete`, by a check. An index on (`partition_uuid`, `seq`) of the tombstones alone serves second passes and their due times. |
-| `incarnation_uuid` | UUID | The incarnation the change starts or ends. (`incarnation_uuid`, `kind`) is unique: at most one add and one deletion of an incarnation. Serves the deletion of adds. |
+| `incarnation_uuid` | UUID | The incarnation the change starts or ends. Unique: one change of an incarnation at a time, since a deletion deletes the add before it writes the tombstone. An ingot references its add by it, and the deletion of adds finds them by it. |
 | `changed_at` | timestamp | When the store accepted the change, on the database clock, in the partition's turn. A tombstone's starts the second-pass delay. |
 
 `ingot_store_ig`, the live ingots:
 
 | Column | Type | Role |
 |---|---|---|
-| `partition_uuid`, `seq` | UUID, integer; primary key | The number of the ingot's add, which it references and cascades from. |
-| `ingot_uuid` | UUID | The caller's address. (`partition_uuid`, `ingot_uuid`) is unique, which refuses a UUID a live ingot holds. |
-| `incarnation_uuid` | UUID | The incarnation: unique, and serves reads by incarnation and renewals. |
-| `added_at` | timestamp | When the store accepted the ingot: its add's time, kept on the ingot so that a read of ingots reads one table. |
+| `incarnation_uuid` | UUID, primary key | The incarnation, by which the ingot references its add and cascades from it. Serves reads by incarnation, renewals, and the claims' reads of each change's ingot. |
+| `partition_uuid`, `ingot_uuid` | UUID, UUID | The partition, and the caller's address in it. (`partition_uuid`, `ingot_uuid`) is unique, which refuses a UUID a live ingot holds, and is the table's one index led by the partition. |
 | `content_kind`, `content`, `properties` | string, bytes, JSON | The ingot. |
 
 `ingot_store_ps`, the consumers' positions:
@@ -490,7 +487,7 @@ and the registered consumers are all the store's.
   so the table claims search always holds a row for each, and the planner
   never takes it for empty. At worst, a claim's search reads the consumer's
   positions that have something due, one per partition, never its changes. A
-  claim's other reads are bounded by the position: a window of numbers past
+  claim's other reads are bounded by the position: the next changes past
   it, its failures, and the tombstones up to its first passes. An add or
   deletion tells one position per consumer, however many ingots it holds, and
   a batch's claim, renewal, and end each write one position. A position
@@ -511,14 +508,17 @@ and the registered consumers are all the store's.
   primary key makes their numbers unique across kinds, and a position reads
   one sequence. A table per kind of change would leave the shared numbering
   undeclared.
+- **Every change keeps its time.** A tombstone's time starts the second-pass
+  delay. An add's time is read by nothing in the store, and is kept so that
+  the changes' table has no column that only one kind fills, and for a
+  reader that comes to need when an ingot was accepted.
 - **Live ingots in a table of their own.** A tombstone is a change with no
   ingot, as a Kafka tombstone is a record with no value, so the ingots sit
-  beside the changes, keyed by their adds' numbers. Every column of both
-  tables is required, and reads of ingots name no kind. Each add costs a
-  second row, and the database does not require an add's ingot: the add
-  writes both in one transaction. An ingot carries what a read of it
-  returns, its incarnation and its time among them, so reads never join the
-  changes.
+  beside the changes, each referencing its add by the incarnation. Every
+  column of both tables is required, and reads of ingots name no kind. Each
+  add costs a second row, and the database does not require an add's ingot:
+  the add writes both in one transaction. An ingot carries what a read of
+  it returns, so reads never join the changes.
 - **A partition's writes take turns.** The counter's lock orders a
   partition's changes as they commit, so no number is passed by a later
   commit, and a position can pass a number knowing nothing will appear
@@ -552,16 +552,28 @@ and the registered consumers are all the store's.
   partition's rows from the average partition, while a bulk import's
   partition holds far more, and a prepared statement's generic plan cannot
   see which partition it serves. So a claim searches positions, which stay,
-  by consumer and due time; it reads a partition's changes by numbers
-  bounded by the position, and finds the next change past numbers whose
-  changes are gone by the partition and the number; renewals and ends find
-  the batch's position by its key; reads and the deletion of adds find
-  ingots and changes by incarnation alone; and the purge walks a
-  partition's changes by number.
+  by consumer and due time; it reads the next changes past the position
+  through the changes' primary key, in number order, and each change's
+  ingot by the incarnation alone, in a subquery of its own; renewals and
+  ends find the batch's position by its key; reads and the deletion of adds
+  find ingots and changes by incarnation alone; and the purge walks a
+  partition's changes by number. On PostgreSQL 18, with one partition of
+  250,000 changes among 200,000 partitions of one, a claim of 100 changes
+  took at most 12 ms, a read of 100 ingots 8 ms, the deletion of 100 ingots
+  14 ms, and a purge of 10,000 changes 90 ms, in each of four states of the
+  tables' statistics: never analyzed, freshly analyzed, analyzed before the
+  large partition arrived, and recording the tables empty while they held
+  these rows.
   Ingot UUIDs are the caller's, unique within a partition alone, so a lookup
-  of them looks each key up within the partition by itself, and shares the
-  segment store's exception for a partition the planner estimates at one
-  row.
+  of them looks each key up within the partition by itself, through the one
+  index of the ingots' table that the partition leads. Each lookup by itself,
+  of a caller's UUID or of a change's ingot, is a subquery kept apart from
+  its statement by an `OFFSET` of zero, as the segment store's lookups by a
+  list of keys are: PostgreSQL's planner leaves such a subquery unmerged,
+  which its reference does not state, and merged it returns the same rows
+  by a plan chosen once for them all. With the tables' statistics recording
+  them empty, that plan read the ingots' whole index for each change, and a
+  claim of 100 changes took 2 to 4 s.
 - **The caller's identifiers are scoped by their partition; the store's
   are not.** An ingot UUID is the caller's, unique only where the caller
   keeps it unique, so its key holds its partition. The store mints
@@ -569,7 +581,15 @@ and the registered consumers are all the store's.
   hold them alone, and a lookup by one names it alone: where the caller
   supplies the incarnations, a read keeps the partition's rows of those it
   finds. A condition on the partition would let a plan read the partition,
-  or a whole index that holds it, instead. A partition moved to another
+  or a whole index that holds it, instead. An ingot references its add by
+  the incarnation for the same reason. Referencing it by the partition and
+  the add's number gave the ingots' table two indexes led by the partition,
+  which the planner prices alike where it estimates a partition at one row,
+  and it then read the partition's ingots once for each change. On
+  PostgreSQL 18, with statistics from before a partition of 250,000 changes
+  arrived among 200,000 partitions of one, a claim of 100 changes took up to
+  2.6 s, the deletion of 100 ingots 6.3 s, and a purge of 10,000 changes more
+  than five minutes. By the incarnation they took 6 ms, 10 ms, and 72 ms. A partition moved to another
   database keeps its incarnations, which consumers' data is keyed by, and
   the database refuses one that another partition there holds, which random
   UUIDs make vanishingly rare.
@@ -663,10 +683,19 @@ and the registered consumers are all the store's.
 - **A limit on the positions one claim releases with nothing to deliver.**
   The claim would answer that nothing is claimable while positions were
   due.
-- **The ingot's time read from its add.** The time would be kept once, and
-  every read of ingots would join the changes. On PostgreSQL 18, with a
-  million ingots in memory, a read of 100 ingots took 0.96 ms with the join
-  and 0.76 ms without, and a read of 10 took 0.45 ms and 0.41 ms.
+- **A window of numbers past the position**, read in no order, in place of
+  the next changes in number order, so that no plan could read and sort a
+  position's backlog. No plan did, in any state of the tables' statistics
+  measured. A window whose changes are gone needs a search for the next
+  change, and a window of low numbers is estimated at a large share of the
+  changes, since every partition's numbers start at one: on PostgreSQL 18 a
+  claim at the start of a large partition, planned for its values, took 268
+  ms scanning the ingots' table.
+- **The time of acceptance on each ingot's record.** No consumer reads it.
+  Each change keeps its time, so a record can carry it once one does, for a
+  join of the ingot with its add or a second copy on the ingot: on
+  PostgreSQL 18, with a million ingots in memory, a read of 100 ingots took
+  0.96 ms with the join and 0.76 ms without.
 - **A single pass after the delay.** Cheaper by a pass, but every
   deletion's derived data would stay in consumers' stores for the whole
   delay, not only a write that was in flight.

@@ -6,7 +6,6 @@ Imports nothing from this package.
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
@@ -81,13 +80,10 @@ class IngotRecord:
             The UUID the store minted for this acceptance alone. An ingot UUID
             added again after its deletion gets a new incarnation, so
             everything kept for one incarnation stays apart from the next.
-        added_at (datetime):
-            When the store accepted the ingot, on the store's clock.
     """
 
     ingot: Ingot
     incarnation_uuid: UUID
-    added_at: datetime
 
 
 @dataclass(frozen=True)

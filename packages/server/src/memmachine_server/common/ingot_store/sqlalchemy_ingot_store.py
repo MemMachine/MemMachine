@@ -8,7 +8,7 @@ counter on the partition's row numbers the partition's changes. Each
 registered consumer reads each partition's log through a position of its own,
 which every add and deletion tells of the partition's latest number. A claim
 is a lease on one position, fenced by a claim generation: it takes the
-position's due second passes, its due failures, and the next window of the
+position's due second passes, its due failures, and the next changes of the
 log. A tombstone stays until every consumer's second passes are past it.
 
 Every transaction that writes a partition's rows updates the partition's row
@@ -77,7 +77,6 @@ from memmachine_server.common.properties_json import (
     encode_properties,
 )
 from memmachine_server.common.sql import validate_engine_connections, write_connection
-from memmachine_server.common.utils import ensure_tz_aware
 
 from .data_types import (
     _CONSUMER_NAME_MAX_BYTES,
@@ -187,10 +186,11 @@ class ChangeRow(BaseIngotStore):
     # changes in bounded batches, and the drop deletes the row alone.
     __table_args__ = (
         CheckConstraint("kind IN ('add', 'delete')", name="ingot_store_ch__kind"),
-        # At most one add and one deletion of an incarnation. The store mints
-        # incarnations at random, so they are unique without their
-        # partition, and the deletion of adds names the incarnation alone.
-        UniqueConstraint("incarnation_uuid", "kind", name="ingot_store_ch__in_kd"),
+        # One change of an incarnation at a time: a deletion deletes the add
+        # before it writes the tombstone. The store mints incarnations at
+        # random, so they are unique without their partition, and an ingot
+        # references its add, and is found, by the incarnation alone.
+        UniqueConstraint("incarnation_uuid", name="ingot_store_ch__in"),
         # A partition's tombstones in number order, which second passes and
         # their due times read.
         Index(
@@ -207,21 +207,15 @@ class IngotRow(BaseIngotStore):
     """
     A live ingot, the content of an add.
 
-    Keyed by its add's number, and deleted with its add, by cascade.
+    Keyed by its incarnation, by which it references its add: deleting the
+    add deletes the ingot, by cascade.
     """
 
     __tablename__ = "ingot_store_ig"
 
-    partition_uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
-    # The number of the ingot's add.
-    seq: MappedColumn[int] = mapped_column(BigInteger, primary_key=True)
+    incarnation_uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
+    partition_uuid: MappedColumn[UUID] = mapped_column(Uuid, nullable=False)
     ingot_uuid: MappedColumn[UUID] = mapped_column(Uuid, nullable=False)
-    incarnation_uuid: MappedColumn[UUID] = mapped_column(Uuid, nullable=False)
-    # When the store accepted the ingot, the time of its add, kept on the
-    # ingot so that a read of ingots reads one table.
-    added_at: MappedColumn[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False
-    )
     content_kind: MappedColumn[str] = mapped_column(
         String(_CONTENT_KIND_MAX_BYTES), nullable=False
     )
@@ -232,15 +226,14 @@ class IngotRow(BaseIngotStore):
 
     __table_args__ = (
         ForeignKeyConstraint(
-            ["partition_uuid", "seq"],
-            ["ingot_store_ch.partition_uuid", "ingot_store_ch.seq"],
+            ["incarnation_uuid"],
+            ["ingot_store_ch.incarnation_uuid"],
             ondelete="CASCADE",
         ),
         # Refuses a UUID a live ingot of the partition holds. Ingot UUIDs are
-        # the caller's, so they are unique within a partition alone.
+        # the caller's, so they are unique within a partition alone. It is
+        # the table's one index that the partition leads.
         UniqueConstraint("partition_uuid", "ingot_uuid", name="ingot_store_ig__pu_iu"),
-        # Serves reads by incarnation, which name the incarnation alone.
-        UniqueConstraint("incarnation_uuid", name="ingot_store_ig__in"),
     )
 
 
@@ -568,32 +561,25 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
                 if last_seq is None:
                     raise PartitionDroppedError(self._partition_uuid)
                 first_seq = last_seq - len(ingots) + 1
-                changed = (
-                    await connection.execute(
-                        insert(ChangeRow)
-                        .values(changed_at=_clock(self._dialect_name))
-                        .returning(ChangeRow.seq, ChangeRow.changed_at),
-                        [
-                            {
-                                "partition_uuid": self._partition_uuid,
-                                "seq": first_seq + i,
-                                "kind": _ADD,
-                                "incarnation_uuid": incarnation_uuids[ingot.ingot_uuid],
-                            }
-                            for i, ingot in enumerate(ingots)
-                        ],
-                    )
-                ).all()
-                added_at = {row.seq: ensure_tz_aware(row.changed_at) for row in changed}
                 await connection.execute(
-                    insert(IngotRow),
+                    insert(ChangeRow).values(changed_at=_clock(self._dialect_name)),
                     [
                         {
                             "partition_uuid": self._partition_uuid,
                             "seq": first_seq + i,
-                            "ingot_uuid": ingot.ingot_uuid,
+                            "kind": _ADD,
                             "incarnation_uuid": incarnation_uuids[ingot.ingot_uuid],
-                            "added_at": added_at[first_seq + i],
+                        }
+                        for i, ingot in enumerate(ingots)
+                    ],
+                )
+                await connection.execute(
+                    insert(IngotRow),
+                    [
+                        {
+                            "incarnation_uuid": incarnation_uuids[ingot.ingot_uuid],
+                            "partition_uuid": self._partition_uuid,
+                            "ingot_uuid": ingot.ingot_uuid,
                             "content_kind": ingot.content_kind,
                             "content": ingot.content,
                             "properties": encoded_properties[i],
@@ -614,11 +600,9 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
 
         return [
             IngotRecord(
-                ingot=ingot,
-                incarnation_uuid=incarnation_uuids[ingot.ingot_uuid],
-                added_at=added_at[first_seq + i],
+                ingot=ingot, incarnation_uuid=incarnation_uuids[ingot.ingot_uuid]
             )
-            for i, ingot in enumerate(ingots)
+            for ingot in ingots
         ]
 
     def _check_add_request(
@@ -1368,8 +1352,8 @@ async def _claim_position(
     The claim takes the turn of the first due position's partition whose
     turn is free, passing over the partitions whose turns are taken. It
     takes the position's tombstones due for their second passes, then its
-    failures due for a retry, then the next window of numbers past the
-    position. A claim that follows one that never ended takes one change, so
+    failures due for a retry, then the next changes past the position. A
+    claim that follows one that never ended takes one change, so
     a change that keeps its claims from ending is claimed alone. Returns
     None when no due position's turn is free, and `_AGAIN` when the position
     delivered nothing.
@@ -1460,38 +1444,23 @@ async def _claim_position(
     if attempts > 1:
         limit = 1
 
-    async def take() -> _Taken:
-        return _take(
-            await _read_changes(
-                connection,
-                settings,
-                consumer_name,
-                partition_uuid,
-                first_seq=first_seq,
-                second_seq=second_seq,
-                head_seq=position.head_seq,
-                limit=limit,
-            ),
+    taken = _take(
+        await _read_changes(
+            connection,
+            settings,
+            consumer_name,
+            partition_uuid,
             first_seq=first_seq,
             second_seq=second_seq,
             head_seq=position.head_seq,
             limit=limit,
-        )
-
-    taken = await take()
-    if not taken.rows and taken.first_end < position.head_seq:
-        # The window held only numbers whose changes are gone, so the claim
-        # reads again from the next change the position is owed.
-        first_seq = await _last_before_next_change(
-            connection,
-            partition_uuid,
-            after=taken.first_end,
-            second_seq=second_seq,
-            head_seq=position.head_seq,
-        )
-        second_seq = taken.second_end
-        taken = await take()
-    if not taken.rows:
+        ),
+        first_seq=first_seq,
+        second_seq=second_seq,
+        head_seq=position.head_seq,
+        limit=limit,
+    )
+    if not (taken.second_rows or taken.failure_rows or taken.window_rows):
         await _release_unclaimed(
             connection,
             settings,
@@ -1523,33 +1492,6 @@ async def _claim_position(
     )
 
 
-async def _last_before_next_change(
-    connection: AsyncConnection,
-    partition_uuid: UUID,
-    *,
-    after: int,
-    second_seq: int,
-    head_seq: int,
-) -> int:
-    """
-    How far a claim may read on past numbers whose changes are gone: to just before the partition's next change past `after` that the position is owed, or to `head_seq` if it is owed none.
-
-    A tombstone at or below the position's second passes was written before
-    the consumer registered, and the position is owed no pass of it.
-    """
-    next_seq = (
-        await connection.execute(
-            select(func.min(ChangeRow.seq)).where(
-                ChangeRow.partition_uuid == partition_uuid,
-                ChangeRow.seq > after,
-                ChangeRow.seq <= head_seq,
-                ~and_(_kind_is(ChangeRow.kind, _DELETE), ChangeRow.seq <= second_seq),
-            )
-        )
-    ).scalar_one()
-    return head_seq if next_seq is None else next_seq - 1
-
-
 _SECOND_CANDIDATE = "second"
 _FAILURE_CANDIDATE = "failure"
 _WINDOW_CANDIDATE = "window"
@@ -1567,25 +1509,27 @@ async def _read_changes(
     limit: int,
 ) -> Sequence[Row]:
     """
-    Read, in one statement, what a claim of a position may take: its tombstones past its second passes and not past its first, its due failures, and its next window of numbers.
+    Read, in one statement, what a claim of a position may take: its tombstones past its second passes and not past its first, its due failures, and the next changes past it, each add with its ingot.
 
-    Each part is bounded by the position: up to `limit` and one more
-    tombstones, each marked whether the second-pass delay has passed since
-    its deletion; up to twice `limit` failures, since those the second passes
-    take are dropped; and the changes numbered up to `limit` past the
-    position, a range bounded by numbers, read in no order.
+    Each part is the next rows of one index, in number order: up to `limit`
+    and one more tombstones, each marked whether the second-pass delay has
+    passed since its deletion; up to twice `limit` failures, since those the
+    second passes take are dropped; and up to `limit` changes past the
+    position. A tombstone at or below the position's second passes was
+    written before the consumer registered, and the position is owed no pass
+    of it. Each change's ingot is found by the incarnation alone.
     """
     dialect_name = settings.dialect_name
     now = _now(dialect_name)
 
-    def candidates(
+    def change(
         source: str, *extra: SQLColumnExpression[Any]
     ) -> list[SQLColumnExpression[Any]]:
         return [
             literal(source, String).label("source"),
             ChangeRow.seq,
             ChangeRow.kind,
-            *_DELIVERY_COLUMNS,
+            ChangeRow.incarnation_uuid,
             *extra,
         ]
 
@@ -1593,11 +1537,12 @@ async def _read_changes(
         literal(None, Boolean).label("second_pass"),
         literal(None, Integer).label("attempts"),
     )
+    not_due = literal(None, Boolean).label("due")
     parts = []
     if first_seq > second_seq:
         parts.append(
             select(
-                *candidates(
+                *change(
                     _SECOND_CANDIDATE,
                     *no_failure,
                     case(
@@ -1612,8 +1557,6 @@ async def _read_changes(
                     ).label("due"),
                 )
             )
-            .select_from(ChangeRow)
-            .outerjoin(IngotRow, _INGOT_OF_CHANGE)
             .where(
                 ChangeRow.partition_uuid == partition_uuid,
                 _kind_is(ChangeRow.kind, _DELETE),
@@ -1625,11 +1568,8 @@ async def _read_changes(
         )
     parts.append(
         select(
-            *candidates(
-                _FAILURE_CANDIDATE,
-                FailureRow.second_pass,
-                FailureRow.attempts,
-                literal(None, Boolean).label("due"),
+            *change(
+                _FAILURE_CANDIDATE, FailureRow.second_pass, FailureRow.attempts, not_due
             )
         )
         .select_from(FailureRow)
@@ -1640,7 +1580,6 @@ async def _read_changes(
                 ChangeRow.seq == FailureRow.seq,
             ),
         )
-        .outerjoin(IngotRow, _INGOT_OF_CHANGE)
         .where(
             FailureRow.consumer_name == consumer_name,
             FailureRow.partition_uuid == partition_uuid,
@@ -1652,28 +1591,45 @@ async def _read_changes(
     )
     if head_seq > first_seq:
         parts.append(
-            select(
-                *candidates(
-                    _WINDOW_CANDIDATE,
-                    *no_failure,
-                    literal(None, Boolean).label("due"),
-                )
-            )
-            .select_from(ChangeRow)
-            .outerjoin(IngotRow, _INGOT_OF_CHANGE)
+            select(*change(_WINDOW_CANDIDATE, *no_failure, not_due))
             .where(
                 ChangeRow.partition_uuid == partition_uuid,
                 ChangeRow.seq > first_seq,
-                ChangeRow.seq <= min(first_seq + limit, head_seq),
+                ~and_(_kind_is(ChangeRow.kind, _DELETE), ChangeRow.seq <= second_seq),
             )
+            .order_by(ChangeRow.seq)
+            .limit(limit)
         )
     # Each part keeps its own order and limit inside a subquery.
-    subqueries = [part.subquery() for part in parts]
-    return (
-        await connection.execute(
-            union_all(*(select(subquery) for subquery in subqueries))
+    changes = union_all(*(select(part.subquery()) for part in parts)).subquery(
+        "changes"
+    )
+    ingot_columns = (
+        IngotRow.ingot_uuid,
+        IngotRow.content_kind,
+        IngotRow.content,
+        IngotRow.properties,
+    )
+    of_change = IngotRow.incarnation_uuid == changes.c.incarnation_uuid
+    if dialect_name == "sqlite":
+        statement = select(changes, *ingot_columns).select_from(
+            changes.outerjoin(IngotRow, of_change)
         )
-    ).all()
+    else:
+        # Each change's ingot is looked up in a subquery of its own, where
+        # the planner chooses a plan for one incarnation. The OFFSET keeps it
+        # from merging the subquery into the statement, where it would choose
+        # one plan for every change's ingot from its estimate of the tables.
+        # Its zero is a literal: PostgreSQL plans a Limit node for an OFFSET
+        # given as a parameter.
+        ingot = (
+            select(*ingot_columns)
+            .where(of_change)
+            .offset(literal_column("0"))
+            .lateral("ingot")
+        )
+        statement = select(changes, ingot).select_from(changes.outerjoin(ingot, true()))
+    return (await connection.execute(statement)).all()
 
 
 class _Taken(NamedTuple):
@@ -1685,11 +1641,6 @@ class _Taken(NamedTuple):
     window_rows: list[Row]
     first_end: int
 
-    @property
-    def rows(self) -> int:
-        """How many changes the claim takes."""
-        return len(self.second_rows) + len(self.failure_rows) + len(self.window_rows)
-
 
 def _take(
     rows: Sequence[Row],
@@ -1700,12 +1651,13 @@ def _take(
     limit: int,
 ) -> _Taken:
     """
-    Choose up to `limit` of the changes a claim read: the due second passes, then the failures they do not cover, then the window.
+    Choose up to `limit` of the changes a claim read: the due second passes, then the failures they do not cover, then the changes past the position.
 
     The tombstones' times follow their numbers, so the due second passes end
     at the first that is not, and the position's second passes may move up
-    to just before it. A tombstone at or below the position's second passes
-    was written before the consumer registered, and needs no pass from it.
+    to just before it. The position's first passes may move to the last
+    change the claim takes past it, or to the partition's latest number when
+    the claim takes every change left past it.
     """
     by_source: dict[str, list[Row]] = {}
     for row in sorted(rows, key=lambda row: row.seq):
@@ -1729,12 +1681,16 @@ def _take(
         row for row in by_source.get(_FAILURE_CANDIDATE, []) if row.seq not in covered
     ][:room]
     room -= len(failure_rows)
-    first_end = min(first_seq + room, head_seq)
-    window_rows = [
-        row
-        for row in by_source.get(_WINDOW_CANDIDATE, [])
-        if row.seq <= first_end and not (row.kind == _DELETE and row.seq <= second_seq)
-    ]
+    read = by_source.get(_WINDOW_CANDIDATE, [])
+    window_rows = read[:room]
+    if len(window_rows) == len(read) and len(read) < limit:
+        # The read found fewer than its limit, so nothing is left past the
+        # changes the claim takes.
+        first_end = head_seq
+    elif window_rows:
+        first_end = window_rows[-1].seq
+    else:
+        first_end = first_seq
     return _Taken(
         second_rows=second_rows,
         second_end=max(second_seq, second_end),
@@ -2270,8 +2226,8 @@ def _by_incarnation(
     """
     Match the changes of `kind` of `incarnation_uuids`.
 
-    The condition names the incarnation and kind alone, which one index
-    serves, one probe per key.
+    The condition names the incarnation, which one index serves, one probe
+    per key.
     """
     return and_(
         _incarnation_in(ChangeRow.incarnation_uuid, incarnation_uuids, is_sqlite),
@@ -2279,27 +2235,10 @@ def _by_incarnation(
     )
 
 
-# An add's ingot, by the add's number.
-_INGOT_OF_CHANGE = and_(
-    IngotRow.partition_uuid == ChangeRow.partition_uuid,
-    IngotRow.seq == ChangeRow.seq,
-)
-
 # The columns a record is built from.
 _RECORD_COLUMNS = (
     IngotRow.ingot_uuid,
     IngotRow.incarnation_uuid,
-    IngotRow.added_at,
-    IngotRow.content_kind,
-    IngotRow.content,
-    IngotRow.properties,
-)
-
-# The columns a claim delivers a change from, with its ingot's for an add.
-_DELIVERY_COLUMNS = (
-    ChangeRow.incarnation_uuid,
-    IngotRow.ingot_uuid,
-    IngotRow.added_at,
     IngotRow.content_kind,
     IngotRow.content,
     IngotRow.properties,
@@ -2316,7 +2255,6 @@ def _record_from_row(row: Row) -> IngotRecord:
             properties=decode_properties(row.properties),
         ),
         incarnation_uuid=row.incarnation_uuid,
-        added_at=ensure_tz_aware(row.added_at),
     )
 
 

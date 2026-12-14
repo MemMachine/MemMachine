@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 import pytest
@@ -209,9 +209,6 @@ async def test_added_ingots_are_read_by_incarnation(sqlalchemy_engine):
 
     assert [record.ingot for record in records] == ingots
     assert len({record.incarnation_uuid for record in records}) == 2
-    for record in records:
-        assert record.added_at.tzinfo is not None
-        assert abs(record.added_at - datetime.now(UTC)) < timedelta(minutes=5)
     unknown = uuid4()
     read = await partition.get_by_incarnation(
         [record.incarnation_uuid for record in records] + [unknown]
