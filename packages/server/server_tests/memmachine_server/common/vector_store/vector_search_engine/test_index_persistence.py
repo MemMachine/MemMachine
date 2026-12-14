@@ -233,6 +233,8 @@ class TestFlushGuards:
         A caller that builds its own file and renames it over the temp file leaves
         the held descriptor on an orphaned inode, so the fsync would report on
         a file nobody is about to publish. That must fail the save, not pass it.
+        Windows refuses that rename while the descriptor is open, which fails
+        the save too.
         """
         index_file_path = tmp_path / "index.idx"
         index_file_path.write_bytes(b"old")
@@ -245,7 +247,9 @@ class TestFlushGuards:
             file_built_elsewhere.replace(index_temp_file_path)
 
         with (
-            pytest.raises(OSError, match="replaced while it was being written"),
+            pytest.raises(
+                OSError, match=r"replaced while it was being written|\[WinError 5\]"
+            ),
             index_file_replacement(index_file_path) as index_temp_file_path,
         ):
             replace_the_temp_file_instead_of_writing_it(index_temp_file_path)
