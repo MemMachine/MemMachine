@@ -88,6 +88,7 @@ bedrock = [
 ]
 cohere = [
     "cohere>=5.20.0",
+    "httpx>=0.25.1",
 ]
 sqlite-vec = [
     "sqlite-vec>=0.1.9",
