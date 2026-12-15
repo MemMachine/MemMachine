@@ -3,10 +3,11 @@
 A vector search engine holds its index in memory and persists it with
 `save(path)`. A save publishes the index: it makes the index the file at
 `path`, which a later load reads. The engine-backed SQLite vector store keeps
-each partition's records in SQLite. Their vectors are in two places: the
-engine's index, and a pending operations log in the same SQLite database,
-which holds every write the saved index may lack. The store trims the log once
-a save returns: it deletes the operations the saved index holds.
+each partition's records in a SQLite table, the records table. Their vectors
+are in two places: the engine's index, and a pending operations log in the
+same SQLite database, which holds every write the saved index may lack. The
+store trims the log once a save returns: it deletes the operations the saved
+index holds.
 
 ## Problem
 
@@ -14,8 +15,8 @@ An engine that writes its index straight to `path` leaves a truncated file if
 the process dies partway through. Once a partition's index has been saved, the
 store requires the file: loading a missing or unreadable index raises
 `IndexLoadError`. Starting from an empty index instead would silently lose
-every vector trimmed from the log. An interrupted save would therefore leave a
-partition that cannot be opened.
+every vector trimmed from the log. After that first save, an interrupted save
+would therefore leave a partition that cannot be opened.
 
 The records table has no vector column, so once the log is trimmed, the saved
 index is the only durable copy of the trimmed vectors. The trim is safe if
@@ -33,9 +34,10 @@ crash or a power failure.
   index, including after a power failure.
 
 Both assume a storage device that completes the flushes it reports, and
-atomicity also assumes a file system that renames atomically. [What a crash
-costs](#what-a-crash-costs) covers a device that loses a flushed write and a
-file system whose rename is not atomic.
+atomicity also assumes a file system that renames atomically. [Effects of
+crashes and power failures](#effects-of-crashes-and-power-failures) covers a
+device that loses a flushed write and a file system whose rename is not
+atomic.
 
 ## How the engines publish
 
@@ -79,7 +81,8 @@ bytes in every trial but one, a FAT32 trial that held the new index. With the
 other file in another directory, exFAT held the old index and the index on
 FAT32 was unreadable, in every trial. With the temp file flushed before the
 rename, the same sequences left the old index or the new one on NTFS and
-exFAT; [What a crash costs](#what-a-crash-costs) covers FAT32.
+exFAT; [Effects of crashes and power
+failures](#effects-of-crashes-and-power-failures) covers FAT32.
 
 The flush goes through a descriptor opened before the engine writes. Linux
 reports a writeback error to every descriptor that was open when the error was
@@ -87,10 +90,12 @@ recorded, and to a descriptor opened later if the error has not been reported
 yet and the kernel still holds the file's state in memory. A flush through a
 descriptor opened after the engine closed its own descriptor can therefore
 report success although the kernel recorded a failed write of the index.
-Holding the descriptor requires the engine to write the temp file in place: an
-engine that built another file and renamed it over the temp file would leave
-the descriptor on an orphaned file. Before it flushes, the helper fails the
-save if the descriptor and the temp path name different files.
+Holding the descriptor requires the engine to write the temp file in place: on
+Linux and macOS, an engine that built another file and renamed it over the
+temp file would leave the descriptor on an orphaned file. Before it flushes,
+the helper fails the save if the descriptor and the temp path name different
+files. Windows refuses that rename while the descriptor is open, which also
+fails the save.
 
 On macOS, `fsync` returns once the data reaches the drive, which may hold it
 in a volatile cache and write later data first. The helper calls `fcntl` with
@@ -145,10 +150,10 @@ of a sequence in the table gave the same outcome on a given file system:
 | New file written through one descriptor, flushed through another | complete | complete | complete |
 
 The control sequences, which end without a flush or a write-through, lost
-their change in every trial, which shows that a copy lacks a change that was
-not flushed. The first two rows were also run with a rename to a name that did
-not exist: with nothing after the rename the name was absent, and with the
-renamed file flushed it held the new index.
+their change in every trial, which shows that a change still in the cache is
+absent from a copy. The first two rows were also run with a rename to a name
+that did not exist: with nothing after the rename the name was absent, and
+with the renamed file flushed it held the new index.
 
 The last row matters because the helper's descriptor on the temp file is not
 the one the engine writes through.
@@ -182,7 +187,7 @@ nothing: in the simulated power loss above, a new file written and flushed
 inside two new nested directories was complete in every trial on all three
 file systems, and missing in every trial without the flush.
 
-## What a crash costs
+## Effects of crashes and power failures
 
 **A process crash loses no write that returned.** Every `upsert` and `delete`
 commits to SQLite before it returns, `startup` replays the log, and the kernel
@@ -270,10 +275,11 @@ records table protects little.
 ### A commit point inside a file
 
 SQLite never commits by renaming. In its default journal mode it commits by
-deleting its rollback journal; in its other modes it truncates or zeroes the
-journal, or appends frames to a write-ahead log. Each needs the writer to own
-the file format. A search engine owns its format and exposes `save(path)`, so
-the store cannot put a commit point inside an index file.
+deleting its rollback journal; in `TRUNCATE` mode it truncates the journal, in
+`PERSIST` mode it overwrites the journal's header with zeros, and in `WAL`
+mode it appends frames to a write-ahead log. Each needs the writer to own the
+file format. A search engine owns its format and exposes `save(path)`, so the
+store cannot put a commit point inside an index file.
 
 For index files, the equivalent would be two index slots plus a generation
 record written into a file that already exists. A save would write the

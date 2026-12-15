@@ -33,10 +33,10 @@ def index_file_replacement(index_file_path: Path) -> Iterator[Path]:
             If the body replaced the yielded file instead of writing it in
             place. `index_file_path` holds its previous content.
         OSError:
-            If a file operation or a flush fails. If the flush of the rename
-            failed, `index_file_path` holds the new index, and a power failure
-            can restore its previous content. Otherwise it holds its previous
-            content.
+            If a file operation or a flush fails. If it failed after the
+            rename, `index_file_path` holds the new index, and a power failure
+            can restore its previous content. If it failed before or during
+            the rename, `index_file_path` holds its previous content.
     """
     index_temp_file_path = _index_temp_file_path(index_file_path)
     # `os.open` below keeps an existing file's bytes, so a stale temp file is

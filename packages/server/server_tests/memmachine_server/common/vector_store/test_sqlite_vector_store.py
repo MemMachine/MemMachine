@@ -1682,8 +1682,8 @@ class TestIndexFileDurability:
 
         A device that loses a flushed write while keeping a later one can
         revert a publication after the trim that followed it has committed.
-        Restoring the index bytes from before r2 was saved reproduces that
-        state.
+        Restoring the index bytes saved before the second record was upserted
+        reproduces that state.
         """
         db_path = tmp_path / "test.db"
         store1, engine1 = await _fresh_store(db_path, tmp_path, save_threshold=1)
