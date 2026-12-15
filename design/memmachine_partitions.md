@@ -172,8 +172,7 @@ MemMachine treats a pending partition as follows:
   none yet.
 - A create request under its name raises `PartitionPendingError`, which reports
   when the name was reserved.
-- An add, or a search of episodic memory, under its name raises
-  `PartitionPendingError`.
+- An add or a search under its name raises `PartitionPendingError`.
 - Reading and updating the memory configuration, and listing, counting, and
   deleting episodes, treat it as absent (see [Requests and the check after a
   write](#requests-and-the-check-after-a-write)).
@@ -206,9 +205,9 @@ A request resolves its partition's name before it calls the components, and uses
 the key from that resolution until it ends. When no live partition has the name,
 a request that lists or counts episodes returns no episodes or a count of zero,
 and a request that updates a partition's configuration raises
-`SessionNotFoundError`. When no partition has the name, an add, or a search of
-episodic memory, raises `SessionNotFoundError`, and the add writes nothing. A
-search of semantic memory alone resolves no partition.
+`SessionNotFoundError`. When no partition has the name, an add or a search
+raises `SessionNotFoundError`, whichever memories it names, and the add writes
+nothing.
 
 An add, an update of a partition's configuration, and a creation check after
 their writes that the partition is live, and raise `SessionNotFoundError` when
@@ -515,8 +514,9 @@ That data is therefore deleted after the two retentions, one after the other.
 
 ## Consequences
 
-- A request that reads or writes a partition's episodic data resolves its name
-  in the registry before it calls the components. An add, an update of a
+- A request that reads or writes a partition's episodic data, and any add or
+  search, resolves the partition's name in the registry before it calls the
+  components. An add, an update of a
   partition's configuration, and a creation read the registry again after their
   writes. Semantic ingestion reads the registry once for each episode it loads.
 - Listing an organization's partitions reads the registry and no component.

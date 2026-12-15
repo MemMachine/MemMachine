@@ -34,11 +34,12 @@ from memmachine_server.common.resource_manager.resource_manager import (
 )
 from memmachine_server.main.memmachine import prepare_memmachine_partition_registry
 from memmachine_server.server.api_v2.mcp import (
-    initialize_resource,
+    init_global_memory,
     load_configuration,
     mcp,
     mcp_app,
     mcp_http_lifespan,
+    shutdown_global_memory,
 )
 from memmachine_server.server.api_v2.router import RestError, load_v2_api_router
 from memmachine_server.server.diagnostics import dump_traceback, install_sigusr1_handler
@@ -304,9 +305,13 @@ def main() -> None:
                 """Initialize resources and run MCP server in the same event loop."""
                 install_sigusr1_handler()
                 try:
-                    await initialize_resource()
+                    # The same startup as the HTTP servers: the tools read the
+                    # module-level MemMachine, which only this call sets and
+                    # starts, and the default project is created here too.
+                    await init_global_memory()
                     await mcp.run_stdio_async()
                 finally:
+                    await shutdown_global_memory()
                     dump_traceback()
 
             asyncio.run(run_mcp_server())

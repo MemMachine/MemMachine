@@ -1217,7 +1217,7 @@ class MemMachine:
     async def _search_episodic_memory(
         self,
         *,
-        session_data: InstanceOf[SessionData],
+        partition_key: str,
         query: str,
         limit: int | None = None,
         expand_context: int = 0,
@@ -1229,7 +1229,7 @@ class MemMachine:
         Query episodic memory for relevant episodes.
 
         Args:
-            session_data: Session context used to select the memory.
+            partition_key: The key the session's episodic memory is stored under.
             query: Query string.
             limit: Optional maximum number of results.
             expand_context: Number of surrounding episodes to return with each match.
@@ -1243,10 +1243,9 @@ class MemMachine:
         """
         episodic_memory_manager = await self._resources.get_episodic_memory_manager()
         self._require_episodic_memory_enabled()
-        registration = await self._resolve_session(session_data.session_key)
 
         async with episodic_memory_manager.open_episodic_memory(
-            str(registration.partition_uuid)
+            partition_key
         ) as episodic_session:
             if retrieval_agent is None or episodic_session.long_term_memory is None:
                 response = await episodic_session.query_memory(
@@ -1447,16 +1446,24 @@ class MemMachine:
         Returns:
             Aggregated search results across memory types.
 
+        Raises:
+            PartitionPendingError:
+                If the session's creation has not completed.
+            SessionNotFoundError:
+                If the session does not exist, whichever memories the search
+                names.
+
         """
         episodic_task: Task | None = None
         semantic_task: Task | None = None
 
         property_filter = parse_filter(search_filter) if search_filter else None
+        registration = await self._resolve_session(session_data.session_key)
         if MemoryType.Episodic in target_memories:
             retrieval_agent = await self._get_retrieval_agent() if agent_mode else None
             episodic_task = asyncio.create_task(
                 self._search_episodic_memory(
-                    session_data=session_data,
+                    partition_key=str(registration.partition_uuid),
                     query=query,
                     limit=limit,
                     expand_context=expand_context,
