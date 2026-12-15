@@ -67,11 +67,11 @@ class TestIndexFileReplacement:
 
     def test_clears_stale_temp_before_writing(self, tmp_path: Path):
         index_file_path = tmp_path / "index.idx"
-        # A temp file left by an interrupted save.
+        # A temp file left by an interrupted publication.
         (tmp_path / "index.idx.tmp").write_text("STALE")
 
         with index_file_replacement(index_file_path) as index_temp_file_path:
-            # The yielded file holds none of the stale bytes.
+            # The yielded file starts empty.
             assert index_temp_file_path.read_text() == ""
             index_temp_file_path.write_text("NEW")
 
@@ -90,7 +90,7 @@ class TestRemoveStaleIndexTempFile:
 
     def test_no_temp_is_noop(self, tmp_path: Path):
         index_file_path = tmp_path / "index.idx"
-        # Returns when there is nothing to clear.
+        # Returns without raising when no temp file exists.
         remove_stale_index_temp_file(index_file_path)
 
     def test_leaves_index_file_untouched(self, tmp_path: Path):
@@ -111,8 +111,7 @@ class TestFlushFailsTheSave:
         def failing_fsync(fd: int) -> None:
             raise OSError(5, "Input/output error")
 
-        # Patched at `_fsync`, which every flush in the module calls; on
-        # macOS it issues `F_FULLFSYNC`.
+        # Every flush in the module, on every platform, calls `_fsync`.
         monkeypatch.setattr(index_persistence, "_fsync", failing_fsync)
 
         with (
@@ -129,10 +128,10 @@ class TestRenameIsFlushed:
     def test_the_rename_is_flushed_after_it_is_issued(
         self, tmp_path: Path, monkeypatch
     ):
-        """The temp file is flushed before the rename.
+        """One flush runs before the rename and one after it.
 
-        After the rename, the renamed file is flushed on Windows, and its
-        directory on Linux and macOS.
+        The flush after the rename is of the renamed file on Windows and of its
+        directory on other platforms.
         """
         index_file_path = tmp_path / "index.idx"
         index_file_path.write_bytes(b"old")
@@ -202,7 +201,7 @@ class TestCreateIndexDirectory:
     def test_flushes_each_new_directory_and_the_one_that_holds_them(
         self, tmp_path: Path, monkeypatch
     ):
-        """A directory's entry is in its parent, so the existing parent is flushed too."""
+        """The existing directory that holds the topmost new one is flushed too, since it holds that directory's entry."""
         flushed: list[tuple[int, int]] = []
         real_fsync = index_persistence._fsync
 
@@ -227,11 +226,11 @@ class TestCreateIndexDirectory:
 
 class TestFlushGuards:
     def test_a_writer_that_replaces_the_file_fails_the_save(self, tmp_path: Path):
-        """A body that renames its own file over the temp file publishes nothing.
+        """If the body renames another file over the temp file, the index file keeps its previous content.
 
-        The held descriptor then refers to an orphaned file, so the block
-        raises `RuntimeError`. On Windows the open descriptor makes the body's
-        rename raise `PermissionError`.
+        The held descriptor then refers to the replaced file, which has no
+        name, so the block raises `RuntimeError`. On Windows the open
+        descriptor makes the body's rename raise `PermissionError`.
         """
         index_file_path = tmp_path / "index.idx"
         index_file_path.write_bytes(b"old")

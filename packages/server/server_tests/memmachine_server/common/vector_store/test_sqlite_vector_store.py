@@ -1678,12 +1678,12 @@ class TestIndexFileDurability:
     async def test_a_reverted_publication_costs_search_not_the_record_row(
         self, tmp_path
     ):
-        """A record whose index publication was reverted keeps its row, and search omits it.
+        """After a device reverts the publication that added a record, the record keeps its row, and search omits it.
 
         A device that loses a flushed write while keeping a later one can
-        revert a publication after the trim that followed it has committed.
-        Restoring the index bytes saved before the second record was upserted
-        reproduces that state.
+        revert a publication after the store has deleted the pending
+        operations that publication held. Restoring the index bytes saved
+        before the second record was upserted reproduces that state.
         """
         db_path = tmp_path / "test.db"
         store1, engine1 = await _fresh_store(db_path, tmp_path, save_threshold=1)
@@ -1697,8 +1697,8 @@ class TestIndexFileDurability:
         assert len(idx_files) == 1
         published_without_r2 = idx_files[0].read_bytes()
 
-        # Saves an index holding r1 and r2, then deletes the pending operation
-        # that holds r2's vector.
+        # With `save_threshold=1`, this upsert saves an index holding r1 and
+        # r2, then deletes the pending operation that holds r2's vector.
         r2 = _make_record(vector=_normalize([0.0, 1.0, 0.0]))
         await partition.upsert(records=[r2])
         assert await _pending_operation_count(engine1) == 0
@@ -1706,7 +1706,8 @@ class TestIndexFileDurability:
         await store1.shutdown()
         await engine1.dispose()
 
-        # The device lost the publications that held r2.
+        # Simulate a device that lost both publications that held r2: the save
+        # the upsert made and the save `shutdown` made.
         idx_files[0].write_bytes(published_without_r2)
 
         store2, engine2 = await _fresh_store(db_path, tmp_path)
