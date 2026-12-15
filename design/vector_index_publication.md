@@ -22,9 +22,8 @@ store requires the file: loading a missing or unreadable index raises
 every vector trimmed from the log. After that first save, an interrupted save
 would therefore leave a partition whose index cannot be loaded.
 
-Once the log is trimmed, the saved index is the only durable copy of the
-trimmed vectors. The trim is safe if every later load is certain to read that
-index, including after a process crash or a power failure.
+The trim is safe if every later load is certain to read the saved index,
+including after a process crash or a power failure.
 
 ## Save contract
 
@@ -70,8 +69,8 @@ size its library computes for the index, and fails the save when they differ.
 ### The flush before the rename
 
 The flush comes before the rename because otherwise the rename can reach the
-disk before the data does, and a power failure then leaves `path` naming a
-file whose data never arrived. With the data flushed first, an atomic rename
+disk before the data, and a power failure then leaves `path` naming a file
+whose data never arrived. With the data flushed first, an atomic rename
 leaves `path` naming complete data.
 
 A simulated power loss on Windows, whose method is described under [the flush
@@ -171,9 +170,9 @@ The test flushed the directory through a handle opened with the Windows API.
 That wrote the rename on NTFS only. On exFAT and FAT32 the call succeeded and
 the rename was absent from the copy. For FAT32 that matches Microsoft's
 published FAT driver, whose flush routine notes that flushing a directory
-does nothing. `MOVEFILE_WRITE_THROUGH` wrote the rename on all three file
-systems, as flushing the renamed file did. The helper flushes the renamed file
-because that needs no call beyond those it already makes.
+does nothing. `MOVEFILE_WRITE_THROUGH` and the flush of the renamed file each
+wrote the rename on all three file systems. The helper flushes the renamed
+file because that needs no call beyond those it already makes.
 
 A write issued while a copy runs can be in the copy, so a copy can hold a
 change that a power failure at the end of the sequence would lose. Every
@@ -258,9 +257,8 @@ dropped before its next load or save.
 
 Without the flush after the rename a save is still atomic, but a power failure
 after the trim commits can revert `path`, even on a device that completes the
-flushes it reports. Records then drop out of search, and a partition whose
-first publication reverts has an index that cannot be loaded. The flush after
-the rename prevents both, for one more flush per save.
+flushes it reports. The flush after the rename prevents that, for one more
+flush per save.
 
 ### Delayed trimming
 
@@ -285,11 +283,10 @@ of dropping records from search without a sign.
 Its costs would be a second index file per partition, and a whole-index write
 on every save. hnswlib and USearch write the whole index on every save
 already; an engine that saves incrementally into one file could no longer do
-so. Its advantages over a flushed rename would appear on FAT32, where a rename
-is not atomic, and on a device that loses a flushed write while keeping a
-later one, where SQLite itself can be corrupted. The records table is the
-authority on what exists, so protecting the index against a failure that can
-corrupt the records table protects little.
+so. Its advantages over a flushed rename would appear on FAT32 on Windows,
+where a rename is not atomic, and on a device that loses a flushed write while
+keeping a later one, where SQLite itself can be corrupted. Protecting the
+index against a failure that can corrupt the records table protects little.
 
 ### A commit point inside a file
 
@@ -322,8 +319,8 @@ after every crash, which is slow for a graph index.
 
 ### Detecting a reverted publication
 
-The index holds each vector under its record's key. Comparing the number of
-keys in the index with the number of records can miss a reverted publication.
+Comparing the number of keys in the index with the number of records can miss
+a reverted publication.
 A record deleted and upserted again after the save that the index reverted to
 gets a new key, so the reverted index holds the old key and lacks the new one,
 and the counts match. A check that works needs a digest of the key set that
@@ -336,5 +333,4 @@ a device that loses a flushed write while keeping a later one.
 The store could wrap each engine's `save` in the temp file and the rename. An
 engine that saves incrementally into its file would then have to write the
 whole index on every save, so the contract lets each engine decide how it
-writes its index. Each engine publishes its own index, and the helper serves
-an engine that writes a whole file.
+writes its index. The helper serves an engine that writes a whole file.
