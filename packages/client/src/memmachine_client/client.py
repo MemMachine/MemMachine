@@ -543,9 +543,9 @@ class MemMachineClient:
         Check that the MemMachine server is ready to serve requests.
 
         Requests `/api/v2/ready`, which checks the databases the server's
-        memory configuration uses. A required database is one a default add
-        or search on a new project reaches; the server answers 503 only when
-        one of those fails, and 200 with status `degraded` when only an
+        memory configuration uses. A required database is one that creating a
+        project, or a default add or search on it, reaches; the server answers
+        503 only when one of those fails, and 200 with status `degraded` when only an
         optional one does.
 
         Args:

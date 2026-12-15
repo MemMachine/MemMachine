@@ -335,9 +335,10 @@ class SpecDoc:
     checking it failed, and `timeout` when it did not answer in time."""
 
     STORE_REQUIRED = """
-    Whether a default add or search, one that names no memory types, on a new
-    project reaches this store. Only a required store that fails turns the
-    answer to 503; an optional one is reported and the answer stays 200."""
+    Whether creating a project, or a default add or search on it, one that
+    names no memory types, reaches this store. Only a required store that
+    fails turns the answer to 503; an optional one is reported and the answer
+    stays 200."""
 
     RESOURCE_NAME = """
     The unique name/identifier of the resource."""
@@ -778,6 +779,10 @@ class RouterDoc:
     ADD_MEMORIES = """
     Add memory messages to a project.
 
+    A project that does not exist is not created: the request is answered with
+    404. The server creates the project `universal/universal`, which a request
+    that omits `org_id` and `project_id` names, when it starts.
+
     The `types` field in the request specifies which memory types to add to:
     - If `types` is empty or not provided, memories are added to all types (episodic and semantic)
     - If `types` only contains `"episodic"`, memories are added only to Episodic memory
@@ -796,7 +801,8 @@ class RouterDoc:
     """
 
     SEARCH_MEMORIES = """
-    Search memories within a project.
+    Search memories within a project. A project that does not exist is not
+    created: the request is answered with 404.
 
     System returns the top K relevant memories matching the natural language query.
     The result is sorted by timestamp to help with context.
@@ -865,11 +871,11 @@ class RouterDoc:
     rerankers are not checked.
 
     A store fails when its check fails or it does not answer within 5
-    seconds. Each store is required or optional. A required store is one a
-    default add or search, which names no memory types, on a new project
-    reaches: the session and episode store databases, the stores of the
-    deployment's long-term memory backend while episodic memory and
-    long-term memory are enabled, and semantic memory's storage and config
+    seconds. Each store is required or optional. A required store is one
+    that creating a project, or a default add or search on it, which names no
+    memory types, reaches: the session and episode store databases, the
+    stores of the deployment's long-term memory backend while episodic memory
+    and long-term memory are enabled, and semantic memory's storage and config
     database while semantic memory is enabled. Every other checked store is
     optional: the other backend's stores, the stores of a disabled section,
     and a store the server holds a connection to that the configuration does

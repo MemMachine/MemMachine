@@ -172,8 +172,8 @@ MemMachine treats a pending partition as follows:
   none yet.
 - A create request under its name raises `PartitionPendingError`, which reports
   when the name was reserved.
-- An add, or a search of episodic memory, under its name waits for the creation,
-  as described below.
+- An add, or a search of episodic memory, under its name raises
+  `PartitionPendingError`.
 - Reading and updating the memory configuration, and listing, counting, and
   deleting episodes, treat it as absent (see [Requests and the check after a
   write](#requests-and-the-check-after-a-write)).
@@ -186,12 +186,19 @@ Deciding that a pending partition was abandoned is left to the caller, who
 deletes the partition and can then create it again. The drop that completes the
 deleted partition's purge rounds deletes its record, if one was written.
 
-An add, or a search of episodic memory, under a name that no partition has
-creates the partition in the same three steps, with the deployment's default
-configuration. When another creation has the name pending, the add or search
-waits and tries again a bounded number of times, and raises
-`PartitionPendingError` if the partition is still pending at the last attempt. A
-search of semantic memory alone resolves no partition.
+A request that reads or writes memories creates no partition. Two callers create
+one without a create request from a client, in the same three steps and with the
+deployment's default configuration, if no partition has the name:
+
+- **The server, when it starts**, creates the project `universal/universal`,
+  which a request that omits `org_id` and `project_id` names. When that creation
+  fails, the failure is logged and the server starts without the project.
+- **The MCP add tool** creates the project it adds to. MCP has no tool that
+  creates a project.
+
+When another creation has the name pending, they wait and try again a bounded
+number of times, and raise `PartitionPendingError` if the partition is still
+pending at the last attempt.
 
 ### Requests and the check after a write
 
@@ -199,7 +206,9 @@ A request resolves its partition's name before it calls the components, and uses
 the key from that resolution until it ends. When no live partition has the name,
 a request that lists or counts episodes returns no episodes or a count of zero,
 and a request that updates a partition's configuration raises
-`SessionNotFoundError`.
+`SessionNotFoundError`. When no partition has the name, an add, or a search of
+episodic memory, raises `SessionNotFoundError`, and the add writes nothing. A
+search of semantic memory alone resolves no partition.
 
 An add, an update of a partition's configuration, and a creation check after
 their writes that the partition is live, and raise `SessionNotFoundError` when
@@ -358,12 +367,18 @@ That data is therefore deleted after the two retentions, one after the other.
   event memory, MemMachine creates one event memory partition for each
   MemMachine partition and deletes it by name. Event memory's own registry and
   purge rounds then delete that partition's data.
+- **No memory request creates a partition.** An add or a search that created the
+  project it names would give it the deployment's default configuration without
+  the caller asking for a project, and a mistyped name would answer from a new,
+  empty project. `SessionNotFoundError` tells the caller that the project does
+  not exist. The project that a request naming none goes to, and the projects of
+  MCP, whose tools cannot create one, are created for the caller (see
+  [Creation](#creation)).
 - **Readiness counts event memory's stores as required whenever the deployment
   configures event memory.** Creating a project creates its event memory
   partition whatever the project's backend and whether its long-term memory is
-  on, and a default add on a new project creates the project, even when it then
-  refuses the request. Readiness counts as required the stores that a default
-  request on a new project reaches (see [Required and optional
+  on. Readiness counts as required the stores that creating a project, or a
+  default request on it, reaches (see [Required and optional
   stores](health_probes.md#required-and-optional-stores)), so it counts event
   memory's vector store, segment store, and partition registry.
 
@@ -480,9 +495,6 @@ That data is therefore deleted after the two retentions, one after the other.
   such sets, a store could purge a partition's sets by its UUID: the
   unregistration would accept the deletion of a partition's semantic data, and
   the purge rounds would complete it.
-- **Whether a request other than a create request creates a partition.** An add,
-  or a search of episodic memory, under a name that no partition has creates
-  one.
 - **How the server's work is divided among the components:** whether short-term
   memory's summary moves out of the session data manager, whether the instance
   cache is shared across processes, and whether MemMachine stops writing an
