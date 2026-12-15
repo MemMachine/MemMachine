@@ -33,8 +33,8 @@ registry](partition_registry.md),
   resolves by type (BITMAP for BOOL, STL_SORT for TIMESTAMPTZ, HYBRID
   otherwise: BITMAP under 100 distinct values, STL_SORT above). A datetime is
   a TIMESTAMPTZ field holding its instant, written in UTC: a filter compares
-  only instants, a search answers with record UUIDs and scores, and Milvus
-  refuses an offset with a seconds component. Milvus caps a collection at
+  only instants, a search returns record UUIDs and scores, and Milvus refuses
+  an offset with a seconds component. Milvus caps a collection at
   `proxy.maxFieldNum` fields (64 on 2.6, 256 on 3.0), so a store declares at
   most 60 properties on 2.6. A condition whose value is of another type than
   its key declares matches nothing. Negation is the complement, as on Qdrant:
@@ -44,23 +44,23 @@ registry](partition_registry.md),
   square root of Milvus's squared Euclidean distance).
 - **Server-configured limits stay the server's.** A search `limit` reaches the
   server, which refuses one above `quotaAndLimits.limits.topK`. A declared
-  string's VARCHAR length is `max_varchar_length` (65,535 unless configured,
+  string's VARCHAR length is `max_varchar_length` (65,535 by default,
   within `proxy.maxVarCharLength`), and a purge batch `purge_batch_size`
-  (10,000 unless configured, within
-  `quotaAndLimits.limits.maxQueryResultWindow`); both are settings, not
-  constants. A native collection keeps the VARCHAR length it was created
-  with, so a changed `max_varchar_length` applies to native collections
-  created afterward. A declared property's field name is its key, at most 32
-  bytes, under `_p_`, within `proxy.maxNameLength` (255 unless configured).
-- **Preparation converges:** `prepare` creates the collection and its indexes
-  (named by their fields) only when missing. `startup` loads the collection,
-  a no-op when it is loaded already.
-- **A delete raises unless Milvus accepted every key sent.** Milvus counts the
+  (10,000 by default, within `quotaAndLimits.limits.maxQueryResultWindow`);
+  both are settings, not constants. A native collection keeps the VARCHAR
+  length it was created with, so a changed `max_varchar_length` applies to
+  native collections created afterward. A declared property's field name is its
+  key, at most 32 bytes, under `_p_`, within `proxy.maxNameLength` (255 by
+  default).
+- **Preparation converges:** `prepare` creates the collection if it is
+  missing, and each index, named by its field, that is missing. `startup`
+  loads the collection, a no-op when it is loaded already.
+- **A delete raises if Milvus did not accept every key sent.** Milvus counts the
   primary keys a delete accepts, present or not (milvus-io/milvus#51566), and
   pymilvus's async client returns that count for a delete Milvus rejected, so
   the store compares it with the keys it sent.
 - **Oversized upserts are halved.** Milvus refuses a request over
-  `proxy.grpc.serverMaxRecvSize` (64 MiB unless configured) with gRPC's
+  `proxy.grpc.serverMaxRecvSize` (64 MiB by default) with gRPC's
   RESOURCE_EXHAUSTED status before writing any of it, and pymilvus raises that
   status as it is (measured on 2.6.24). An upsert refused so is halved until
   its halves fit or a single entity is refused, as on Qdrant. Any other error
@@ -101,7 +101,7 @@ default says to raise `ef` and `refine_k` if recall is insufficient
 Measured on Milvus 2.6.24 (180k vectors of 384 dimensions from a mixture of
 64 clusters; tenants of 100k, 10k, 1k, and 100 rows; 100 queries per tenant
 size; recall@k against exact search within the tenant), on the 100k-row
-tenant, over two runs unless marked:
+tenant, over two runs, or one run where marked:
 
 | Index and search | Recall@10 | Recall@100 | Search p50, k=10 / k=100 |
 |---|---|---|---|
@@ -142,11 +142,11 @@ The partition UUID is in the primary key because Milvus's upsert deletes by
 primary key in every partition (`AllPartitionsID`) before inserting: with the
 bare record UUID as the key, one partition's upsert would delete another
 partition's record of the same UUID. With the composite key, two partitions'
-records of one UUID are two entities, and a reused UUID's record is simply
-stored, which meets the [isolation](vector_store_isolation.md) guarantee. The
+records of one UUID are two entities, and a reused UUID's record is stored,
+which meets the [isolation](vector_store_isolation.md) guarantee. The
 record UUID is also kept in its own field, which reads return. Measured
-against bare keys (Milvus 2.6.24, 4 CPUs / 5 GB; 1.3M rows: 1,000 tenants of
-1,000 and 3 dead tenants of 100,000; one run):
+against bare keys (Milvus 2.6.24, 4 CPUs / 5 GB; 1.3M rows: 1,000 tenants
+of 1,000 and 3 dead tenants of 100,000; one run):
 
 | p50 | Composite key | Bare key | Bare, filtered on partition UUID |
 |---|---|---|---|

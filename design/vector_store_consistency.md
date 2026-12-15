@@ -5,15 +5,16 @@ Part of [vector store horizontal scaling](vector_store_horizontal_scaling.md).
 ## Problem
 
 Once any process may serve any partition, what a read sees of earlier writes,
-including writes from other processes, is part of the contract, and the
-contract said nothing about it. Under that silence:
+including writes from other processes, is part of the contract. A contract
+that says nothing about it leaves every store, caller, and test to make an
+assumption of its own:
 
-- the Milvus store read at Session consistency, which stalls every search in a
+- a Milvus store can read at Session consistency, which stalls every search in a
   process behind that process's own writes, and means nothing to another
   process;
-- `VectorStoreCollection.get` fed a read-modify-write in semantic memory whose
-  correctness depended on reading every earlier write (#1721);
-- the stores' tests assumed every write is visible to the next read.
+- a caller can read a record back to write it again, which loses an update if
+  the read misses an earlier write (#1721);
+- a test can require every write to be visible to the next read.
 
 ## The contract
 
@@ -25,15 +26,15 @@ contract said nothing about it. Under that silence:
 The contract promises as little as every store can keep, and a store that
 keeps more says so on itself: a store that states nothing may delay. It says
 nothing about overlapping writes to one record, which no caller depends on. It
-promises no read-your-writes, and a query answers records' UUIDs and scores,
+promises no read-your-writes, and a query returns records' UUIDs and scores,
 from which no caller can read back what it wrote.
 
 ## What each store states
 
 | Store | Delay before queries reflect a write (stated by the store) | Overlapping writes to one record (not in the contract) |
 |---|---|---|
-| SQLite (engine-backed) | none | a known bug: the table and the search engine can apply them in different orders (#1468) |
-| sqlite-vec | none | one SQL transaction each |
+| SQLite (engine-backed) | not stated; a write returns once applied | a known bug: the table and the search engine can apply them in different orders (#1468) |
+| sqlite-vec | not stated; a write returns once applied | one SQL transaction each |
 | Qdrant, one node | not stated; a write returns once applied, since the store waits for it (see [Qdrant](qdrant_vector_store.md)) | applied in one order |
 | Qdrant, replicated | unbounded, not stated: a query reads one replica | can diverge across replicas under Qdrant's default `weak` ordering (see below) |
 | Milvus | at most `common.gracefulTime` (5 s by default) at Bounded, the default level; stated | one write-ahead log order |
@@ -64,29 +65,30 @@ read can miss a write another replica has (see
 
 ## Decisions
 
-**The contract has no `get`.** It had one production caller, semantic memory's
-`update_feature`, which read a feature's stored vector back to write it again
-with fresh properties, because `upsert` replaces a whole record.
+**The contract has no `get`.** A `get` would have one production caller,
+semantic memory's `update_feature`, if the vector store held a feature's
+properties: the update would read the feature's stored vector back to write it
+again with fresh properties, because `upsert` replaces a whole record.
 
 - A read that feeds a write turns a stale read into a lasting wrong write.
   Concurrent updates could write an old embedding back over a new one on every
-  backend at every consistency level, and a read that missed the record failed
-  the update after the row had committed (#1721).
+  backend at every consistency level, and a read that missed the record would
+  fail the update after the row had committed (#1721).
 - A `get` safe to write from must reflect every write that returned before it
   began, from any process. Qdrant gives that on one node; on replicas, by its
   documentation, a read can miss a write another replica has. Milvus gives it
   only at Strong, whose wait under steady writes is measured in the
   [Milvus](milvus_vector_store.md) document.
-- Nothing replaces it. The feature row is the authority for everything but the
-  embedding, and an update writes the vector store only when given a new
-  embedding.
+- Nothing replaces `get`. The feature row is the authority for everything but
+  the embedding, so an update writes the vector store if it is given a new
+  embedding, and otherwise writes the feature row alone.
 
-**A query answers UUIDs and scores.**
-Returned properties were copies of what the callers' own stores hold, only as
-fresh as the store's reads, and an invitation to treat them as the record; no
-caller needs them. Each caller resolves a hit through the store that owns the
-mapping: event memory through the segment store's derivative rows, semantic
-memory through the feature row's `vector_uuid` column. Properties are still
+**A query returns UUIDs and scores.** Returned properties would be copies
+of what the callers' own stores hold, only as fresh as the store's reads,
+and an invitation to treat them as the record; no caller needs them. Each
+caller resolves a hit through the store that owns the mapping: event
+memory through the segment store's derivative rows, semantic memory
+through the feature row's `vector_uuid` column. Properties are still
 stored and filtered on.
 
 **Every read of a store runs at one level.** On Milvus that is Milvus's

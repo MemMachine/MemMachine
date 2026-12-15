@@ -8,14 +8,14 @@ A record is addressed by its UUID within its partition, and an upsert
 replaces a whole record. On a backend where the partitions of a store share
 one id space, one partition's upsert of a UUID another partition already
 holds would replace that other partition's record. Qdrant is such a backend
-as MemMachine lays it out: a store's partitions share its native collection,
-and a point's id was its record's UUID. The contract guarded against it with
-a rule on callers, that a record's UUID is minted by the service and never a
-value a caller supplied, which held only as long as every ingestion path
-honored it. This document answers what keeps partitions apart, what happens
-when a UUID is reused (across partitions, across partitions created under
-one name, or by a caller that chose it), and what the contract can promise,
-given that every backend has to be able to keep the promise.
+as MemMachine lays it out: a store's partitions share its native collection
+and that collection's one space of point ids. A rule on callers, that a
+record's UUID is minted by the service and never a value a caller supplied,
+prevents the replacement as long as every ingestion path honors the rule.
+This document answers what keeps partitions apart, what happens when a UUID
+is reused (across partitions, across partitions created under one name, or
+by a caller that chose it), and what the contract can promise, given that
+every backend has to be able to keep the promise.
 
 ## Partitions under one name
 
@@ -52,7 +52,8 @@ SHA-1 collision needs control of both inputs.
 ### Other backends
 
 Surveyed from vendor documentation and source (2026-09-29; none of these
-backends was run). Every one can, almost always by scoping the id.
+backends was run). Every one of them can keep the guarantee, almost
+always by scoping the id.
 
 | Backend | Per-tenant unit that scopes ids | Tenant in the native id | Conditional write (outcome on collision) |
 |---|---|---|---|
@@ -72,7 +73,7 @@ backends was run). Every one can, almost always by scoping the id.
 
 ## Alternatives considered
 
-- **Keep the rule that UUIDs are service-minted.** It holds only while every
+- **Keep the rule that UUIDs are service-minted.** It holds while every
   ingestion path honors it, and a slip replaces another tenant's record, a
   security failure far from its cause.
 - **A conditional upsert on Qdrant** (`update_filter` on the writer's

@@ -96,18 +96,18 @@ with a new UUID.
     first key would step over all of them, making each batch cost in
     proportion to what was already purged; a batch that continues from
     the cursor reads no row an earlier batch deleted. A walk from the
-    cursor that reaches the end clears it, and only a call that searches
-    from the partition's first key answers that nothing remains, so a row
-    that lands behind the cursor is still found. A search from the first
-    key steps over the deleted rows vacuum has not yet removed, so the
-    call that finds the partition empty costs in proportion to them. Link
-    rows are deleted by cascade from their segments, measured faster than
-    deleting them manually at one and at four links per segment. A call's
-    transaction therefore also scales with the links per segment, which
-    the deriver sets and the store cannot reject after derivation.
-  - A call returns False only when it searched from the partition's first
-    key and found nothing, so a call that returns False proves the
-    partition's segments gone from the store. Link rows are deleted with
+    cursor that reaches the end clears the cursor, and the next call
+    searches from the partition's first key, so a row that lands behind the
+    cursor is found before a call reports that nothing remains. A search
+    from the first key steps over the deleted rows vacuum has not yet
+    removed, so the call that finds the partition empty costs in proportion
+    to them. Link rows are deleted by cascade from their segments, measured
+    faster than deleting them manually at one and at four links per segment.
+    A call's transaction therefore also scales with the links per segment,
+    which the deriver sets and the store cannot reject after derivation.
+  - A call returns False if it searched from the partition's first key and
+    found nothing, and True otherwise, so a call that returns False proves
+    the partition's segments gone from the store. Link rows are deleted with
     their segments by the foreign key's cascade and by nothing else: the
     store requires foreign-key enforcement of its engine (on SQLite, per
     connection) and does not verify it, so an engine without enforcement
@@ -161,13 +161,14 @@ deletion's lock on the partition's row, a purge or a deletion failed with a
 deadlock in 14 of 20 rounds; with it, in none of 20.
 
 A dropped partition has no row to lock, and holds no segments: its owner
-drops it only once no write to it can be in flight and a purge has found
-none of its segments. Only a write that breaks
-[the bound fencing sets](partition_registry.md#fencing) leaves segments in
-a dropped partition, where no handle reads them. A purge of that partition
+drops it once no write to it can be in flight and a purge has found none
+of its segments. Only a write that breaks [the bound fencing
+sets](partition_registry.md#fencing) leaves segments in a dropped
+partition, where no handle reads them. A purge of that partition
 repeated after the drop, and a deletion on it, then lock those segments
-with no lock on the row before them, so a purge can deadlock with another
-purge or with a deletion; like the write, that case is outside this design.
+with no lock on the row before them, so a purge can deadlock with
+another purge or with a deletion; like the write, that case is outside
+this design.
 
 The order of `delete_segments`'s row locks is the order in which its
 statements reach PostgreSQL. PostgreSQL documents its part: it runs a
@@ -212,15 +213,15 @@ for. `delete_segments` runs one `DELETE` per segment on every dialect.
 Given the keys as one `IN` list, PostgreSQL chooses between an index lookup
 per key and one scan of the partition's whole range of an index led by the
 partition UUID, filtered by the list. It prices that scan by the number of
-rows it estimates the partition to hold. It has that number only for the
-partitions among the column's most common values (100 at the default
-statistics target), and only in a plan built for the statement's parameter
-values. For any other partition, it uses the average over the partitions
-outside the most common values, and in the generic plan a prepared
-statement switches to after five executions, the average over all
+rows it estimates the partition to hold. In a plan built for the
+statement's parameter values, it has that number for the partitions among
+the column's most common values (100 at the default statistics target),
+and for a partition outside those values it uses the average over all the
+partitions outside them. In the generic plan a prepared statement
+switches to after five executions, it uses the average over all
 partitions. Where most tenants are small, it prices the scan below the
-lookups once the list holds more than a few keys, and on a large tenant the
-scan reads every row the tenant has.
+lookups once the list holds more than a few keys, and on a large tenant
+the scan reads every row the tenant has.
 
 Measured on PostgreSQL 18.6 (0.6 to 6 million rows, statistics from
 `ANALYZE`, data in memory; times are the server's mean execution time over
@@ -243,11 +244,11 @@ Measured on PostgreSQL 18.6 (0.6 to 6 million rows, statistics from
   tenant, and the cost of the statement above with the number of keys
   alone: up to 3 µs of execution per key.
 
-For one key, the index on the partition UUID and the key answers in one
-lookup at any estimate, and no scan of the partition's range is priced
-below it. Where the planner estimates the partition at two rows or more, it
-prices the scan above the lookup, so the plan depends on neither the
-partition's size nor the plan mode. It held in every case measured on
+For one key, one lookup in the index on the partition UUID and the key finds
+the key's rows, and no scan of the partition's range is priced below that
+lookup at any estimate. Where the planner estimates the partition at two rows
+or more, it prices the scan above the lookup, so the plan depends on neither
+the partition's size nor the plan mode. It held in every case measured on
 PostgreSQL 18: seven distributions of tenant sizes, 1 to 500 keys, plans
 built for the values and generic plans, with and without statistics, at
 `random_page_cost` 4 and 1.1. It held for three of the distributions on
