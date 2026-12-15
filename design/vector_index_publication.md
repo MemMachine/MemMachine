@@ -84,9 +84,10 @@ With the unrelated file in another directory, exFAT held the old index and the
 index on FAT32 was unreadable, in every trial.
 
 With the temp file flushed before the rename, the same two sequences left the
-new index on NTFS in every trial. exFAT held the new index with the unrelated
-file in the same directory, and the old index with it in another directory.
-[Effects of crashes and power
+new index on NTFS in every trial. With the unrelated file in the same
+directory, exFAT and FAT32 held the new index in every trial. With the
+unrelated file in another directory, exFAT held the old index in every trial,
+and [Effects of crashes and power
 failures](#effects-of-crashes-and-power-failures) covers FAT32.
 
 The flush goes through a descriptor opened before the engine writes. Linux
@@ -320,13 +321,13 @@ after every crash, which is slow for a graph index.
 ### Detecting a reverted publication
 
 Comparing the number of keys in the index with the number of records can miss
-a reverted publication.
-A record deleted and upserted again after the save that the index reverted to
-gets a new key, so the reverted index holds the old key and lacks the new one,
-and the counts match. A check that works needs a digest of the key set that
-every engine maintains, or a full reconciliation at startup, which costs most
-where indexes are largest. Neither is worth its cost against a loss that needs
-a device that loses a flushed write while keeping a later one.
+a reverted publication. A record deleted and upserted again after the save
+that the index reverted to gets a new key, so the reverted index holds the old
+key and lacks the new one, and the counts match. A check that works needs a
+digest of the key set that every engine maintains, or a full reconciliation at
+startup, which costs most where indexes are largest. Neither is worth its cost
+against a loss that needs a device that loses a flushed write while keeping a
+later one.
 
 ### Publication in the store
 
