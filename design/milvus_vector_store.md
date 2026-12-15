@@ -215,7 +215,8 @@ writes take effect in one order everywhere. A query node searches at its
 that reaches the request's guarantee timestamp (`waitTSafe`,
 `internal/querynodev2/delegator/delegator.go`):
 
-- `Strong`: the request's own start, so every write that returned before it;
+- `Strong`: the request's own start, so the read reflects every write that
+  returned before it;
 - `Bounded`: the start less `common.gracefulTime` (5,000 ms by default);
 - `Session`: the searching process's last write, which pymilvus caches per
   process and collection (`GlobalCache.collection_ts`); a process that wrote

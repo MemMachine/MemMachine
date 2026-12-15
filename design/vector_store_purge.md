@@ -142,11 +142,12 @@ session sits idle in a transaction, holding back vacuum or meeting
   take about 100 ms per Milvus batch and, on Qdrant, whose single filter-delete
   makes the longest round, about 1.3 s per million points (see the per-backend
   documents).
-- **The generation fences the claim's own writes.** A round can complete the
-  purge, record progress, or record a failure while the tombstone's
-  `claim_generation` is still its claim's, and each of those writes advances the
-  generation or deletes the tombstone, so a claim ends once; any other end
-  raises `TombstoneClaimStaleError`. A round that outlasted its lease therefore
+- **The generation fences the claim's own writes.** A round ends its claim with
+  one write, which completes the purge, records progress, or records a failure.
+  If the tombstone's `claim_generation` is still the claim's, the write takes
+  effect and advances the generation or deletes the tombstone, so a claim ends
+  once. Otherwise the write changes nothing and raises
+  `TombstoneClaimStaleError`. A round that outlasted its lease therefore
   neither ends the claim taken after it, which would let a third purger in
   during that claim's round, nor records an outcome against it; when its purge
   was finished in every store, the current claim's round finds it finished too
@@ -289,8 +290,8 @@ Measured 2026-10-06 on AC power, against PostgreSQL in a container capped at
   round, holding back vacuum.
 - **Renew the lease while a round runs.** A round is bounded by its requests'
   timeouts, and overlapping rounds are harmless, so renewal would add a task
-  to every round, and save work in the rounds that outlast a lease set above
-  that bound.
+  to every round and would save work only in a round that outlasts a lease set
+  above that bound.
 - **A token the purger mints for each claim**, in place of the generation.
   Either fences the claim's writes; the generation needs nothing from the
   purger, since the database assigns it.

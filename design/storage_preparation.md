@@ -3,14 +3,16 @@
 Every store's durable resources (SQL tables, native vector collections and
 their indexes, graph schemas) are created by one setup step,
 `memmachine-server prepare`, run before servers start. A serving process
-creates none of them. This document records how that step is built and what
-it covers.
+creates none of them, apart from the structures that a request creates for a
+partition, session, or set (see [What `prepare`
+covers](#what-prepare-covers)). This document records how that step is built
+and what it covers.
 
 ## The setup step
 
 `memmachine-server prepare` loads the configuration the way the server does,
-calls `prepare` on every store the configuration names, and exits. It is
-the same executable as the server and runs from the same image, so the setup
+prepares every store a server can open under that configuration, and exits. It
+is the same executable as the server and runs from the same image, so the setup
 step and the servers share one code version and one configuration.
 A relative SQLite path resolves against the configuration file's directory,
 so every process loading the file opens the same database wherever it was
