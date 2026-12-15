@@ -15,16 +15,24 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import (
     JSON,
+    BigInteger,
+    Boolean,
     Column,
     DateTime,
+    Enum,
+    Float,
     Integer,
+    Numeric,
     String,
+    Uuid,
+    column,
     create_engine,
     select,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import DeclarativeBase, Session
+from sqlalchemy.types import TypeDecorator, TypeEngine
 
 from memmachine_server.common.filter.filter_parser import (
     And,
@@ -285,12 +293,12 @@ def test_column_datetime_ordering(json_session):
 def test_column_datetime_rejects_non_datetime_value(json_session, filter_str):
     """A datetime column takes a date() literal; any other value type is
     rejected at compile time rather than handed to the database."""
-    with pytest.raises(ValueError, match="holds a datetime"):
+    with pytest.raises(ValueError, match="takes date"):
         _query_json_names(json_session, filter_str)
 
 
 def test_column_non_datetime_rejects_datetime_value(json_session):
-    with pytest.raises(ValueError, match="does not hold a datetime"):
+    with pytest.raises(ValueError, match="takes a quoted string"):
         _query_json_names(json_session, "name > date('2026-01-01T00:00:00Z')")
 
 
@@ -306,8 +314,62 @@ def test_column_non_datetime_rejects_datetime_value(json_session):
 def test_column_string_rejects_non_string_value(json_session, filter_str):
     """A string column takes a quoted value; a number or a boolean is
     rejected at compile time rather than handed to the database."""
-    with pytest.raises(ValueError, match="holds a string"):
+    with pytest.raises(ValueError, match="takes a quoted string"):
         _query_json_names(json_session, filter_str)
+
+
+class _WrappedDateTime(TypeDecorator[datetime]):
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+
+_LITERALS = {
+    "bool": "true",
+    "int": "5",
+    "float": "1.5",
+    "str": "'a'",
+    "datetime": "date('2026-01-01T00:00:00Z')",
+}
+
+
+@pytest.mark.parametrize(
+    ("column_type", "accepted"),
+    [
+        (DateTime(timezone=True), {"datetime"}),
+        (_WrappedDateTime(), {"datetime"}),
+        (String(), {"str"}),
+        (Enum("a", "b"), {"str"}),
+        (Boolean(), {"bool"}),
+        (Integer(), {"int", "float"}),
+        (BigInteger(), {"int", "float"}),
+        (Float(), {"int", "float"}),
+        (Numeric(), {"int", "float"}),
+        (Uuid(), set()),
+    ],
+    ids=lambda param: type(param).__name__ if isinstance(param, TypeEngine) else "",
+)
+@pytest.mark.parametrize("value_type", _LITERALS)
+def test_column_takes_only_values_of_its_type(column_type, accepted, value_type):
+    """A column takes the values of the type it holds, an int and a float
+    counting as one type, and a type that wraps another takes what the
+    wrapped type does."""
+    expr = parse_filter(f"field = {_LITERALS[value_type]}")
+    assert expr is not None
+
+    def resolve_field(_: str):
+        return column("field", column_type), "column"
+
+    if value_type in accepted:
+        compile_sql_filter(expr, resolve_field)
+    else:
+        with pytest.raises(ValueError, match="Field 'field'"):
+            compile_sql_filter(expr, resolve_field)
+
+
+def test_column_compares_int_and_float_by_value(json_session):
+    assert _query_json_names(json_session, "id = 2.0") == {"beta"}
+    assert _query_json_names(json_session, "id < 2.5") == {"alpha", "beta"}
+    assert _query_json_names(json_session, "id = 2.5") == set()
 
 
 def test_json_rejects_datetime_value(json_session):

@@ -429,9 +429,9 @@ async def test_created_at_filter_rejects_non_datetime_value(
 ):
     """created_at compares only with a date() literal; another value type
     is refused as an invalid argument instead of reaching the database."""
-    with pytest.raises(ValueError, match="holds a datetime"):
+    with pytest.raises(ValueError, match="takes date"):
         await episode_storage.get_episode_messages(filter_expr=_filter(spec))
-    with pytest.raises(ValueError, match="holds a datetime"):
+    with pytest.raises(ValueError, match="takes date"):
         await episode_storage.get_episode_messages_count(filter_expr=_filter(spec))
 
 
@@ -453,9 +453,9 @@ async def test_string_field_filter_rejects_non_string_value(
     """A string field compares only with a quoted value; a number or a
     boolean is refused as an invalid argument instead of reaching the
     database."""
-    with pytest.raises(ValueError, match="holds a string"):
+    with pytest.raises(ValueError, match="takes a quoted string"):
         await episode_storage.get_episode_messages(filter_expr=_filter(spec))
-    with pytest.raises(ValueError, match="holds a string"):
+    with pytest.raises(ValueError, match="takes a quoted string"):
         await episode_storage.get_episode_messages_count(filter_expr=_filter(spec))
 
 

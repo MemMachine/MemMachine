@@ -12,7 +12,19 @@ from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, DateTime, String, and_, false, or_
+from sqlalchemy import (
+    Boolean,
+    ColumnElement,
+    DateTime,
+    Integer,
+    Numeric,
+    String,
+    TypeDecorator,
+    and_,
+    false,
+    or_,
+)
+from sqlalchemy.types import TypeEngine
 
 from memmachine_server.common.data_types import (
     PROPERTY_TYPE_TO_PROPERTY_TYPE_NAME,
@@ -63,36 +75,38 @@ def _get_op(op: str) -> Callable[[ColumnElement, object], ColumnElement[bool]]:
     return op_fn
 
 
-def _check_column_value(
+_COLUMN_LITERALS: list[
+    tuple[tuple[type[TypeEngine], ...], tuple[type[PropertyValue], ...], str]
+] = [
+    ((DateTime,), (datetime,), "date('...')"),
+    ((String,), (str,), "a quoted string"),
+    ((Boolean,), (bool,), "true or false"),
+    ((Integer, Numeric), (int, float), "a number"),
+]
+"""The value types a column of each SQL type is compared with, and how a filter writes them."""
+
+
+def _validate_column_value(
     field: str,
     column: ColumnElement,
     value: PropertyValue,
 ) -> None:
-    """
-    Require a value the column can be compared with.
-
-    A datetime column takes a datetime value, and only it does; a string
-    column (an enum column is one) takes a string value.
-    """
+    """Raise ValueError unless the value is of the type the column holds."""
     # A bind takes the type of its Python value, not of the column, so a
     # mismatched pair reaches the database as a comparison it cannot type
     # (PostgreSQL) or answers as text (SQLite).
-    column_holds_datetime = isinstance(column.type, DateTime)
-    value_is_datetime = isinstance(value, datetime)
-    if column_holds_datetime and not value_is_datetime:
-        raise ValueError(
-            f"Field {field!r} holds a datetime; compare it with date('...'), "
-            f"not {type(value).__name__}"
-        )
-    if value_is_datetime and not column_holds_datetime:
-        raise ValueError(f"Field {field!r} does not hold a datetime")
-    column_holds_string = isinstance(column.type, String)
-    value_is_string = isinstance(value, str)
-    if column_holds_string and not value_is_string:
-        raise ValueError(
-            f"Field {field!r} holds a string; compare it with a quoted value, "
-            f"not {type(value).__name__}"
-        )
+    column_type = column.type
+    if isinstance(column_type, TypeDecorator):
+        column_type = column_type.impl_instance
+    for sql_types, value_types, literal in _COLUMN_LITERALS:
+        if isinstance(column_type, sql_types):
+            # `bool` is an `int` at runtime and is its own type here.
+            if type(value) not in value_types:
+                raise ValueError(
+                    f"Field {field!r} takes {literal}, not {type(value).__name__}"
+                )
+            return
+    raise ValueError(f"Field {field!r} cannot be compared with a value")
 
 
 def _compile_column_leaf(
@@ -104,9 +118,9 @@ def _compile_column_leaf(
     if isinstance(expr, In):
         if not expr.values:
             return false()
-        _check_column_value(expr.field, column, expr.values[0])
+        _validate_column_value(expr.field, column, expr.values[0])
         return column.in_(expr.values)
-    _check_column_value(expr.field, column, expr.value)
+    _validate_column_value(expr.field, column, expr.value)
     return _get_op(expr.op)(column, expr.value)
 
 
@@ -137,7 +151,7 @@ def _cast_json_value(
     return column.as_string()
 
 
-def _check_json_value(value: PropertyValue) -> bool | int | float | str:
+def _validate_json_value(value: PropertyValue) -> bool | int | float | str:
     """Validate that a filter value is usable with raw JSON fields."""
     value_is_datetime = isinstance(value, datetime)
     if value_is_datetime:
@@ -159,11 +173,11 @@ def _compile_json_leaf(
     if isinstance(expr, In):
         if not expr.values:
             return false()
-        return _cast_json_value(column, _check_json_value(expr.values[0])).in_(
+        return _cast_json_value(column, _validate_json_value(expr.values[0])).in_(
             expr.values
         )
     return _get_op(expr.op)(
-        _cast_json_value(column, _check_json_value(expr.value)), expr.value
+        _cast_json_value(column, _validate_json_value(expr.value)), expr.value
     )
 
 
@@ -235,11 +249,10 @@ def compile_sql_filter(
     Datetime values arrive already normalized -- `Comparison`/`In` nodes
     convert them to UTC-aware instants at construction -- so
     column-encoded leaves bind them as-is, and the JSON-text encodings
-    only choose a representation. A column-encoded leaf pairs a datetime
-    column with a datetime value and nothing else, and a string column
-    with a string value; a raw JSON leaf takes no datetime value.
-    Breaking any of these rules raises `ValueError` before a statement
-    is built.
+    only choose a representation. A column-encoded leaf takes a value of
+    the type its column holds, an int and a float counting as one type; a
+    raw JSON leaf takes no datetime value. Breaking either rule raises
+    `ValueError` before a statement is built.
     """
     if isinstance(expr, Comparison | In | IsNull):
         column, kind = resolve_field(expr.field)
