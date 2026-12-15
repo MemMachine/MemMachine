@@ -182,11 +182,11 @@ out-of-memory kill, and `SIGKILL` alike.
 
 **A power failure costs nothing on a device that completes the flushes it
 reports.** The index reaches the device before `save` returns, and the trim is
-issued after that, so every operation the saved index holds stays in the log
-until that index has reached the device. SQLite can roll back the transaction
-it committed last, because in its rollback-journal mode it does not flush the
-directory after deleting the journal unless `synchronous` is `EXTRA`. The
-store stays consistent with whatever SQLite kept:
+issued after that, so every operation SQLite holds is in the saved index or
+in the log. SQLite can roll back the transaction it committed last, because
+in its rollback-journal mode it does not flush the directory after deleting
+the journal unless `synchronous` is `EXTRA`. The store stays consistent with
+whatever SQLite kept:
 
 - If the rolled-back transaction is a save's, the partition's log still holds
   the operations the saved index holds, and replay applies them again with
@@ -195,13 +195,6 @@ store stays consistent with whatever SQLite kept:
 - If it is an `upsert` whose vector a save had already published, the index
   holds a key with no record. Every match resolves through the records table,
   so no query returns that key.
-
-**Both hold except for a write that overlaps a save.** A save writes the index
-and then deletes every applied operation from the log. A write that reaches
-the engine between those two steps is deleted from the log while the saved
-index does not hold it. The engine holds it in memory, so the next save
-publishes it, but a crash or power failure before then leaves its record out
-of search until it is upserted again.
 
 **A device that loses a flushed write while keeping a later one can revert a
 publication after its trim.**
