@@ -268,10 +268,10 @@ Measured 2026-10-06 on AC power, against PostgreSQL in a container capped at
   outage it fails as fast as with no backoff.
 - **Dead-letter a tombstone after a bound of attempts**, keeping it and
   skipping it in claims until an operator resets it. A bound of 10 attempts
-  under a 1-hour cap is about 3 hours of failing rounds, so an outage that
-  long would leave every tombstone that came due during it unpurged until
-  someone resets each by hand, while retrying costs one round per tombstone
-  a day. A bound can be added if a need for one appears.
+  under a 1-hour cap is about 3 hours of failing rounds, so in a longer
+  outage, every tombstone whose rounds had failed for 3 hours would stay
+  unpurged until someone reset it by hand, while retrying costs one round
+  per tombstone a day. A bound can be added if a need for one appears.
 - **Count a round that never ended when a later claim finds its lease
   passed**, instead of counting every attempt in its claim. That claim would
   need the earlier claim's state and time after its own write replaced them,

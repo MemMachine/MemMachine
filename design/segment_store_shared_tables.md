@@ -34,6 +34,15 @@ tenant may hold tens of thousands to tens of millions of rows.
 
 One physical schema on every dialect; the ORM models are the tables.
 
+Event memory divides each event into *segments*, and its *deriver* derives
+from each segment the *derivatives*, texts whose vectors a search compares
+with the query's vector. The store holds the segments and, for each
+derivative, a *link* from the derivative's UUID to its segment. A search
+finds derivatives in a vector store and reads from this store the segments
+they link to, the search's *seed* segments. If the search asks for context,
+it also reads a *window* around each seed: the segments nearest before and
+after the seed in time order.
+
 The store holds no tenant names. Its owner registers each tenant's partition
 under a name in a [partition registry](partition_registry.md), which mints the
 partition's `partition_uuid` (a random UUID), a new one each time the name is
@@ -66,8 +75,8 @@ with a new UUID.
 - **Create**: insert the partition's row with the store's codec config. No
   DDL, no lock beyond the row. Creating again with the same config changes
   nothing; a different config raises the config-mismatch error.
-- **Get**: read the partition's row. The handle captures the partition's
-  UUID and the codec.
+- **Get**: read the partition's row and return a handle on the partition,
+  which captures the partition's UUID and the codec.
 - **Delete** is the owner's: deleting the tenant's name in its registry is
   O(1) regardless of tenant size, and the tenant is unreachable at once. The
   store is not called.
@@ -76,13 +85,16 @@ with a new UUID.
   are invisible to the new partition even while the purge sweeps them.
 - **Purge and drop**: `purge_partition(partition_uuid) -> bool` and
   `drop_partition(partition_uuid)`, the `PartitionedStore` steps. The
-  owner's partition manager calls the purge for a deleted partition once
-  the retention has passed, round after round, and calls the drop, which
-  deletes the partition's row, once no store's purge finds records. How much
-  one call does is the store's choice. This store bounds each call so that
-  it does not noticeably degrade concurrent request serving, and every bound
-  below exists for that. The deletion contract is "unreachable immediately,
-  erased asynchronously".
+  registry's purge rounds, which a partition manager runs over the owner's
+  stores, call the purge for a deleted partition, round after round, once
+  the registry's retention has passed since the deletion. The round that
+  finds the purge finished in every store then calls the drop, which deletes
+  the partition's row (see [deletion and
+  purge](partition_registry.md#deletion-and-purge)). How much one call does
+  is the store's choice. This store bounds each call so that it does not
+  noticeably degrade concurrent request serving, and every bound below
+  exists for that. The deletion contract is "unreachable immediately, erased
+  asynchronously".
 
   - One transaction per call, committing its progress or nothing, so
     committed progress survives interruption.

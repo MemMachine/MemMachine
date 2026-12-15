@@ -13,10 +13,11 @@ builds each of its keys as `memmachine_<component>_<field>`, where the
 component token names the code that writes the key: `em` for the event
 memory, and `ltm` for the long-term memory's event backend. Every other
 key belongs to the user: an identifier under the vector stores' naming
-rule, stored and filtered exactly as written, so any user key can be
-declared to a vector store as written. The reservation covers property
-keys only; a value, including a session or producer id a caller names,
-may begin with the prefix.
+rule (the *identifier rule*: lowercase letters, digits, and underscores,
+up to a maximum length), stored and filtered exactly as written, so any
+user key can be declared to a vector store as written. The reservation
+covers property keys only; a value, including a session or producer id a
+caller names, may begin with the prefix.
 
 A user key is checked against the rule where it enters, before any store
 is written, so a request with an illegal key fails whole and no store
@@ -36,12 +37,12 @@ space that stays disjoint only by luck, and a key the memory adds later
 can collide with one an application already writes.
 
 A leading underscore was rejected as the reservation. Underscore names
-suit a space one party owns, where a few exact names are reserved. Shared
-by several, a leading underscore spends the one obvious prefix on a
-single component and leaves a second component or an embedding
-application no sanctioned way to reserve names of its own. Shared spaces
-are divided by a qualified prefix instead, the way a database reserves
-its catalog's names.
+suit a space one party owns, where a few exact names are reserved. In a
+space that several parties share, a leading underscore spends the one
+obvious prefix on a single component and leaves a second component or an
+embedding application no sanctioned way to reserve names of its own.
+Shared spaces are divided by a qualified prefix instead, the way a
+database reserves its catalog's names.
 
 Reserving characters outside the user alphabet was rejected: MemMachine's
 own keys go to the same stores as user keys, whose naming rule admits

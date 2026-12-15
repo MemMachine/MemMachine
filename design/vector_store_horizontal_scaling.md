@@ -36,8 +36,8 @@ type. The composition root builds the stores its services
 need, and the name keeps two stores over one backend apart. Within a store, a
 partition holds one tenant's records, addressed by the UUID its owner's
 [partition registry](partition_registry.md) mints for it, and every search
-runs within one partition. Every partition of a store shares its
-dimensions, metric, and schema.
+runs within one partition. Every partition of a store shares the store's
+schema.
 
 ## Documents
 
