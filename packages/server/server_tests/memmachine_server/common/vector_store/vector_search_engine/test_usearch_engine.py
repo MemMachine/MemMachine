@@ -369,7 +369,7 @@ class TestPersistence:
         path = tmp_path / "test.idx"
         await engine.save(path)
 
-        # A temp file left behind by a previously interrupted save.
+        # A temp file left behind by an interrupted save.
         stale_temp = tmp_path / "test.idx.tmp"
         stale_temp.write_text("STALE")
 

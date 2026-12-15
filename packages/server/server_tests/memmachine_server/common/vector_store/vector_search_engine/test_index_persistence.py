@@ -1,4 +1,4 @@
-"""Tests for the shared atomic index persistence helpers."""
+"""Tests for atomic, durable index file publication."""
 
 import os
 import sys
@@ -23,7 +23,6 @@ class TestIndexFileReplacement:
 
         with index_file_replacement(index_file_path) as index_temp_file_path:
             index_temp_file_path.write_text("NEW")
-            # Until the context exits, the index file still holds the old contents.
             assert index_file_path.read_text() == "OLD"
 
         assert index_file_path.read_text() == "NEW"
@@ -49,7 +48,6 @@ class TestIndexFileReplacement:
         with pytest.raises(RuntimeError, match="boom"):
             write_then_fail()
 
-        # The existing index is untouched and the temp file is cleaned up.
         assert index_file_path.read_text() == "GOOD"
         assert not (tmp_path / "index.idx.tmp").exists()
 
@@ -69,12 +67,12 @@ class TestIndexFileReplacement:
 
     def test_clears_stale_temp_before_writing(self, tmp_path: Path):
         index_file_path = tmp_path / "index.idx"
-        # A temp file left by a previously interrupted save.
+        # A temp file left by an interrupted save.
         (tmp_path / "index.idx.tmp").write_text("STALE")
 
         with index_file_replacement(index_file_path) as index_temp_file_path:
-            # The temp file is opened for the caller to write into, so what matters
-            # is that none of the stale content survived into it.
+            # The stale temp file was removed, and the yielded path is a new
+            # empty file.
             assert index_temp_file_path.read_text() == ""
             index_temp_file_path.write_text("NEW")
 
@@ -93,7 +91,7 @@ class TestRemoveStaleIndexTempFile:
 
     def test_no_temp_is_noop(self, tmp_path: Path):
         index_file_path = tmp_path / "index.idx"
-        # Must not raise when there is nothing to clear.
+        # Returns when there is nothing to clear.
         remove_stale_index_temp_file(index_file_path)
 
     def test_leaves_index_file_untouched(self, tmp_path: Path):
@@ -107,15 +105,15 @@ class TestRemoveStaleIndexTempFile:
 
 class TestFlushFailsTheSave:
     def test_failed_fsync_leaves_the_previous_index(self, tmp_path: Path, monkeypatch):
-        """An fsync that fails must not publish; it is evidence the bytes are bad."""
+        """A failed flush of the temp file raises and leaves the previous index."""
         index_file_path = tmp_path / "index.idx"
         index_file_path.write_bytes(b"old")
 
         def failing_fsync(fd: int) -> None:
             raise OSError(5, "Input/output error")
 
-        # Patched at the module's own flush, which is what every platform
-        # reaches; `os.fsync` is not it on Darwin.
+        # Patched at `_fsync`, which every flush in the module calls; on
+        # Darwin it issues `F_FULLFSYNC`.
         monkeypatch.setattr(index_persistence, "_fsync", failing_fsync)
 
         with (
@@ -132,7 +130,7 @@ class TestRenameIsFlushed:
     def test_the_rename_is_flushed_after_it_is_issued(
         self, tmp_path: Path, monkeypatch
     ):
-        """The save flushes what holds the new name, once the index file has it."""
+        """After the rename, the directory holding the new name is flushed, or on Windows the renamed file."""
         index_file_path = tmp_path / "index.idx"
         index_file_path.write_bytes(b"old")
         flushed: list[tuple[tuple[int, int], bytes]] = []
@@ -165,7 +163,7 @@ class TestRenameIsFlushed:
     def test_a_failed_flush_of_the_rename_fails_the_save(
         self, tmp_path: Path, monkeypatch
     ):
-        """A save whose rename was not flushed raises, with the new index in place."""
+        """A failed flush of the rename raises, with the new index in place."""
         index_file_path = tmp_path / "index.idx"
         index_file_path.write_bytes(b"old")
         real_fsync = index_persistence._fsync
@@ -192,7 +190,7 @@ class TestCreateIndexDirectory:
         index_directory = tmp_path / "outer" / "inner"
 
         create_index_directory(index_directory)
-        # A second call finds the directory there.
+        # A second call on the existing directory returns.
         create_index_directory(index_directory)
 
         assert index_directory.is_dir()
@@ -228,13 +226,11 @@ class TestCreateIndexDirectory:
 
 class TestFlushGuards:
     def test_a_writer_that_replaces_the_file_fails_the_save(self, tmp_path: Path):
-        """Holding a descriptor across the write assumes the write is in place.
+        """A body that renames its own file over the temp file publishes nothing.
 
-        A caller that builds its own file and renames it over the temp file leaves
-        the held descriptor on an orphaned inode, so the fsync would report on
-        a file nobody is about to publish. That must fail the save, not pass it.
-        Windows refuses that rename while the descriptor is open, which fails
-        the save too.
+        The held descriptor then refers to an orphaned file, so the block
+        raises `RuntimeError`. On Windows the open descriptor makes the body's
+        rename raise `PermissionError`.
         """
         index_file_path = tmp_path / "index.idx"
         index_file_path.write_bytes(b"old")

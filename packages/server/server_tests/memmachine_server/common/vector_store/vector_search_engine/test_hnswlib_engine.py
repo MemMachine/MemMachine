@@ -319,7 +319,7 @@ class TestSearchDot:
 
 
 class _ShortWritingIndex:
-    """An hnswlib index whose save ends early without raising, as on a full disk."""
+    """An hnswlib index whose `save_index` returns normally after writing half the file."""
 
     def __init__(self, index: Any) -> None:
         self._index = index
@@ -421,7 +421,7 @@ class TestPersistence:
         path = tmp_path / "test.hnswlib"
         await engine.save(path)
 
-        # A temp file left behind by a previously interrupted save.
+        # A temp file left behind by an interrupted save.
         stale_temp = tmp_path / "test.hnswlib.tmp"
         stale_temp.write_text("STALE")
 
