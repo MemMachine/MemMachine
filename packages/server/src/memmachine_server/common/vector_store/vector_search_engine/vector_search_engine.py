@@ -111,8 +111,8 @@ class VectorSearchEngine(ABC):
         Publish the index at `path`, replacing whatever index is there.
 
         Once this returns, a later `load` of `path` reads this index,
-        including after a power failure. If this raises, a later `load` reads
-        this index or the one it replaced, never a mixture of the two.
+        including after a power failure. If this raises, `path` holds this
+        whole index or what it held before.
 
         Args:
             path (Path):

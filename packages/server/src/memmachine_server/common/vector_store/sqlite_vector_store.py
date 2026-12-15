@@ -170,10 +170,11 @@ async def _save_partition_index(
 ) -> None:
     """Publish a partition's index to disk and trim the operations it holds.
 
-    The pending log is the only other copy of these vectors, since the records
-    table has no vector column, so an applied operation is deleted only after
-    `save` has published the index that holds it. A save that a drop
-    overtakes leaves no file.
+    The pending log is the only other copy of the vectors the index holds,
+    since the records table has no vector column, so an applied operation is
+    deleted only after `save` has published the index that holds it. A save
+    that returns after its partition was dropped removes the file it
+    published.
     """
     await search_engine.save(path)
 

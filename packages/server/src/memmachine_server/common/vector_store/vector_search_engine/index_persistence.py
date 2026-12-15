@@ -1,13 +1,4 @@
-"""
-Atomic, durable publication of an index file, shared by vector search engines.
-
-An index is written to a sibling temp file, flushed, and renamed over its
-path, and the rename is then flushed. The first flush completes before the
-rename is issued, so a crash leaves the previous index or the new one at the
-path, never the new name over incomplete bytes. The second flush completes
-before the save returns, so the new index stays at the path through a power
-failure.
-"""
+"""Atomic, durable publication of an index file."""
 
 import contextlib
 import os
@@ -21,22 +12,20 @@ def index_file_replacement(index_file_path: Path) -> Iterator[Path]:
     """
     A temp file that replaces the index file at `index_file_path` when the block exits.
 
-    Yields the path of a sibling temp file for the caller to write the index
-    to. On normal exit the temp file is flushed, atomically renamed onto
+    On normal exit the temp file is flushed, atomically renamed onto
     `index_file_path`, and the rename is flushed. A reader sees either the old
-    index or the new one, never a partial write, and after the exit the new
-    index stays at `index_file_path` through a power failure. If the body raises,
-    the temp file is removed and the exception propagates, leaving any
-    existing index at `index_file_path` intact.
+    index or the whole new one, and after the exit the new index stays at
+    `index_file_path` through a power failure. If the body raises, the temp
+    file is removed and the exception propagates, leaving any existing index
+    at `index_file_path` intact.
 
-    The body must write the yielded path **in place** -- opening it, or
-    truncating and rewriting it, is fine; replacing it is not. A descriptor on
-    the temp file is held open across the body so that the flush reports errors
-    from the body's own write, and a body that builds a different file and
-    renames it over the yielded path leaves that descriptor on an orphaned
-    inode. That is checked rather than trusted: it raises
-    `RuntimeError` and publishes nothing, so a caller that breaks the rule
-    finds out at its first save rather than at a power cut.
+    The body must write the yielded path in place, by opening it or by
+    truncating and rewriting it. A descriptor on the temp file is held open
+    across the body so that the flush reports writeback errors from the body's
+    own write. A body that renames another file over the yielded path leaves
+    that descriptor on an orphaned file, so the block raises `RuntimeError`
+    and publishes nothing. On Windows that rename is refused while the
+    descriptor is open, so it raises `PermissionError` in the body.
 
     Args:
         index_file_path (Path):
@@ -57,14 +46,15 @@ def index_file_replacement(index_file_path: Path) -> Iterator[Path]:
             new index and a power failure may revert it.
     """
     index_temp_file_path = _index_temp_file_path(index_file_path)
-    # Clear any temp file left by a previously interrupted save before reusing
-    # its path.
+    # Clear any temp file an interrupted publication left, before reusing its
+    # path.
     index_temp_file_path.unlink(missing_ok=True)
     # Opened before the caller writes and held across that write. Linux reports
-    # a writeback error to every descriptor that was open when it was recorded,
-    # and to one opened later only if no other descriptor has reported it and
-    # the file stayed in memory in between. A flush through this descriptor
-    # therefore reports every error of the caller's write.
+    # a writeback error to every descriptor that was open when the error was
+    # recorded, and to one opened later only if no other descriptor has
+    # reported the error and the kernel still holds the file's state in
+    # memory. A flush through this descriptor therefore reports every writeback
+    # error of the caller's write.
     temp_fd = os.open(index_temp_file_path, os.O_RDWR | os.O_CREAT, 0o644)
     try:
         try:
@@ -75,15 +65,15 @@ def index_file_replacement(index_file_path: Path) -> Iterator[Path]:
                     f"so the descriptor held across the write no longer refers "
                     f"to it"
                 )
-            # Flushed before the rename, so the new name never appears over
-            # incomplete bytes.
+            # Flushed before the rename, so the new name appears only over
+            # complete bytes.
             _fsync(temp_fd)
         finally:
             os.close(temp_fd)
         index_temp_file_path.replace(index_file_path)
-        # A rename changes the directory that holds the name. Windows cannot
-        # open a directory through `os.open`, and flushing the renamed file
-        # writes the rename there.
+        # A rename changes the directory that holds the name, so that
+        # directory is flushed. On Windows, where `os.open` refuses a
+        # directory, flushing the renamed file writes the rename.
         _flush_path(
             index_file_path if sys.platform == "win32" else index_file_path.parent
         )
@@ -94,10 +84,7 @@ def index_file_replacement(index_file_path: Path) -> Iterator[Path]:
 
 def remove_stale_index_temp_file(index_file_path: Path) -> None:
     """
-    Remove a temp file left behind by a previously interrupted save.
-
-    Call this on load/startup so a save that crashed before the atomic swap
-    does not leak a temp file across restarts. A missing temp file is a no-op.
+    Remove the temp file an interrupted publication left beside `index_file_path`, if any.
 
     Args:
         index_file_path (Path):
@@ -106,9 +93,8 @@ def remove_stale_index_temp_file(index_file_path: Path) -> None:
     _index_temp_file_path(index_file_path).unlink(missing_ok=True)
 
 
-# Deterministic suffix so a crash leaves at most one stale temp file per index
-# file. The next save overwrites it and load clears it, rather than
-# accumulating uniquely named leftovers.
+# A fixed suffix, so a crash leaves at most one stale temp file per index
+# file, which the next publication or `remove_stale_index_temp_file` removes.
 _INDEX_TEMP_FILE_NAME_SUFFIX = ".tmp"
 
 
@@ -121,13 +107,14 @@ def _index_temp_file_path(index_file_path: Path) -> Path:
 
 def create_index_directory(path: Path) -> None:
     """
-    Create the directory at `path` and its missing parents, and flush their creation.
+    Create the directory at `path` and its missing parents, flushing their creation on Linux and macOS.
 
     An index published into a directory survives a power failure only if the
-    directory does. A directory's entry is held by its parent, so each
-    directory this creates is flushed along with the existing directory that
-    the topmost of them is created in. A directory that already exists is
-    left as it is.
+    directory's creation does. A directory's entry is held by its parent, so
+    each directory this creates is flushed along with the existing directory
+    that the topmost of them is created in. On Windows nothing is flushed,
+    because flushing a file inside new directories writes their creation. A
+    directory that already exists is left as it is.
 
     Args:
         path (Path):
@@ -145,8 +132,8 @@ def create_index_directory(path: Path) -> None:
         if directory_path != nearest_existing_directory_path
         and directory_path.is_relative_to(nearest_existing_directory_path)
     ]
-    # Windows cannot open a directory through `os.open`. The flush of a file
-    # published into a directory writes the directory's creation there.
+    # On Windows, `os.open` refuses a directory, and flushing a file published
+    # into a directory writes the directory's creation.
     if sys.platform == "win32" or not created_directory_paths:
         return
     for directory_path in (*created_directory_paths, nearest_existing_directory_path):
@@ -168,11 +155,13 @@ def _fsync(fd: int) -> None:
     Flush `fd` to the storage device.
 
     Darwin's `fsync` returns once the data reaches the drive, whose volatile
-    cache can lose it to a power failure and can write a later rename before
-    it, so this asks for `F_FULLFSYNC`, which empties the cache. Its failure
-    fails the save, with no fallback to `fsync`: a filesystem that cannot
-    flush to the device is not one to publish an index onto. Elsewhere
-    `os.fsync` reaches the device.
+    cache can lose it to a power failure and can write later data before it,
+    so on Darwin this calls `fcntl` with `F_FULLFSYNC`, which asks the drive
+    to empty that cache. Elsewhere it calls `os.fsync`.
+
+    Raises:
+        OSError:
+            If the flush fails.
     """
     if sys.platform == "darwin":
         import fcntl
