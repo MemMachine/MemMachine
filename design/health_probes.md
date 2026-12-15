@@ -192,7 +192,7 @@ A required store failing fails default requests on every replica alike, so
 - **The configuration API does not resolve the configuration again or
   rebuild what was built from it.** MemMachine resolves the configuration
   once, when it is constructed (`MemMachine._resolve_ltm_defaults`); the
-  configuration API (`_apply_semantic_memory_updates`, `_apply_ltm_updates`
+  configuration API (`_apply_semantic_memory_updates`, `_apply_ltm_updates`,
   and `update_long_term_memory_config` in
   `packages/server/src/memmachine_server/server/api_v2/config_service.py`)
   assigns fields and re-runs only semantic memory's auto-disable check.

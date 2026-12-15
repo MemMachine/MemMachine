@@ -12,9 +12,9 @@ registry](partition_registry.md),
   partition creates nothing in Qdrant.
 - **Vectors:** one unnamed dense vector, the store's dimensions and metric.
 - **Graphs per tenant, not per store:** HNSW `m=0`, `payload_m=16`. No
-  collection-wide graph is built; each value of an indexed payload field gets
-  its own graph once it has enough points in a segment, so a search filtered
-  on one tenant walks that tenant's graph.
+  collection-wide graph is built; each value, or range of values, of an
+  indexed payload field gets its own graph once it has enough points in a
+  segment, so a search filtered on one tenant walks that tenant's graph.
 - **The partition UUID:** payload field `sys-partition_uuid`, a keyword
   index with `is_tenant=true`, which also has Qdrant keep a tenant's points
   together. A handle's searches, and the purge's scrolls and deletes, filter
@@ -88,9 +88,9 @@ in whether each hit returned `sys-record_uuid`. Qdrant keeps payloads out of
 RAM by default (`on_disk_payload: true`; only indexed filter fields stay in
 memory), so each hit's field is read from payload storage. Upserts, which
 compute the UUIDv5 and store the field, ran the same as with bare ids. If
-search throughput at saturation ever matters, keeping the payload in RAM
-(`on_disk_payload=false`) is the lever that keeps one-way ids, at the memory
-of every property's payload; it is not measured.
+search throughput at saturation matters, keeping the payload in RAM
+(`on_disk_payload=false`) would serve the field from RAM and keep the derived
+ids, at the memory of every property's payload; it is not measured.
 
 **Why one-way ids.** The record UUID has to come back from the payload because
 a UUIDv5 cannot be inverted, and that is also what makes it safe. An attacker
@@ -157,7 +157,7 @@ correctly: it has no graphless layout or exact-search workaround.
 
 One filter-delete of the whole partition per round: the round scrolls for
 one point of the partition and, when it finds one, deletes by filter.
-Measured (Qdrant 1.18.3, 1.19.0 and 1.19.1; 2.11M points in this layout, dead
+Measured (Qdrant 1.18.3, 1.19.0, and 1.19.1; 2.11M points in this layout, dead
 partitions of 10k to 1M among live tenants under search, upsert, and scroll
 traffic; 2 CPUs / 4 GB): the delete stalls writes and scrolls on the shard,
 never searches, for its duration, about 1.3 s per 1M points on 1.19.1 at 3
@@ -193,8 +193,8 @@ dimensions in the store's per-tenant layout; two rounds):
 
 Not waiting saves a writer about a millisecond at the median and much of its
 tail at load. It changes neither the searches nor the CPU, nor what Qdrant
-sustains: at three times the workload's peak both stalled, a waiting writer
-for up to 1.3 s and, in one round, a writer that did not wait for 4.4 s. A
+sustains: at 2,400 points/s writers stalled with either setting, for up to
+1.3 s with `wait=True` and, in one round, for 4.4 s with `wait=False`. A
 tenant's writes, a few small batches at a time, are well served either way,
 so the store waits. Then the writes Qdrant has accepted but not applied are at
 most the store's writes in flight, each one's wait visible to its caller as
