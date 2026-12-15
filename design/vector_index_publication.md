@@ -54,10 +54,11 @@ file that a crash left behind, and the next save replaces it.
 The previous index stays at `path` until the rename, so a save needs free
 space for a second copy of the index.
 
-hnswlib does not report a failed write: on a full disk its save returns after
-writing part of the file. The hnswlib engine compares the temp file's size
-with the size hnswlib computes for the index, and fails the save when they
-differ. USearch raises when a write fails.
+Neither library reports every failed write. hnswlib checks none of its
+writes, and USearch checks each write but not the close that writes the bytes
+still buffered, so on a full disk either can return after writing part of the
+file. Each engine compares the temp file's size with the size its library
+computes for the index, and fails the save when they differ.
 
 ### The flush before the rename
 

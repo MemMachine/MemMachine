@@ -175,6 +175,16 @@ class USearchVectorSearchEngine(VectorSearchEngine):
     def _sync_save(self, path: Path) -> None:
         with index_file_replacement(path) as index_temp_file_path:
             self._index.save(index_temp_file_path)
+            # USearch reports a failed write but not a failed close, and the
+            # close writes whatever is still buffered: on a full disk, `save`
+            # can return after writing part of the file.
+            saved_size = index_temp_file_path.stat().st_size
+            expected_size = self._index.serialized_length
+            if saved_size != expected_size:
+                raise RuntimeError(
+                    f"USearch wrote {saved_size} of {expected_size} bytes to "
+                    f"{index_temp_file_path}"
+                )
 
     @override
     async def load(self, path: Path) -> None:

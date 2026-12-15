@@ -1,6 +1,7 @@
 """Tests for USearchVectorSearchEngine."""
 
 import math
+import os
 from pathlib import Path
 
 import pytest
@@ -327,6 +328,32 @@ class TestPersistence:
 
         monkeypatch.setattr(engine._index, "save", write_half_then_fail)
         with pytest.raises(RuntimeError, match="Failed to serialize into stream"):
+            await engine.save(path)
+
+        assert path.read_bytes() == previous_index
+        assert not (tmp_path / "test.idx.tmp").exists()
+
+    @pytest.mark.asyncio
+    async def test_a_short_write_fails_the_save_and_keeps_the_previous_index(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        engine = USearchVectorSearchEngine(
+            num_dimensions=NDIM, similarity_metric=SimilarityMetric.COSINE
+        )
+        await engine.add({1: _normalize([1, 0, 0])})
+        path = tmp_path / "test.idx"
+        await engine.save(path)
+        previous_index = path.read_bytes()
+
+        await engine.add({2: _normalize([0, 1, 0])})
+        save = engine._index.save
+
+        def save_then_lose_the_last_bytes(file_path: Path) -> None:
+            save(file_path)
+            os.truncate(file_path, file_path.stat().st_size // 2)
+
+        monkeypatch.setattr(engine._index, "save", save_then_lose_the_last_bytes)
+        with pytest.raises(RuntimeError, match="USearch wrote"):
             await engine.save(path)
 
         assert path.read_bytes() == previous_index
