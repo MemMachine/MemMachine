@@ -270,18 +270,18 @@ again.
 
 Ending a batch moves the position past every prefix of the changes it took
 past the position that the batch has ended, so a batch ended in parts moves
-it as it goes. A change that fails while another change of its call succeeds
-is set aside as a failure, retried through its position after a backoff that
-doubles from a base up to a maximum, so one failing change never holds up
-its partition. A failure that has had the store's maximum of attempts since
-its last pass is no longer retried.
+it as it goes. A consumer's call names, in what it returns, each change
+whose failure it knows to be the change's own, and raises for any other
+failure. A named change is set aside as a failure, retried through its
+position after a backoff that doubles from a base up to a maximum, so a
+change at fault never holds up its partition. A failure that has had the
+store's maximum of attempts since its last pass is no longer retried.
 
-A call in which no change succeeded, because it raised or the consumer
-reported each one failed, ends none of its jobs: the runner leaves them
-claimed. A claim that never ends, as this one, or one whose consumer a
-change brought down, leaves its position to its lease and backoff. The claim after it takes one change,
-and so does each claim until one ends, so the claims that go on failing to
-end hold the same change alone. When a position has had the maximum of
+A call that raises ends none of its jobs: the runner leaves them claimed. A
+claim that never ends, as this one, or one whose consumer a change brought
+down, leaves its position to its lease and backoff. The claim after it takes
+one change, and so does each claim until one ends, so the claims that go on
+failing to end hold the same change alone. When a position has had the maximum of
 claims since a batch last released it, the store sets aside, with no
 attempts left, the second pass or the change past the position that its next
 claim would take, and the rest move on. A failure counts each claim's
@@ -496,22 +496,26 @@ and the registered consumers are all the store's.
   a batch's claim, renewal, and end each write one position. A position
   delivers its partition's changes in number order, which a consumer that
   needs acceptance order relies on.
-- **A failing change is set aside.** A change whose processing fails gets a
+- **A change the consumer names is set aside.** The consumer names a change
+  only when it knows the failure to be the change's own. The change gets a
   row of its own, retried through its position after a backoff, so the
-  position moves on and one change never holds up its partition.
-- **A call in which nothing succeeded leaves its batch unfinished.** Nothing
-  in such a call tells one change's fault from a service the consumer
-  depends on being unavailable, and the consumer is not asked to say which.
-  So nothing is set aside: the position stays, the changes are claimed again
-  after the lease and a backoff that doubles, one at a time, and the first
-  claim that ends puts the position back to full batches. While a service
-  is unavailable each partition waits at its position, each retry costs one
-  change's work, and the log holds what is owed. A change at fault is the
-  one that keeps failing alone, and is set aside at the maximum of attempts;
-  with it in a batch of its own, its partition waits that long. The
-  backoff's maximum bounds how long after the service returns a partition
-  resumes, and the maximum of attempts bounds how long a service may be
-  unavailable before a change that was not at fault is set aside.
+  position moves on and the change never holds up its partition, alone in
+  its call or not. A partition that accepts one change at a time delivers
+  each alone, so a change at fault there is alone in its call.
+- **A call that raises leaves its batch unfinished.** A consumer raises for
+  every failure it does not know to be one change's own, a service it
+  depends on being unavailable among them. Nothing is set aside: the
+  position stays, the changes are claimed again after the lease and a
+  backoff that doubles, one at a time, and the first claim that ends puts
+  the position back to full batches. While a service is unavailable each
+  partition waits at its position, each retry costs one change's work, and
+  the log holds what is owed. A raise is not taken to mean that no change
+  is at fault: a change whose calls keep raising is the one claimed alone,
+  and is set aside at the maximum of attempts, its partition waiting until
+  then. So a consumer in doubt raises. The backoff's maximum bounds how
+  long after the service returns a partition resumes, and the maximum of
+  attempts bounds how long a service may be unavailable before a change
+  that was not at fault is set aside.
 - **A claim after one that never ended takes one change.** A claim that
   never ends reports nothing, so the store cannot tell which of its changes
   kept it from ending. Taking one change at a time from then on means that
@@ -684,17 +688,22 @@ and the registered consumers are all the store's.
   splits into several transactions, and a second update of a position in
   one transaction locks the rows the position references, for the
   database's check of its foreign keys.
-- **Setting aside every change of a call in which none succeeded**, as a job
-  row for each change counted each claim's attempt on it. A failing change
-  would never hold up its partition, in a batch of its own or not. A service
+- **Setting aside every change of a call that raises**, as a job row for
+  each change counted each claim's attempt on it. A change at fault that
+  the consumer raised for would never hold up its partition. A service
   being unavailable would set aside every change delivered meanwhile, each
   retried by itself at the cost of its work, and each out of attempts once
   the service stayed unavailable past its retries.
-- **The consumer saying which failures are its call's and which a
-  change's**, by raising for the first. A batch whose call raised could be
-  claimed again at once and whole, and never set aside. A consumer that
-  raised for one change's fault would hold that change's partition where it
-  is for good.
+- **Leaving unfinished a call whose every change the consumer names**, so
+  that a consumer that names changes for a service being unavailable sets
+  none aside. A change at fault that is alone in its call would hold its
+  partition for the maximum of attempts though the consumer had named it.
+- **Handing a batch whose call raised back to be claimed again whole, with
+  no attempt counted**, taking the raise to mean that no change is at
+  fault. A partition would resume sooner after the service returns, for a
+  call more on a batch and each retry costing the whole batch's work. A
+  consumer that raised for one change's fault would hold that change's
+  partition where it is for good.
 - **Setting aside the first change of a batch whose claims never end.** A
   batch holds many changes, and the first is the cause no more often than
   any other, so changes that were never at fault would be set aside one
@@ -749,11 +758,13 @@ and the registered consumers are all the store's.
   turn.
 - After a claim that never ended, its position's next claim holds one
   change.
-- While none of a consumer's calls succeeds, nothing is set aside: each
-  partition waits at its position and is tried one change at a time, at a
-  wait that doubles up to the backoff's maximum.
-- A change that fails in a batch of its own holds its partition until it is
-  set aside at the maximum of attempts.
+- While a consumer's calls raise, nothing is set aside: each partition
+  waits at its position and is tried one change at a time, at a wait that
+  doubles up to the backoff's maximum.
+- A change at fault that the consumer raises for holds its partition until
+  it is set aside at the maximum of attempts.
+- A consumer that names changes for a failure that is not theirs sets each
+  aside.
 - Every read of a consumer includes one read of its hits' incarnations.
 - Registering a consumer holds off the store's writes while it creates a
   position in each partition with changes; the consumer then walks every

@@ -23,10 +23,12 @@ class IngotConsumer(ABC):
     job's partition may have been deleted, since a partition's jobs run until
     its purge deletes them.
 
-    A job that fails while another job of its call succeeds is retried apart
-    from its partition's other jobs, which go on. The jobs of a call in which
-    none succeeded are run again later, one at a time at first, before any
-    later job of their partition.
+    A method names, in what it returns, each job whose failure it knows to
+    be the job's own, and raises for any other failure. A named job is
+    retried apart from its partition's other jobs, which go on. The jobs of
+    a call that raises are run again later, one at a time at first, before
+    any later job of their partition, so the partition waits until a call
+    returns or the job run alone has had the store's maximum of attempts.
     """
 
     @abstractmethod
@@ -55,13 +57,14 @@ class IngotConsumer(ABC):
 
         Returns:
             Mapping[UUID, Exception]:
-                What processing raised, by incarnation, for each record the
-                consumer could not process; empty when it processed every
+                What processing raised, by incarnation, for each record whose
+                failure is its own; empty when the consumer processed every
                 one.
 
         Raises:
             Exception:
-                If processing failed for every record.
+                If processing failed for a reason that is not one record's
+                own.
         """
         raise NotImplementedError
 
@@ -85,11 +88,11 @@ class IngotConsumer(ABC):
 
         Returns:
             Mapping[UUID, Exception]:
-                What the pass raised, by incarnation, for each job the
-                consumer could not run; empty when it ran every one.
+                What the pass raised, by incarnation, for each job whose
+                failure is its own; empty when the consumer ran every one.
 
         Raises:
             Exception:
-                If the pass failed for every job.
+                If the pass failed for a reason that is not one job's own.
         """
         raise NotImplementedError

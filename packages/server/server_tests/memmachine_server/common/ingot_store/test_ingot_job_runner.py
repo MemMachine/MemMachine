@@ -228,7 +228,7 @@ async def test_a_batch_whose_call_raises_is_left_unfinished(sqlalchemy_engine):
 
 
 @pytest.mark.asyncio
-async def test_a_batch_whose_every_record_is_reported_failed_is_left_unfinished(
+async def test_a_batch_whose_every_record_is_named_failed_sets_each_aside(
     sqlalchemy_engine,
 ):
     store, partition, consumer, runner = await _setup(sqlalchemy_engine)
@@ -237,12 +237,13 @@ async def test_a_batch_whose_every_record_is_reported_failed_is_left_unfinished(
 
     assert await runner.run_jobs()
 
-    assert await _count(store, FailureRow) == 0
-    assert not await runner.run_jobs()
+    # Each record waits out its backoff, and the partition goes on past them.
+    assert await _count(store, FailureRow) == 2
+    [later] = await partition.add([_ingot()])
     consumer.failing = set()
-    await _make_claimable(store)
     assert await runner.run_jobs()
-    assert consumer.added[-1][1] == [records[0].incarnation_uuid]
+    assert consumer.added[-1][1] == [later.incarnation_uuid]
+    assert not await runner.run_jobs()
 
 
 @pytest.mark.asyncio
@@ -311,7 +312,7 @@ async def test_a_batch_of_delete_jobs_whose_call_raises_is_left_unfinished(
 
 
 @pytest.mark.asyncio
-async def test_a_batch_whose_every_delete_job_is_reported_failed_is_left_unfinished(
+async def test_a_batch_whose_every_delete_job_is_named_failed_sets_each_aside(
     sqlalchemy_engine,
 ):
     store, partition, consumer, runner = await _setup(sqlalchemy_engine)
@@ -321,15 +322,20 @@ async def test_a_batch_whose_every_delete_job_is_reported_failed_is_left_unfinis
 
     assert await runner.run_jobs()
 
-    assert await _count(store, FailureRow) == 0
-    assert not await runner.run_jobs()
+    # The first pass waits out its backoff, and the partition goes on past it.
+    assert await _count(store, FailureRow) == 1
+    [later] = await partition.add([_ingot()])
     consumer.failing = set()
+    assert await runner.run_jobs()
+    assert consumer.added[-1][1] == [later.incarnation_uuid]
+    assert not await runner.run_jobs()
     await _make_claimable(store)
     assert await runner.run_jobs()
     assert consumer.deleted[-1] == (
         partition._partition_uuid,
         [(record.incarnation_uuid, False)],
     )
+    assert await _count(store, FailureRow) == 0
     assert await _tombstones(store) == 1
 
 
