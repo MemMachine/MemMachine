@@ -152,10 +152,12 @@ A required store failing fails default requests on every replica alike, so
   its backend and its own `vector_graph_store` when it is created
   (`_ltm_partial_from_project_config` in
   `packages/server/src/memmachine_server/server/api_v2/router.py`), and keeps
-  them. Its store is optional, or not named at all, so such a project can
-  fail while readiness answers 200 `degraded`, or `healthy` if the server
-  holds no client for the store. Changing the deployment's backend through the
-  configuration API (`_handle_backend_change` in
+  them. The `vector_graph_store` of a project that uses the declarative backend
+  can be an optional store, or one that the configuration does not name, so such
+  a project can fail while readiness answers 200 `degraded`, or `healthy` if the
+  configuration does not name the store and the server holds no client for it.
+  Changing the deployment's backend through the configuration API
+  (`_handle_backend_change` in
   `packages/server/src/memmachine_server/server/api_v2/config_service.py`)
   clears the old backend's store ids, apart from `partition_registry`. A store
   that existing projects use and that the configuration then does not name is
@@ -163,12 +165,12 @@ A required store failing fails default requests on every replica alike, so
   not checked otherwise. Existing event projects fail outright once event
   memory's store ids are cleared, because event memory reads its stores from
   the deployment's configuration.
-- **Some refused requests would have worked.** During an outage of the default
-  backend's store, project, list, and count requests do not reach it and would
-  succeed, apart from creating a project when the default backend is event:
-  creating any project reaches event memory's stores. During an outage of a
-  semantic database the session and episode stores do not share, adds and
-  searches with `types: [episodic]` would succeed.
+- **Some refused requests would have worked.** During an outage of a database
+  that only the default backend uses, project, list, and count requests do not
+  reach it and would succeed, apart from creating a project when the default
+  backend is event: creating any project reaches event memory's stores. During
+  an outage of a database that only semantic memory uses, adds and searches
+  with `types: [episodic]` would succeed.
 - **200 does not promise requests succeed.** Embedders, rerankers, and
   language models are not checked. A deployment that sets
   `episodic_memory.enabled` to `false` or `null` (omitting the key leaves its
@@ -203,8 +205,9 @@ A required store failing fails default requests on every replica alike, so
   another field makes it a required store and optional otherwise, and
   counts the new one as required. Long-term memory that resolution turned
   off at startup and the API turns back on is not resolved again: readiness
-  counts its stores as required, while requests stay refused until the
-  fields resolution found missing are set too.
+  counts its stores as required, while requests stay refused until every field
+  the backend requires is set, including a field that resolution would have
+  set from a default.
 - **Some stores are checked loosely or not at all.** With `with_config_cache`
   on, semantic memory serves from a per-process cache the configuration it
   has already read, so requests can outlast an outage of `config_database`

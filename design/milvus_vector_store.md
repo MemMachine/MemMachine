@@ -63,9 +63,13 @@ registry](partition_registry.md),
   `proxy.grpc.serverMaxRecvSize` (64 MiB by default, 128 MiB from 3.0.2) with
   gRPC's RESOURCE_EXHAUSTED status before writing any of it, and pymilvus
   raises that status as it is (measured on 2.6.24). An upsert refused so is
-  halved until its halves fit or a single entity is refused, as on Qdrant. Any
-  other error raises at once: a timed-out request may still be applied, and
-  sending it again adds load to a server already too slow.
+  halved until its halves fit or a single entity is refused, as on Qdrant. The
+  store raises any other error it gets from pymilvus and does not send the
+  upsert again: a timed-out request may still be applied, and sending it again
+  adds load to a server already too slow. pymilvus itself raises at once if a
+  request timed out; if a request failed with a gRPC status such as UNAVAILABLE,
+  it sends the request again until the store's `request_timeout_seconds` has
+  passed (`retry_on_rpc_failure`).
 - **Milvus Lite is not supported.** It is a separate embedded engine that
   scores, indexes, and enforces collection properties differently; a URI
   ending in `.db`, which pymilvus serves with Lite, is refused. Every call the
