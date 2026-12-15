@@ -30,11 +30,11 @@ registry](partition_registry.md),
   refine_k)` candidates, and rescores `limit x refine_k` of them against the
   FP16 vectors. Neither the index nor the search is configurable.
 - **Declared properties:** each has a scalar AUTOINDEX, which Milvus
-  resolves by type (BITMAP for BOOL, STL_SORT for TIMESTAMPTZ, HYBRID
-  otherwise: BITMAP under 100 distinct values, STL_SORT above). A datetime is
-  a TIMESTAMPTZ field holding its instant, written in UTC: a filter compares
-  only instants, a search returns record UUIDs and scores, and Milvus refuses
-  an offset with a seconds component. Milvus caps a collection at
+  resolves by type (on 2.6.24, BITMAP for BOOL, STL_SORT for TIMESTAMPTZ,
+  HYBRID otherwise: BITMAP under 100 distinct values, STL_SORT above). A
+  datetime is a TIMESTAMPTZ field holding its instant, written in UTC: a
+  filter compares only instants, a search returns record UUIDs and scores, and
+  Milvus refuses an offset with a seconds component. Milvus caps a collection at
   `proxy.maxFieldNum` fields (64 on 2.6, 256 on 3.0), so a store declares at
   most 60 properties on 2.6. A condition whose value is of another type than
   its key declares matches nothing. Negation is the complement, as on Qdrant:
@@ -60,12 +60,12 @@ registry](partition_registry.md),
   pymilvus's async client returns that count for a delete Milvus rejected, so
   the store compares it with the keys it sent.
 - **Oversized upserts are halved.** Milvus refuses a request over
-  `proxy.grpc.serverMaxRecvSize` (64 MiB by default) with gRPC's
-  RESOURCE_EXHAUSTED status before writing any of it, and pymilvus raises that
-  status as it is (measured on 2.6.24). An upsert refused so is halved until
-  its halves fit or a single entity is refused, as on Qdrant. Any other error
-  raises at once: a timed-out request may still be applied, and sending it
-  again adds load to a server already too slow.
+  `proxy.grpc.serverMaxRecvSize` (64 MiB by default, 128 MiB from 3.0.2) with
+  gRPC's RESOURCE_EXHAUSTED status before writing any of it, and pymilvus
+  raises that status as it is (measured on 2.6.24). An upsert refused so is
+  halved until its halves fit or a single entity is refused, as on Qdrant. Any
+  other error raises at once: a timed-out request may still be applied, and
+  sending it again adds load to a server already too slow.
 - **Milvus Lite is not supported.** It is a separate embedded engine that
   scores, indexes, and enforces collection properties differently; a URI
   ending in `.db`, which pymilvus serves with Lite, is refused. Every call the
@@ -118,14 +118,14 @@ Smaller tenants recall 0.99 or more in every HNSW_SQ row with `refine_k` of
 4 or more. The build is not deterministic: one float32 index scored 0.987 and
 0.998 at recall@10 in two runs, so a difference of 0.01 is noise.
 
-The loss is the 4-bit codes', not the graph's. Across 96 comparisons in two
-runs, MemMachine's own HNSW engines' parameters (hnswlib and usearch: M=16,
+Recall is lost to the 4-bit codes, not to the graph. Across 96 comparisons in
+two runs, MemMachine's own HNSW engines' parameters (hnswlib and usearch: M=16,
 efConstruction=128) recalled up to 0.03 less than AUTOINDEX's and at most
 0.002 more, and building took 1.3 to 1.7 times as long with AUTOINDEX's.
 Raising `ef` changed little once enough candidates were rescored; `refine_k`
-decided it (with `ef = max(k, 128)`: 0.80, 0.94, and 0.99 at recall@10 for
-`refine_k` of 1, 2, and 4, one run). With the default `ef`, `refine_k = 8` is
-the least measured that comes within 0.01 of float32 HNSW searched with
+decided the recall (with `ef = max(k, 128)`: 0.80, 0.94, and 0.99 at recall@10
+for `refine_k` of 1, 2, and 4, one run). With the default `ef`, `refine_k = 8`
+is the least measured that comes within 0.01 of float32 HNSW searched with
 `ef = max(k, 128)` at k=10 and beats it at k=100, at a latency within noise
 of `refine_k = 4`; 16 recalls within noise of 8 and adds 1 ms at k=100.
 
@@ -262,9 +262,9 @@ rounds. Session stalls whenever the searching process also writes, which is
 MemMachine's normal case, and Strong stalls whoever writes; Bounded serves as
 many searches as Eventually.
 
-**Tests** run the store at its default and settle before its reads: one Strong
-read of the native collection, after which, with one replica, the store's
-reads reflect every earlier write (see
+**Tests** run the store at Bounded, its only level, and settle before its
+reads: one Strong read of the native collection, after which, with one
+replica, the store's reads reflect every earlier write (see
 [consistency](vector_store_consistency.md)).
 
 ## Client

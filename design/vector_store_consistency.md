@@ -10,8 +10,8 @@ that says nothing about it leaves every store, caller, and test to make an
 assumption of its own:
 
 - a Milvus store can read at Session consistency, which stalls every search in a
-  process behind that process's own writes, and means nothing to another
-  process;
+  process behind that process's own writes, and does not make another process's
+  searches reflect those writes;
 - a caller can read a record back to write it again, which loses an update if
   the read misses an earlier write (#1721);
 - a test can require every write to be visible to the next read.
@@ -23,11 +23,12 @@ assumption of its own:
 > An `upsert` or `delete` is durable once it returns; queries may not
 > reflect it right away. A store that guarantees more states it.
 
-The contract promises as little as every store can keep, and a store that
-keeps more says so on itself: a store that states nothing may delay. It says
-nothing about overlapping writes to one record, which no caller depends on. It
-promises no read-your-writes, and a query returns records' UUIDs and scores,
-from which no caller can read back what it wrote.
+The contract promises only what every store can keep, and a store that keeps
+more says so in its own docstring: if a store states nothing, its callers
+assume that queries can lag a write. The contract says nothing about
+overlapping writes to one record, which no caller depends on. It promises no
+read-your-writes, and a query returns records' UUIDs and scores, from which no
+caller can read back what it wrote.
 
 ## What each store states
 
@@ -37,7 +38,7 @@ from which no caller can read back what it wrote.
 | sqlite-vec | not stated; a write returns once applied | one SQL transaction each |
 | Qdrant, one node | not stated; a write returns once applied, since the store waits for it (see [Qdrant](qdrant_vector_store.md)) | applied in one order |
 | Qdrant, replicated | unbounded, not stated: a query reads one replica | can diverge across replicas under Qdrant's default `weak` ordering (see below) |
-| Milvus | at most `common.gracefulTime` (5 s by default) at Bounded, the default level; stated | one write-ahead log order |
+| Milvus | at most `common.gracefulTime` (5 s by default) at Bounded, the level of every read; stated | one write-ahead log order |
 
 The measurements and mechanisms are in the [Qdrant](qdrant_vector_store.md)
 and [Milvus](milvus_vector_store.md) documents.
@@ -89,7 +90,7 @@ feature's changed properties, was rejected:
 of what the callers' own stores hold, only as fresh as the store's reads,
 and an invitation to treat them as the record; no caller needs them. Each
 caller resolves a hit through the store that owns the mapping: event
-memory through the segment store's derivative rows, semantic memory
+memory through the segment store's derivative link rows, semantic memory
 through the feature row's `vector_uuid` column. Properties are still
 stored and filtered on.
 
@@ -115,14 +116,16 @@ document).
 ## Overlapping writes on replicated Qdrant
 
 Under Qdrant's default `weak` ordering, overlapping writes to one point
-through different nodes can leave replicas disagreeing; `medium` or `strong`
+through different nodes can leave replicas disagreeing. `medium` and `strong`
 prevent it at a cost to write throughput (measured in the
-[Qdrant](qdrant_vector_store.md) document). The contract does not promise
-convergence, and nothing in MemMachine writes one record from two places at
-once and depends on the outcome, so the store keeps the default; a caller that
-depended on the outcome of such writes would need `medium` (or `strong`, which
+[Qdrant](qdrant_vector_store.md) document), except that `medium`, by Qdrant's
+documentation, "might cause minor inconsistencies in case of leader change".
+The contract does not promise convergence, and nothing in MemMachine writes one
+record from two places at once and depends on the outcome, so the store keeps
+the default. A caller that depended on the outcome of such writes would need
+`medium`, or `strong` if it could not accept those inconsistencies; `strong`
 costs the same but makes writes unavailable while a shard's permanent leader is
-down).
+down.
 
 ## Alternatives considered
 

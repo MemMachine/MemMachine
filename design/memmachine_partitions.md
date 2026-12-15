@@ -153,10 +153,10 @@ of a partition that uses event memory and has no event memory partition
 creates one.
 
 A create request under a name that a live partition has creates nothing. It
-takes from the deployment's configuration what the request's configuration
-leaves unset, as a creation does, and compares the result with the
-configuration in the stored record. When they are equal, the request returns
-the existing partition. When they differ, it raises
+resolves the request's configuration as a creation resolves it, taking from the
+deployment's configuration what the request leaves unset, and compares the
+result with the configuration in the stored record. When they are equal, the
+request returns the existing partition. When they differ, it raises
 `SessionAlreadyExistsError`. The comparison covers the configuration only: the
 stored description is kept, whatever description the request has.
 

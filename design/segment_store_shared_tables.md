@@ -177,10 +177,10 @@ statements reach PostgreSQL. PostgreSQL documents its part: it runs a
 session's statements in the order received, each to completion, and a
 `DELETE` locks the row it deletes. The client's part has no documented
 guarantee. The store hands SQLAlchemy the statement once with the
-parameter sets in key order, SQLAlchemy hands them to the driver, and each
-keeps the list's order without stating that it does. A client that sent
-them in another order would let two deletions of overlapping segments
-deadlock, which PostgreSQL ends by failing one of them, and the store's
+parameter sets in key order, SQLAlchemy hands them to the driver, and both
+keep the list's order, which neither documents. A client that sent them in
+another order would let two deletions of overlapping segments deadlock,
+which PostgreSQL ends by failing one of them, and the store's
 test of concurrent overlapping deletions fails on such a client. Sending
 each statement in its own round trip would rest on documented behavior
 alone, and was not chosen for its cost: 19 ms against 2.5 for 100 segments
@@ -194,7 +194,7 @@ engine's owner registers when it creates the engine: the foreign-key pragma,
 and transactions begun explicitly, a write transaction with `BEGIN
 IMMEDIATE`. A listener the store added later would miss connections already
 in the pool. The store does not verify the pragma, which is the reference
-practice for SQLite foreign keys (SQLAlchemy's dialect docs, Django's and
+practice for SQLite foreign keys (SQLAlchemy's dialect docs, and Django's and
 Rails' adapters). An engine without the pragma leaves link rows that outlive
 their segments, and nothing reclaims them: the purge relies on the same
 cascade.

@@ -10,7 +10,7 @@ and what it covers.
 
 ## The setup step
 
-`memmachine-server prepare` loads the configuration the way the server does,
+`memmachine-server prepare` loads the configuration as the server loads it,
 prepares every store a server can open under that configuration, and exits. It
 is the same executable as the server and runs from the same image, so the setup
 step and the servers share one code version and one configuration.

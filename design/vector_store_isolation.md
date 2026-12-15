@@ -57,7 +57,7 @@ always by scoping the id.
 
 | Backend | Per-tenant unit that scopes ids | Tenant in the native id | Conditional write (outcome on collision) |
 |---|---|---|---|
-| Qdrant | (custom shard keys; ids "only enforced unique within a shard key", which Qdrant calls an anti-pattern) | id must be a u64 or UUID: a derived UUID | `update_filter` (skipped silently) |
+| Qdrant | (custom shard keys; ids "only enforced to be unique within a shard key", which Qdrant calls an anti-pattern) | id must be a u64 or UUID: a derived UUID | `update_filter` (skipped silently) |
 | Milvus | collection (deployment caps) | composite VARCHAR key | none found |
 | Pinecone | namespace (100 to 1M per index by plan) | string id, 512 characters | none |
 | Chroma | collection (Chroma Cloud: 1M) | string id (Chroma Cloud: 128 bytes) | `add` of an existing id is skipped silently; no conditional replace |
@@ -80,8 +80,8 @@ always by scoping the id.
   partition UUID, first write wins). It keeps partitions from replacing each
   other's points, but a reused UUID's record is dropped without an error, the
   contract has to keep a uniqueness rule for callers, and single-point writes
-  ran 46% slower. It is Qdrant-specific, where scoping the id is what nearly
-  every backend does.
+  ran 46% slower. It is Qdrant-specific, while scoping the id works on nearly
+  every backend in the table above.
 - **Check before writing** (read the id, then write if it is absent or the
   writer's). Not atomic: another partition's write can land between the read
   and the write.
