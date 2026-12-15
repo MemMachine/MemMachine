@@ -114,11 +114,11 @@ with a new UUID.
     leaves link rows behind.
   - Purgers of one partition, from any process, serialize on its row's
     lock (`FOR UPDATE`) while the row exists, so each reads the cursor its
-    predecessor committed. On SQLite, which drops locking clauses, the call
-    holds the database's write lock from BEGIN instead. With a cursor read
-    before the lock is taken, a second purger could plan its batch from a
-    cursor the first has since advanced and read again the rows the first
-    deleted.
+    predecessor committed. On SQLite, for which SQLAlchemy omits locking
+    clauses, the call holds the database's write lock from BEGIN instead.
+    With a cursor read before the lock is taken, a second purger could plan
+    its batch from a cursor the first has since advanced and read again the
+    rows the first deleted.
   - The store never schedules purging; its owner's purge rounds call it,
     and the server's resource manager runs those rounds (see
     [the sweeper](vector_store_purge.md#the-sweeper)).
@@ -142,19 +142,20 @@ Row locks only. `add_segments` locks nothing beyond the rows it writes.
 deletes its segments one statement each in key order, so every deletion
 takes its segment locks in that order. The purge takes `FOR UPDATE` on its
 partition's row, which the purgers, the drop, and the deletions of the same
-partition contend for. No table-level lock, no DDL, and no lock upgrade
-anywhere in the store, which removes the measured deadlock classes at the
-root. On SQLite, which drops locking clauses, every write
-transaction of the store takes the database's write lock at BEGIN
-(`BEGIN IMMEDIATE`, through the `enable_sqlite_explicit_begin` setup the
+partition contend for. No operation on a partition locks a table explicitly,
+runs DDL, or upgrades a lock, which removes the measured deadlock classes at
+the root. On SQLite, for which SQLAlchemy omits locking clauses, every
+transaction that writes a partition's rows takes the database's write lock at
+BEGIN (`BEGIN IMMEDIATE`, through the `enable_sqlite_explicit_begin` setup the
 store requires of its engine), which stands in for the row locks.
 
 A deletion and a purge of one partition lock its segments in different
 orders: the purge deletes a key range in one statement, and PostgreSQL
 locks that statement's rows in the order its plan reads them. Run at once,
 each can hold a segment the other waits for. Their locks on the partition's
-row conflict, so each waits for the other to finish before it locks any
-segment, and neither depends on the other's order.
+row conflict, so whichever of the two asks for its lock on that row second
+waits for the other to finish before it locks any segment, and neither depends
+on the other's order.
 Measured on PostgreSQL 18 in a forced race, a purge of a 2,000-segment
 partition against deletions of its segments 100 at a time: without the
 deletion's lock on the partition's row, a purge or a deletion failed with a
@@ -162,12 +163,14 @@ deadlock in 14 of 20 rounds; with it, in none of 20.
 
 A dropped partition has no row to lock, and holds no segments: its owner
 drops it only after the retention, when no write to it can be in flight, and
-only after a purge has found none of its segments. Only a write that breaks
-[the bound fencing sets](partition_registry.md#fencing) leaves segments in
-a dropped partition, where no handle reads them. A purge of that partition
-repeated after the drop, and a deletion on it, then lock those segments
-with no lock on the row before them, so a purge can deadlock with another
-purge or with a deletion; like the write, that case is outside this design.
+only after a purge has found none of its segments. The retention is chosen to
+exceed how long a write can be in flight (see
+[fencing](partition_registry.md#fencing)); only a write that stays in flight
+longer than the retention leaves segments in a dropped partition, where no
+handle reads them. A purge of that partition repeated after the drop, and a
+deletion on it, then lock those segments with no lock on the row before them,
+so a purge can deadlock with another purge or with a deletion; like the write,
+that case is outside this design.
 
 The order of `delete_segments`'s row locks is the order in which its
 statements reach PostgreSQL. PostgreSQL documents its part: it runs a

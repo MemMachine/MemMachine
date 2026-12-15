@@ -76,9 +76,9 @@ since padded keys are unreadable in stored data.
 
 ## Where the rule applies
 
-An event's properties are a shared space because the vector stage
+An event's properties are a shared space because the vector search
 filters on them: a vector record carries its properties as one map, and
-a field a search narrows by at that stage must be among them. Keeping
+a field the vector search filters on must be among them. Keeping
 MemMachine's fields out of the vector record was rejected, since it
 leaves them filterable only after the vector search, which costs
 selectivity on every query that filters by them.
