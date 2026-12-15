@@ -213,8 +213,8 @@ and a request that updates a partition's configuration raises
 
 An add, an update of a partition's configuration, and a creation check after
 their writes that the partition is live, and raise `SessionNotFoundError` when
-it was deleted in the meantime. Such a write is therefore reported as successful
-only if the partition was live after the write. What the failed request wrote
+it was deleted in the meantime. When such a request reports success, the
+partition was therefore live after the writes. What the failed request wrote
 under the key stays there, out of reach of every later request, until the
 partition's purge rounds delete it. Deleting episodes, and a request that only
 reads, make no second check. The data under a deleted partition's key stays in
@@ -382,29 +382,29 @@ That data is therefore deleted after the two retentions, one after the other.
   other project would not depend on event memory's stores. It was not taken,
   because it adds a branch on each project's configuration to creation.
 - **A delete request unregisters the partition it resolved, by its UUID.** The
-  request resolves the name first, to answer `SessionNotFoundError` and to run
-  the semantic step for a live partition. Unregistering by name afterward would
-  unregister whichever partition holds the name by then: when another request
-  deleted the resolved partition and a create request registered the name
-  again in between, that is the newer project, and with semantic storage
-  configured, the request would have deleted the older project's semantic
-  features and the newer project's partition. A project's name comes from its
-  caller and is reused, so the delete request cannot rely on fresh names. The
-  registry's design records why deletion by UUID sits on the registry and the
-  manager beside deletion by name.
+  request resolves the name first, to raise `SessionNotFoundError` if no
+  partition has it and to run the semantic step for a live partition.
+  Unregistering by name afterward would unregister whichever partition holds
+  the name by then: when another request deleted the resolved partition and a
+  create request registered the name again in between, that is the newer
+  project, and with semantic storage configured, the request would have deleted
+  the older project's semantic features and the newer project's partition. A
+  project's name comes from its caller and is reused, so the delete request
+  cannot rely on fresh names. The registry's design records why deletion by
+  UUID sits on the registry and the manager beside deletion by name.
 - **A create request, a get request, and a list report a pending partition as
   pending, and the server sets no time limit on a creation.** A create request
   under a pending partition's name raises `PartitionPendingError`, and a get
   request and the list return the partition marked as not live. Deciding that a
   creation was abandoned is left to the caller, who deletes the pending
-  partition. A get request that answered "does not exist" for a partition that
+  partition. A get request that reported "does not exist" for a partition that
   the list includes, that a create request refuses as pending, and that a delete
-  request deletes would contradict all three. Google's AIP-151 asks the same of
-  a resource a long-running operation is creating: it is included in List and
-  Get calls and indicates that it is not usable, generally with a state enum;
-  DynamoDB's `DescribeTable` returns a table being created with the status
-  `CREATING`. A successful get therefore does not mean the project is usable:
-  a caller reads `live`.
+  request deletes would contradict the list and both of those requests. Google's
+  AIP-151 asks the same of a resource a long-running operation is creating: it
+  is included in List and Get calls and indicates that it is not usable,
+  generally with a state enum; DynamoDB's `DescribeTable` returns a table being
+  created with the status `CREATING`. A successful get therefore does not mean
+  the project is usable: a caller reads `live`.
 - **The stores work on every configured memory, whether or not it is enabled.**
   A disabled memory can have data that was written while it was enabled, and the
   purge rounds delete that data.
@@ -419,15 +419,15 @@ That data is therefore deleted after the two retentions, one after the other.
 - **A deletion queue in each process**, with a mark on the partition's record, a
   lease on each deletion, and a periodic rescan for marked partitions. A marked
   partition remains a third state, and its name stays unusable until the last
-  deletion step succeeds. A lease protects data only when the code that writes
-  checks the lease's fencing token, the number that tells the current holder of
-  a lease from an expired one. Components addressed by name take no token, so a
-  process that stalls past its lease could delete the data of the next partition
-  under the name, and giving every component a token to check would change every
-  component. A purge addressed by UUID needs no fencing token, because a UUID
-  never identifies a second partition. The registry's claim on a tombstone
-  spreads purge rounds across processes, and a round is safe to repeat or to run
-  beside another round on the same tombstone.
+  deletion step succeeds. For a lease to protect data, the code that writes has
+  to check the lease's fencing token, the number that tells the current holder
+  of a lease from an expired one. Components addressed by name take no token, so
+  a process that stalls past its lease could delete the data of the next
+  partition under the name, and giving every component a token to check would
+  change every component. A purge addressed by UUID needs no fencing token,
+  because a UUID never identifies a second partition. The registry's claim on a
+  tombstone spreads purge rounds across processes, and a round is safe to repeat
+  or to run beside another round on the same tombstone.
 - **Deleting the record in the delete request**, so that the records alone could
   serve as the list of partitions. The records would then be a second source,
   beside the registry, for which partitions exist.
@@ -477,13 +477,14 @@ That data is therefore deleted after the two retentions, one after the other.
 - **Semantic sets that belong to one partition.** Semantic memory is not
   partitioned by this design (see [Semantic memory](#semantic-memory)). With
   such sets, a store could purge a partition's sets by its UUID: the
-  unregistration would accept the deletion of a partition's semantic data, and
+  unregistration would queue the deletion of a partition's semantic data, and
   the purge rounds would complete it.
 - **Whether a request other than a create request creates a partition.** An add,
   or a search of episodic memory, under a name that no partition has creates
   one.
-- **Whether a request creates a partition's event memory partition**, as one
-  that opens the long-term memory of a partition without one does (see
+- **Whether a request creates a partition's event memory partition.** A
+  request that opens the long-term memory of a partition that uses event
+  memory creates the event memory partition if none exists (see
   [Creation](#creation)).
 - **How the server's work is divided among the components:** whether short-term
   memory's summary moves out of the session data manager, whether the instance

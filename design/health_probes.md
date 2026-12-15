@@ -2,11 +2,11 @@
 
 The server answers two probes. `GET /api/v2/live` says whether the process
 answers requests; `GET /api/v2/ready` says whether the stores a default
-request needs answer. This document records what each answers, how readiness
-checks stores, which stores can take a server out of service, and the limits
-of that answer.
+request needs answer. This document records what each probe answers, how
+readiness checks stores, which stores can take a server out of service, and
+what readiness does not show.
 
-## Two paths, and no `health`
+## Probe paths
 
 Liveness and readiness are different questions with different consequences.
 An orchestrator restarts a process that fails liveness and stops routing to
@@ -42,27 +42,29 @@ plus every store the server already holds a client for, such as a store one
 project selected. A database only listed under `resources.databases` is not
 checked. Embedders, rerankers, and language models are not checked.
 
-How a round runs (`packages/server/src/memmachine_server/server/api_v2/health.py`):
+A *round* checks each of these stores once
+(`packages/server/src/memmachine_server/server/api_v2/health.py`):
 
 - A held client is pinged. A named store the server has no client for yet is
   connected through the database manager's getter, the one requests use, so
   a server that starts during an outage reports it, and a connection that
   succeeds is kept for the requests that follow.
 - Stores are checked concurrently with a 5 second deadline. A ping still
-  running at the deadline is cancelled and reported as `timeout`. A
+  running at the deadline is canceled and reported as `timeout`. A
   connection attempt still running is reported as `timeout` too but left to
-  finish, since cancelling it would leave a half-made client nothing closes;
+  finish, since canceling it would leave a half-made client nothing closes;
   later rounds wait on that attempt rather than starting another, so an
   outage does not pile up attempts.
 - Concurrent callers share one round, and a finished round is reused for
-  about 2 seconds, so polling does not multiply pings onto a store that may
+  2 seconds, so polling does not multiply pings onto a store that may
   already be struggling.
 - The endpoint is unauthenticated, so the body carries no error text, only
   each store's name, kind, status (`ok`, `unreachable`, `timeout`), and
   whether it is required. The log carries the error, and says whether the
   store is required.
 - A SQLite database, including one behind a SQLite vector store, is checked
-  only once the server has opened it, because connecting creates its file.
+  after the server has opened it, and not before, because connecting
+  creates its file.
 
 ### Required and optional stores
 
@@ -74,8 +76,8 @@ resolved it at startup, that is:
 2. the stores of the deployment's long-term memory backend
    (`episodic_memory.long_term_memory.backend`, `declarative` when unset):
    `vector_graph_store` for declarative; `vector_store`, `segment_store`, and
-   `partition_registry` for event; only while `episodic_memory.enabled` is
-   true and `long_term_memory_enabled` is not false;
+   `partition_registry` for event; while `episodic_memory.enabled` is true
+   and `long_term_memory_enabled` is not false;
 3. event memory's `vector_store`, `segment_store`, and `partition_registry`
    whenever the deployment configures event memory (sets those three and
    `embedder`), whatever the backend and whether episodic or long-term memory
@@ -85,14 +87,14 @@ resolved it at startup, that is:
    partitions](memmachine_partitions.md#creation));
 4. semantic memory's storage (`database`, or `feature_store` and
    `vector_collection` when `storage_backend` is `vector_store`) and its
-   `config_database`, only while `semantic_memory.enabled` is true.
+   `config_database`, while `semantic_memory.enabled` is true.
 
 Every other checked store is optional: the other backend's stores and a
 disabled section's stores, apart from those item 3 makes required, and any
 held client the configuration does not name. `Configuration.required_database_ids` and
-`Configuration.optional_database_ids` write the two sets out. A round reads
-them once, when it starts, so all of one round's flags come from one reading
-of the configuration, even if it changes while the round waits on its checks.
+`Configuration.optional_database_ids` return the two sets of ids. A round reads
+them once, when it starts, so all of one round's flags come from one reading of
+the configuration, even if it changes while the round waits on its checks.
 
 The answer is 200 `healthy` when every checked store answers, 200 `degraded`
 when only optional stores fail, and 503 `unhealthy` when a required store
@@ -102,12 +104,13 @@ failed.
 Every replica shares the same stores. If readiness failed on a store only
 part of the traffic uses, every replica would leave the Service at once, and
 an outage that would have failed some requests would refuse all of them. So
-only a store every default request needs can take a server out of service;
-the rest are reported.
+a failed required store, one that default requests on new projects reach,
+takes a server out of service, and a failed optional store is only reported.
 
 `packages/server/server_tests/memmachine_server/main/test_default_request_stores.py`
-keeps the rule honest. For each combination of backend, long-term memory on
-or off, semantic memory on or off, and semantic storage backend, it runs a
+tests that the required stores are those that default requests on new
+projects reach. For each combination of backend, long-term memory on or
+off, semantic memory on or off, and semantic storage backend, it runs a
 default add and a default search on new projects through the real
 `MemMachine` request path, records the database ids the database manager is
 asked for, and checks that each request's ids are within the required set
@@ -152,9 +155,10 @@ A required store failing fails default requests on every replica alike, so
   holds no client for the store. Changing the deployment's backend through the
   configuration API (`_handle_backend_change` in
   `packages/server/src/memmachine_server/server/api_v2/config_service.py`)
-  clears the old backend's store ids, apart from `partition_registry`. Existing projects' stores are then checked only
-  while the server holds a client for them, and as optional. Existing event
-  projects then fail outright, because event memory reads its stores from the
+  clears the old backend's store ids, apart from `partition_registry`. Existing
+  projects' stores are then checked, as optional stores, while the server holds
+  a client for them, and are not checked otherwise. Existing event projects
+  then fail outright, because event memory reads its stores from the
   deployment's configuration.
 - **Some refused requests would have worked.** During an outage of the default
   backend's store, project, list, and count requests do not reach it and would
@@ -167,10 +171,10 @@ A required store failing fails default requests on every replica alike, so
   `episodic_memory.enabled` to `false` or `null` (omitting the key leaves its
   default, true) refuses every default add and search whatever its stores do
   (`MemMachine._with_default_episodic_memory_conf`). So
-  does one whose long-term memory resolution turned off for lack of an
-  embedder, a declarative reranker, or an event store: a new project's
-  long-term memory configuration cannot be built, and every default add and
-  search fails with a configuration error.
+  does a deployment for which MemMachine, resolving the configuration, turned
+  long-term memory off for lack of an embedder, a declarative reranker, or an
+  event store: a new project's long-term memory configuration cannot be
+  built, and every default add and search fails with a configuration error.
 - **A new pod can fail to start while running pods stay ready.** The chart's
   `prepare` init container runs `memmachine-server prepare`
   (`ResourceManagerImpl.prepare`), which connects to the session and episode
@@ -192,18 +196,18 @@ A required store failing fails default requests on every replica alike, so
   Semantic storage is built once and kept
   (`SemanticResourceManager.get_semantic_storage`), so after a change of
   `semantic_memory.database` requests keep using the database it was built
-  on. Readiness checks that database only as a held client, optional unless
-  another field names it, and counts the new one as required. Long-term
-  memory that resolution turned off at startup and the API turns back on is
-  not resolved again: readiness counts its stores as required, while
-  requests stay refused until the fields resolution found missing are set
-  too.
-- **Some stores are checked loosely or not at all.** Semantic memory's config
-  store is served mostly from a per-process cache (`with_config_cache`), so
-  requests can outlast an outage of `config_database` that readiness reports.
-  A SQLite database is checked only once opened. A required id that names no
-  configured database is warned of once and not checked; the requests that
-  need it fail either way.
+  on. Readiness checks that database as a held client, which is required if
+  another field makes it a required store and optional otherwise, and
+  counts the new one as required. Long-term memory that resolution turned
+  off at startup and the API turns back on is not resolved again: readiness
+  counts its stores as required, while requests stay refused until the
+  fields resolution found missing are set too.
+- **Some stores are checked loosely or not at all.** With `with_config_cache`
+  on, semantic memory serves from a per-process cache the configuration it
+  has already read, so requests can outlast an outage of `config_database`
+  that readiness reports. A SQLite database that the server has not opened is
+  not checked. A required id that names no configured database is warned of
+  once and not checked; the requests that need it fail either way.
 
 ## What consumers change
 
@@ -212,9 +216,9 @@ A required store failing fails default requests on every replica alike, so
   at `/api/v2/live` and readiness at `/api/v2/ready`.
 - **Released clients:** `health_check()` (Python) and `healthCheck()`
   (TypeScript) of earlier releases request `/api/v2/health`, which this
-  server does not serve, so the call fails. Current clients request
-  `/api/v2/ready`; of store failures, only a required store's makes them
-  raise. They do not retry that 503, and their error carries the response
-  body.
+  server does not serve, so the call fails. The clients in this repository
+  request `/api/v2/ready`: they raise when a required store fails, without
+  retrying that 503, and their error carries the response body; they return
+  the response that reports the failure when only optional stores fail.
 - **Compose files and scripts** that curl `/api/v2/health` move to
   `/api/v2/ready`, or to `/api/v2/live` where they only wait for the process.

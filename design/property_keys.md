@@ -65,7 +65,7 @@ component's field. Whether the field is a typed search parameter or a
 name a filter routes to the reserved key, no caller can write the key,
 so neither choice can collide with a user's.
 
-## Keys are validated, not repaired
+## Key validation
 
 A key outside the rule is refused rather than repaired: input is
 validated, not sanitized, since encoding a key into the alphabet
@@ -83,8 +83,8 @@ MemMachine's fields out of the vector record was rejected, since it
 leaves them filterable only after the vector search, which costs
 selectivity on every query that filters by them.
 
-The rule is needed only where MemMachine's keys and user keys share one
-space of names. A store that keeps its own fields in their own columns or
+The rule is needed where MemMachine's keys and user keys share one space
+of names. A store that keeps its own fields in their own columns or
 attributes, and user keys in a separate map or column, is separated by
 structure and needs no reservation. It takes up the prefix if its fields
 ever move into a shared space.

@@ -45,7 +45,7 @@ Shared: contracts and choices made with every backend in mind.
 
 | Document | What it covers |
 |---|---|
-| [partition registry](partition_registry.md) | The SQL catalog that arbitrates which partitions exist and their UUIDs, reservations and registrations, handles and their fencing, creation races, and the registry's creation and purge rounds over its store. |
+| [partition registry](partition_registry.md) | The SQL catalog that arbitrates which partitions exist and their UUIDs, reservations and registrations, handles and their fencing, creation races, and the partition manager's creation and purge rounds over the owner's stores. |
 | [purge](vector_store_purge.md) | Tombstones, the retention, the claim, backoff, the sweeper. |
 | [consistency](vector_store_consistency.md) | What a query sees of earlier writes, as the contract states it; why the contract has no `get`; asynchronous clients; how tests observe state. |
 | [isolation](vector_store_isolation.md) | Isolation between partitions, record UUIDs and their reuse, and whether other vector databases can meet the guarantee. |
@@ -67,9 +67,9 @@ behind its choices.
    marks the row live. On Qdrant and Milvus, creating the partition does
    nothing, since its records go into the store's one native collection,
    which `prepare` created. A racing creator loses at the registry's primary
-   key, and a pending partition is not answered.
+   key, and a lookup of a pending partition raises `PartitionPendingError`.
 2. **Get.** The registry resolves the partition name to the live partition
-   and answers its registration, and the owner gets each store's handle on
+   and returns its registration, and the owner gets each store's handle on
    the partition's UUID.
 3. **Use.** Every record a handle writes carries the partition's UUID, and
    every read and delete is scoped to it. Before each of its writes and

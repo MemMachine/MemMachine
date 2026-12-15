@@ -37,7 +37,7 @@ registry](partition_registry.md),
 - **Client:** `AsyncQdrantClient`, with `request_timeout_seconds` as its
   timeout.
 - **Oversized upserts are halved.** Qdrant's REST API refuses a request over
-  `service.max_request_size_mb` (32 unless configured) with a 400 (measured on
+  `service.max_request_size_mb` (32 by default) with a 400 (measured on
   1.19.1; the status is not documented), and a proxy in front of it may
   refuse one with a 413. An upsert refused with either is halved until its
   halves fit or a single point is refused. A malformed batch is halved too,
@@ -52,17 +52,17 @@ registry](partition_registry.md),
 
 A point's id is `uuid5(partition UUID, record UUID)`, and the record UUID is
 kept in the payload, `sys-record_uuid`. A search returns that one payload
-field to answer each match's record UUID; a delete names the derived ids
-directly; someone inspecting a collection finds a record by filtering on the
-field.
+field, from which the store reads each match's record UUID; a delete names
+the derived ids directly; someone inspecting a collection finds a record by
+filtering on the field.
 
 The id space is the native collection's, shared by the store's partitions,
 and Qdrant's upsert replaces a whole point, vectors and payload alike
 (`lib/shard/src/update/points/upsert.rs` at v1.19.1). With the record UUID as
-the point id, an upsert of a UUID another partition's point held replaced
-that point and moved it to the writer's partition UUID. Derived ids differ
-between partitions whatever record UUIDs they carry, so the store keeps the
-[isolation](vector_store_isolation.md) guarantee without a rule on callers,
+the point id, an upsert of a UUID that another partition's point holds would
+replace that point and move it to the writer's partition UUID. Derived ids
+differ between partitions whatever record UUIDs they carry, so the store keeps
+the [isolation](vector_store_isolation.md) guarantee without a rule on callers,
 and a partition created again under the same name writes ids that cannot
 collide with its deleted predecessor's points awaiting purge.
 
@@ -124,9 +124,9 @@ bits reversibly.
 **Why not a conditional upsert.** Qdrant 1.16 added `update_filter`
 (qdrant/qdrant#7006): an upsert filtered on the writer's partition UUID
 leaves another partition's point as it is and skips the writer's point without
-an error. It kept bare ids, but a reused UUID's record was silently dropped,
-callers still needed a uniqueness rule, and its cost stayed with the writer
-(Qdrant 1.19.1, same setup):
+an error. It keeps bare ids, but a reused UUID's record is dropped without an
+error, callers still need a uniqueness rule, and the writer bears its cost
+(measured on Qdrant 1.19.1, same setup):
 
 | Request | p50 plain -> scoped | Server CPU per point |
 |---|---|---|
