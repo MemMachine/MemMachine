@@ -113,16 +113,15 @@ on every error also avoids deciding which error numbers mean "unsupported".
 
 ### The flush after the rename
 
-On Linux and macOS, a rename changes the directory that holds the name and
-nothing in the file. Linux documents that flushing a file does not ensure its
-directory entry has reached the disk, and that the directory must be flushed
-for that. On Linux and macOS the helper therefore flushes the parent
-directory, with `fsync` on Linux and `F_FULLFSYNC` on macOS, and with the same
-rule as for the temp file: any error fails the save. macOS (Darwin 25.5)
-accepted `F_FULLFSYNC` on a directory on APFS, HFS+, exFAT, FAT16, and FAT32.
-The directory flush was not tested by simulated power loss on either system:
-on Linux it follows the documented rule, and the helper makes the same flush
-on macOS.
+On Linux and macOS, a rename changes the directory that holds the name. Linux
+documents that flushing a file does not ensure its directory entry has reached
+the disk, and that the directory must be flushed for that. On Linux and macOS
+the helper therefore flushes the parent directory, with `fsync` on Linux and
+`F_FULLFSYNC` on macOS, and with the same rule as for the temp file: any error
+fails the save. macOS (Darwin 25.5) accepted `F_FULLFSYNC` on a directory on
+APFS, HFS+, exFAT, FAT16, and FAT32. The directory flush was not tested by
+simulated power loss on either system: on Linux it follows the documented
+rule, and the helper makes the same flush on macOS.
 
 On Windows the helper flushes the renamed file. Python's `os.open` cannot open
 a directory there, and Microsoft's documentation does not settle which call
@@ -192,15 +191,15 @@ the transaction finds no row for it, and the store removes the file the save
 published.
 
 `prepare`, the store's setup step, runs before a server starts and creates the
-index directory. A directory's entry is held by its
-parent, so on Linux and macOS `prepare` flushes each directory it creates and
-the existing directory that holds the topmost of them. Without that, a power
-failure before the file system writes the directories' creation could remove
-them together with the indexes saved into them. On Windows `prepare` flushes
-nothing, because flushing a file also wrote the new directories that hold it:
-in the simulated power loss above, a new file written and flushed inside two
-new nested directories was complete in every trial on NTFS, exFAT, and FAT32,
-and the file was missing in every trial without the flush.
+index directory. A directory's entry is held by its parent, so on Linux and
+macOS `prepare` flushes each directory it creates and the existing directory
+that holds the topmost of them. Without that, a power failure before the file
+system writes the directories' creation could remove them together with the
+indexes saved into them. On Windows `prepare` flushes nothing, because
+flushing a file also wrote the new directories that hold it: in the simulated
+power loss above, a new file written and flushed inside two new nested
+directories was complete in every trial on NTFS, exFAT, and FAT32, and the
+file was missing in every trial without the flush.
 
 ## Effects of crashes and power failures
 
@@ -216,11 +215,11 @@ so the vector of every record is in the saved index or in the log. After a
 power failure SQLite can roll back the transaction it committed last. The
 store uses SQLite's default journal mode, in which a commit deletes the
 rollback journal, and SQLite flushes the directory after that deletion if
-`synchronous` is `EXTRA`, which the store does not set. If the
-rolled-back transaction is the one that trims the log, the log still holds the
-operations the saved index holds, and replay applies them again with the same
-result. If that save was the partition's first, the partition is not marked
-saved, so it starts from an empty index and replays the log.
+`synchronous` is `EXTRA`, which the store does not set. If the rolled-back
+transaction is the one that trims the log, the log still holds the operations
+the saved index holds, and replay applies them again with the same result. If
+that save was the partition's first, the partition is not marked saved, so it
+starts from an empty index and replays the log.
 
 **A device that loses a flushed write while keeping a later one can revert a
 publication after its trim.**
@@ -278,21 +277,19 @@ keeping a later one.
 
 Each save would write a new numbered file directly, flush it, and record the
 number in SQLite in the transaction that trims the log, one save late as under
-delayed trimming. The
-previous file would stay until the next save. This would need no rename, would
-recover a single lost or unreadable save from the previous file and the log,
-and would raise an error on a further loss instead of dropping records from
-search without a sign.
+delayed trimming. The previous file would stay until the next save. This would
+need no rename, would recover a single lost or unreadable save from the
+previous file and the log, and would raise an error on a further loss instead
+of dropping records from search without a sign.
 
 Its costs would be a second index file per partition, and a whole-index write
 on every save. hnswlib and USearch write the whole index on every save
 already; an engine that saves incrementally into one file could no longer do
-so. Its
-advantages over a flushed rename would appear on FAT32, where a rename is not
-atomic, and on a device that loses a flushed write while keeping a later one,
-where SQLite itself can be corrupted. The records table is the authority on
-what exists, so protecting the index against a failure that can corrupt the
-records table protects little.
+so. Its advantages over a flushed rename would appear on FAT32, where a rename
+is not atomic, and on a device that loses a flushed write while keeping a
+later one, where SQLite itself can be corrupted. The records table is the
+authority on what exists, so protecting the index against a failure that can
+corrupt the records table protects little.
 
 ### A commit point inside a file
 
@@ -311,10 +308,10 @@ bitwise complement into the record and flush that. A load would take the
 highest generation whose complement matches. This would need no rename after
 the slots exist. It would cost twice the index on disk at all times and, like
 numbered index files, a whole-index write on every save, and creating the slot
-files is itself a directory change. On a file system that renames
-atomically, the flushed rename gives the same guarantee and keeps a second
-copy only while a save runs, and the contract still lets an engine save
-incrementally into one file.
+files is itself a directory change. On a file system that renames atomically,
+the flushed rename gives the same guarantee and keeps a second copy only while
+a save runs, and the contract still lets an engine save incrementally into one
+file.
 
 ### Vectors in the records table
 
