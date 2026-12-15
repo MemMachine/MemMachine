@@ -1678,13 +1678,12 @@ class TestIndexFileDurability:
     async def test_a_reverted_publication_costs_search_not_the_record_row(
         self, tmp_path
     ):
-        """A publication the storage device lost leaves records unsearchable.
+        """A record whose index publication was reverted keeps its row, and search omits it.
 
         A device that loses a flushed write while keeping a later one can
         revert a publication after the trim that followed it has committed.
-        Restoring earlier index bytes reconstructs that state: the record's
-        row survives and search omits the record. `query` reads through the
-        index, so this reads the row from the records table.
+        Restoring the index bytes from before r2 was saved reproduces that
+        state.
         """
         db_path = tmp_path / "test.db"
         store1, engine1 = await _fresh_store(db_path, tmp_path, save_threshold=1)
@@ -1698,7 +1697,8 @@ class TestIndexFileDurability:
         assert len(idx_files) == 1
         published_without_r2 = idx_files[0].read_bytes()
 
-        # Publishes an index holding both, then trims r2's only other copy.
+        # Saves an index holding r1 and r2, then deletes the pending operation
+        # that holds r2's vector.
         r2 = _make_record(vector=_normalize([0.0, 1.0, 0.0]))
         await partition.upsert(records=[r2])
         assert await _pending_operation_count(engine1) == 0
@@ -1712,12 +1712,10 @@ class TestIndexFileDurability:
         store2, engine2 = await _fresh_store(db_path, tmp_path)
         partition_2 = await store2.get_partition(partition._partition_uuid)
 
-        # The record is still a row.
         assert await _stored_record_uuids(
             engine2, store2, partition._partition_uuid
         ) == {r1.uuid, r2.uuid}
 
-        # Search returns only r1.
         results = await partition_2.query(query_vectors=[r2.vector], limit=10)
         assert [match.record_uuid for match in results[0].matches] == [r1.uuid]
 

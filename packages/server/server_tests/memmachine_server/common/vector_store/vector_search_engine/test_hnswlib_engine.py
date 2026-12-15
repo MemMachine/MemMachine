@@ -319,7 +319,7 @@ class TestSearchDot:
 
 
 class _ShortWritingIndex:
-    """An hnswlib index whose `save_index` returns normally after writing half the file."""
+    """An hnswlib index whose `save_index` returns without raising after writing half the file."""
 
     def __init__(self, index: Any) -> None:
         self._index = index

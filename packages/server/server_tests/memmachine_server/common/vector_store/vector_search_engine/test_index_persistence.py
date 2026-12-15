@@ -71,8 +71,7 @@ class TestIndexFileReplacement:
         (tmp_path / "index.idx.tmp").write_text("STALE")
 
         with index_file_replacement(index_file_path) as index_temp_file_path:
-            # The stale temp file was removed, and the yielded path is a new
-            # empty file.
+            # The yielded file holds none of the stale bytes.
             assert index_temp_file_path.read_text() == ""
             index_temp_file_path.write_text("NEW")
 
@@ -113,7 +112,7 @@ class TestFlushFailsTheSave:
             raise OSError(5, "Input/output error")
 
         # Patched at `_fsync`, which every flush in the module calls; on
-        # Darwin it issues `F_FULLFSYNC`.
+        # macOS it issues `F_FULLFSYNC`.
         monkeypatch.setattr(index_persistence, "_fsync", failing_fsync)
 
         with (
@@ -130,7 +129,11 @@ class TestRenameIsFlushed:
     def test_the_rename_is_flushed_after_it_is_issued(
         self, tmp_path: Path, monkeypatch
     ):
-        """After the rename, the directory holding the new name is flushed, or on Windows the renamed file."""
+        """The temp file is flushed before the rename.
+
+        After the rename, the renamed file is flushed on Windows, and its
+        directory on Linux and macOS.
+        """
         index_file_path = tmp_path / "index.idx"
         index_file_path.write_bytes(b"old")
         flushed: list[tuple[tuple[int, int], bytes]] = []
@@ -151,8 +154,6 @@ class TestRenameIsFlushed:
         with index_file_replacement(index_file_path) as index_temp_file_path:
             index_temp_file_path.write_bytes(b"new")
 
-        # A directory holds the name, and is what gets flushed, except on
-        # Windows, where flushing the renamed file writes the rename.
         flushed_after_rename = index_file_path if sys.platform == "win32" else tmp_path
         assert [content for _, content in flushed] == [b"old", b"new"]
         assert flushed[-1][0] == (
@@ -196,7 +197,7 @@ class TestCreateIndexDirectory:
         assert index_directory.is_dir()
 
     @pytest.mark.skipif(
-        sys.platform == "win32", reason="Windows cannot open a directory to flush it"
+        sys.platform == "win32", reason="`os.open` cannot open a directory on Windows"
     )
     def test_flushes_each_new_directory_and_the_one_that_holds_them(
         self, tmp_path: Path, monkeypatch
