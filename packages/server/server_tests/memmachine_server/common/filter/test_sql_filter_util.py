@@ -814,6 +814,10 @@ _MIXED_SIZES: dict[str, Any] = {
     "str_overflow": "1e999999",
     "str_too_long": "1" * 101,
     "str_longest": "9" * 96 + "e999",
+    # A space and digits from outside ASCII, which a CJK input method can
+    # type: the numeric cast accepts only ASCII ones.
+    "str_ideographic_space": "5\u3000",
+    "str_fullwidth": "\uff11\uff12\uff13",
     "bool_true": True,
     "bool_false": False,
     "str_true": "true",
