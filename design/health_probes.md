@@ -58,10 +58,10 @@ A *round* checks each of these stores once
 - Concurrent callers share one round, and a finished round is reused for
   2 seconds, so polling does not multiply pings onto a store that may
   already be struggling.
-- The endpoint is unauthenticated, so the body carries no error text, only
-  each store's name, kind, status (`ok`, `unreachable`, `timeout`), and
-  whether it is required. The log carries the error, and says whether the
-  store is required.
+- The endpoint is unauthenticated, so the body carries no error text: for each
+  store, it has the name, the kind, the status (`ok`, `unreachable`,
+  `timeout`), and whether the store is required. The log carries the error, and
+  says whether the store is required.
 - A SQLite database, including one behind a SQLite vector store, is checked
   after the server has opened it, and not before, because connecting
   creates its file.
@@ -118,9 +118,10 @@ and that the add's and the search's together equal it. (A search alone can
 leave out the episode store, which only an add writes.) Further cases cover
 an unset `long_term_memory_enabled` and backend, long-term memory that
 resolution turns off, and `episodic_memory.enabled` set to `false` or
-`null`, with semantic memory on and off; in the last two every default
-episodic request is refused, and the ids reached still equal the required
-set.
+`null`, with semantic memory on and off. When resolution turns long-term
+memory off, and when `episodic_memory.enabled` is `false` or `null`, the
+default add and the default search are refused, and the ids they reach still
+equal the required set.
 
 ### Why a required store answers 503
 
@@ -136,10 +137,11 @@ A required store failing fails default requests on every replica alike, so
   neither of those applies to it. What it gets is a pod kept out of the
   Service until its required stores answer. Its init containers wait only
   until PostgreSQL and the long-term memory store accept TCP connections,
-  and `prepare` connects to most stores once, so a store that accepts
-  connections without answering, or stops answering after the pod started,
-  is caught only by readiness. While a required store fails, the Service has
-  no endpoint, so requests that would have worked are refused as well (see
+  and `prepare` connects to most stores once. Readiness alone catches a store
+  that `prepare` does not connect to, such as the declarative backend's Neo4j,
+  if it accepts connections without answering, and any store that stops
+  answering while the server runs. While a required store fails, the Service
+  has no endpoint, so requests that would have worked are refused as well (see
   Limits).
 - Compose healthchecks, `memmachine-compose.sh`, and any load balancer that
   probes `/api/v2/ready` get a true signal instead of a constant 200.
@@ -155,11 +157,12 @@ A required store failing fails default requests on every replica alike, so
   holds no client for the store. Changing the deployment's backend through the
   configuration API (`_handle_backend_change` in
   `packages/server/src/memmachine_server/server/api_v2/config_service.py`)
-  clears the old backend's store ids, apart from `partition_registry`. Existing
-  projects' stores are then checked, as optional stores, while the server holds
-  a client for them, and are not checked otherwise. Existing event projects
-  then fail outright, because event memory reads its stores from the
-  deployment's configuration.
+  clears the old backend's store ids, apart from `partition_registry`. A store
+  that existing projects use and that the configuration then does not name is
+  checked, as an optional store, while the server holds a client for it, and is
+  not checked otherwise. Existing event projects fail outright once event
+  memory's store ids are cleared, because event memory reads its stores from
+  the deployment's configuration.
 - **Some refused requests would have worked.** During an outage of the default
   backend's store, project, list, and count requests do not reach it and would
   succeed, apart from creating a project when the default backend is event:

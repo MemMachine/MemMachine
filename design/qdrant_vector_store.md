@@ -54,7 +54,8 @@ A point's id is `uuid5(partition UUID, record UUID)`, and the record UUID is
 kept in the payload, `sys-record_uuid`. A search returns that one payload
 field, from which the store reads each match's record UUID; a delete names
 the derived ids directly; someone inspecting a collection finds a record by
-filtering on the field.
+its derived id, since strict mode refuses a filter on the field, which has no
+index.
 
 The id space is the native collection's, shared by the store's partitions,
 and Qdrant's upsert replaces a whole point, vectors and payload alike
@@ -77,9 +78,9 @@ three rounds):
 | Upserts of 1 point, 8 clients | 4,193-4,722/s | 4,064-4,745/s |
 | Upserts of 10 points, 8 clients | 1,462-1,733/s | 1,627-1,629/s |
 
-A keyword index on `sys-record_uuid` would turn a lookup by hand from a scan
-into an index read, at about 5% of 10-point upsert throughput (1,524-1,570/s);
-it is not added.
+A keyword index on `sys-record_uuid` would let someone who has a record's UUID,
+and not the UUID of its partition, find the record by a filter on the field, at
+about 5% of 10-point upsert throughput (1,524-1,570/s); it is not added.
 
 The search cost is reading the field back, not the ids: both search variants
 ran on one collection with the same derived ids and payload, and differed only
@@ -221,11 +222,12 @@ hazards; 8 threads, 400 points per case):
 | Two clients upsert different values of one point at once, through nodes 1 and 2: points whose replicas disagree | 115 of 400 | 0 | 0 |
 
 So sequential writes kept their order under the default, but overlapping
-writes to one point left replicas disagreeing (compared 5 s after the writes),
-against Qdrant's documented `weak` semantics, not against the contract. The
-cost of the stricter orderings falls on writes, so this measures writes alone,
-no reads running: each phase on a fresh collection, 8 gRPC clients for 10 s,
-three rounds with the orderings rotated:
+writes to one point left replicas disagreeing (compared 5 s after the writes).
+Qdrant's consistency documentation says that concurrent updates of one point
+can leave its replicas in different states, and the contract says nothing about
+overlapping writes. The cost of the stricter orderings falls on writes, so the
+next table measures writes alone, no reads running: each phase on a fresh
+collection, 8 gRPC clients for 10 s, three rounds with the orderings rotated:
 
 | Upserts | `weak` | `medium` | `strong` |
 |---|---|---|---|
@@ -235,8 +237,8 @@ three rounds with the orderings rotated:
 | single node, 10 points: per second (p50) | 1,968-2,103 (1.9 ms) | 1,988-2,096 (2.6-2.8 ms) | 1,918-2,126 (2.5-2.7 ms) |
 
 The store passes no ordering: the contract does not promise convergence, and
-nothing writes one point from two places at once (see
-[consistency](vector_store_consistency.md)).
+nothing in MemMachine writes one point from two places at once and depends on
+the outcome (see [consistency](vector_store_consistency.md)).
 
 ## Consequences
 

@@ -65,10 +65,15 @@ read can miss a write another replica has (see
 
 ## Decisions
 
-**The contract has no `get`.** A `get` would have one production caller,
-semantic memory's `update_feature`, if the vector store held a feature's
-properties: the update would read the feature's stored vector back to write it
-again with fresh properties, because `upsert` replaces a whole record.
+**The contract has no `get`.** An `upsert` replaces a whole record, so a caller
+that changes part of a record needs the rest of it. Semantic memory's
+`update_feature` changes part of a feature and needs nothing from the vector
+store. A feature's vector record holds the embedding alone, and the feature's
+row in semantic memory's SQL database is the authority for everything else. An
+update that is given a new embedding writes the row and the whole vector
+record, and any other update writes the row alone. The alternative, an update
+that reads the stored embedding back with a `get` and writes it again with the
+feature's changed properties, was rejected:
 
 - A read that feeds a write turns a stale read into a lasting wrong write.
   Concurrent updates could write an old embedding back over a new one on every
@@ -79,9 +84,6 @@ again with fresh properties, because `upsert` replaces a whole record.
   documentation, a read can miss a write another replica has. Milvus gives it
   only at Strong, whose wait under steady writes is measured in the
   [Milvus](milvus_vector_store.md) document.
-- Nothing replaces `get`. The feature row is the authority for everything but
-  the embedding, so an update writes the vector store if it is given a new
-  embedding, and otherwise writes the feature row alone.
 
 **A query returns UUIDs and scores.** Returned properties would be copies
 of what the callers' own stores hold, only as fresh as the store's reads,
@@ -98,10 +100,11 @@ correct at it because the retention exceeds the delay (see
 
 **Tests do not require a store to read at Strong.** A test that checks what
 the backend holds reads it past the store, at Strong where the backend has
-levels (the lifecycle contract's `count_stored` and
-`stored_uuids`). A test whose subject is what the store's own read returns
-first settles: `settle(partition)` returns once the store's reads reflect
-every earlier write, a no-op on Qdrant and one Strong read on Milvus.
+levels (the `count_stored` and `stored_uuids` hooks of the partition lifecycle
+tests that the remote vector stores share). A test whose subject is what the
+store's own read returns first settles: `settle(partition)` returns once the
+store's reads reflect every earlier write, a no-op on Qdrant and one Strong
+read on Milvus.
 
 **Clients are asynchronous.** A library's async client is used whenever one
 exists; a synchronous client on worker threads holds a thread of the process's
@@ -117,8 +120,9 @@ prevent it at a cost to write throughput (measured in the
 [Qdrant](qdrant_vector_store.md) document). The contract does not promise
 convergence, and nothing in MemMachine writes one record from two places at
 once and depends on the outcome, so the store keeps the default; a caller that
-did would need `medium` (or `strong`, which costs the same but makes writes
-unavailable while a shard's permanent leader is down).
+depended on the outcome of such writes would need `medium` (or `strong`, which
+costs the same but makes writes unavailable while a shard's permanent leader is
+down).
 
 ## Alternatives considered
 
@@ -128,9 +132,10 @@ unavailable while a shard's permanent leader is down).
   every tenant's writes (measured in the [Milvus](milvus_vector_store.md)
   document), and Qdrant documents that a read on a replicated collection can
   miss a write another replica has.
-- **Keep `get`, read at Strong.** Cheaper to write, but it keeps the
-  lost-update race and a contract clause the stores meet only at Strong's
-  cost.
+- **A `get` that reads at Strong.** It takes little code, the level on one
+  call, but an update that reads back and writes again still has the
+  lost-update race, and the contract would have a clause the stores meet only
+  at Strong's cost.
 - **Carry write timestamps across processes**, in the registry (a SQL write
   per upsert) or as session tokens returned to API clients (an API change),
   for read-your-writes. No caller needs read-your-writes on search.

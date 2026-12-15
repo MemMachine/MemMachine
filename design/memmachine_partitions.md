@@ -153,11 +153,12 @@ of a partition that uses event memory and has no event memory partition
 creates one.
 
 A create request under a name that a live partition has creates nothing. It
-compares the configuration in the request with the configuration in the stored
-record. When they are equal, the request returns the existing partition. When
-they differ, it raises `SessionAlreadyExistsError`. The comparison covers the
-configuration only: the stored description is kept, whatever description the
-request has.
+takes from the deployment's configuration what the request's configuration
+leaves unset, as a creation does, and compares the result with the
+configuration in the stored record. When they are equal, the request returns
+the existing partition. When they differ, it raises
+`SessionAlreadyExistsError`. The comparison covers the configuration only: the
+stored description is kept, whatever description the request has.
 
 When a step of a creation raises, the partition manager cancels the reservation.
 Once the cancellation commits, the name is free, and the purge rounds delete
@@ -289,21 +290,21 @@ sets that have tags, and of the organization's sets that have tags, such as the
 set for an episode's producer, are kept
 ([#1732](https://github.com/MemMachine/MemMachine/issues/1732)).
 
-Semantic memory keeps, by episode UUID, a history of the episodes each set has
-yet to ingest and the citations from features to episodes. The episodes store's
-purge deletes both for the episodes it deletes. Until then, a deleted
-partition's episodes are still stored, and semantic memory's background
-ingestion loads the episodes of the history it has not yet ingested. MemMachine
-gives ingestion a check that resolves an episode's key with the partition
-manager's `resolve_partition_uuid` (see
-[Operations](partition_registry.md#operations)). When the check reports that an
-episode's partition was deleted, ingestion deletes the episode's history at once
-and extracts no features from it.
+Semantic memory keeps, by episode UUID, a history of the episodes added to each
+set and the citations from features to episodes. The episodes store's purge
+deletes both for the episodes it deletes. Until then, a deleted partition's
+episodes are still stored, and semantic memory's background ingestion loads the
+episodes of the history it has not yet ingested. MemMachine gives ingestion a
+check that resolves an episode's key with the partition manager's
+`resolve_partition_uuid` (see [Operations](partition_registry.md#operations)).
+When the check reports that an episode's partition was deleted, ingestion
+deletes the episode's history at once and extracts no features from it.
 
 A later partition under the same name can therefore read semantic data that came
 from a deleted partition:
 
-- features in the project's sets that have tags;
+- features in the project's sets that have tags, and in the organization's sets
+  that have tags;
 - features that an ingestion pass extracts from an episode it loaded before the
   unregistration, and writes after the delete request deleted the two default
   sets' features;
@@ -464,9 +465,9 @@ That data is therefore deleted after the two retentions, one after the other.
 - **A semantic step addressed by the partition**, which deletes the features
   that cite the deleted partition's episodes instead of the two default sets'
   features. It cannot reach a later partition's features, but it changes what a
-  deletion removes: a feature added through the API cites no episode, and a
-  feature in the organization's default set can cite several projects' episodes.
-  Semantic storage has no operation for it.
+  deletion removes: a feature that a caller adds through the API without
+  citations cites no episode, and a feature in the organization's default set
+  can cite several projects' episodes. Semantic storage has no operation for it.
 
 ## What this design leaves open
 
