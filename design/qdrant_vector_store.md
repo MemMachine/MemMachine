@@ -98,9 +98,11 @@ who writes through the API into one partition, and wants to hide a record of
 another partition sharing the native collection, needs a record UUID whose
 point id equals the target's. With UUIDv5 that is a second preimage of SHA-1
 on 122 bits, about 2^122 work, even for someone who knows both partition UUIDs
-and the target's record UUID; known SHA-1 attacks need control of both inputs.
+and the target's record UUID. The known collision attacks on SHA-1 have to
+choose both of the inputs that collide, and the target's input is already fixed.
 Isolation then holds as long as the attacker cannot write to Qdrant or the
-registry directly, where isolation is moot anyway.
+registry directly; no id scheme protects against an attacker who can write to
+either of them.
 
 **Why not reversible ids.** A point id the store can invert, such as the
 record UUID XOR the partition UUID, would let a search recover the record UUID

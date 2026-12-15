@@ -45,9 +45,11 @@ reads, replaces, or deletes another's.
 | Milvus | the partition UUID in the primary key, `"{partition_uuid}:{record_uuid}"` (see [Milvus](milvus_vector_store.md)) |
 | Qdrant | the point id is a UUIDv5 of the record UUID under the partition UUID, with the record UUID kept in the payload (see [Qdrant](qdrant_vector_store.md)) |
 
-A UUIDv5 carries 122 bits, and deriving one from a random partition UUID and
-any record UUID gives a caller no way to aim at another partition's point: a
-SHA-1 collision needs control of both inputs.
+A UUIDv5 carries 122 bits of a SHA-1 hash, and deriving one from a random
+partition UUID and any record UUID gives a caller no way to aim at another
+partition's point: the known collision attacks on SHA-1 have to choose both of
+the inputs that collide, and the input of the other partition's point is already
+fixed.
 
 ### Other backends
 
@@ -68,7 +70,7 @@ always by scoping the id.
 | Redis Query Engine | none: one keyspace | key prefix | `JSON.SET NX` (nil); Lua |
 | LanceDB | table | `merge_insert` on (tenant, id); ids are never enforced unique | `merge_insert ... where` (skipped silently) |
 | MongoDB Atlas | collection (not recommended) | composite `_id` or unique compound index | a filtered upsert on a raw id raises DuplicateKey |
-| Vespa | streaming-mode group (`g=` in the document id) | document id | test-and-set (412), except when every replica lacks the document |
+| Vespa | streaming-mode group (`g=` in the document id) | document id | test-and-set (412); a write with `create` ignores the condition while every replica of the document is unavailable |
 | Azure AI Search | index (at most 3,000 per service) | composite key `{tenant}_{record}` (1,024 characters; no colon) | none |
 
 ## Alternatives considered
@@ -87,6 +89,7 @@ always by scoping the id.
   and the write.
 - **Bare or reversible point ids on Qdrant.** A bare record UUID as the point
   id lets one partition's upsert replace another's point; a reversible
-  derivation lets anyone who learns two partition UUIDs compute a colliding
-  UUID. The [Qdrant](qdrant_vector_store.md) document has the analysis and
+  derivation lets anyone who learns two partitions' UUIDs and the UUID of a
+  record in one of them compute a record UUID that has the same point id in the
+  other. The [Qdrant](qdrant_vector_store.md) document has the analysis and
   the cost of reading the record UUID from the payload.
