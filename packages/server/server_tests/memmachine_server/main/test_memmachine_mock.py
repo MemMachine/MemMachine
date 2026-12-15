@@ -515,9 +515,10 @@ async def test_create_session_passes_generated_config(
 
 @pytest.mark.asyncio
 async def test_query_search_runs_targeted_memory_tasks(
-    minimal_conf, patched_resource_manager, monkeypatch
+    minimal_conf, patched_resource_manager, monkeypatch, partition_registry
 ):
     dummy_session = DummySessionData("s1")
+    await _create_partition(partition_registry, dummy_session.session_key)
 
     async_episodic = AsyncMock(
         return_value=EpisodicMemory.QueryResponse(
@@ -567,9 +568,10 @@ async def test_query_search_runs_targeted_memory_tasks(
 
 @pytest.mark.asyncio
 async def test_query_search_uses_retrieval_agent_when_agent_mode_enabled(
-    minimal_conf, patched_resource_manager, monkeypatch
+    minimal_conf, patched_resource_manager, monkeypatch, partition_registry
 ):
     dummy_session = DummySessionData("s1")
+    await _create_partition(partition_registry, dummy_session.session_key)
     expected_retrieval_agent = object()
     get_retrieval_agent = AsyncMock(return_value=expected_retrieval_agent)
     monkeypatch.setattr(MemMachine, "_get_retrieval_agent", get_retrieval_agent)
@@ -772,9 +774,10 @@ async def test_query_episodic_with_retrieval_agent_skips_short_term_when_disable
 
 @pytest.mark.asyncio
 async def test_query_search_skips_unrequested_memories(
-    minimal_conf, patched_resource_manager, monkeypatch
+    minimal_conf, patched_resource_manager, monkeypatch, partition_registry
 ):
     dummy_session = DummySessionData("s2")
+    await _create_partition(partition_registry, dummy_session.session_key)
 
     async_episodic = AsyncMock(
         return_value=EpisodicMemory.QueryResponse(
@@ -2172,6 +2175,36 @@ async def test_an_add_to_a_session_deleted_meanwhile_is_not_acknowledged(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("memory_type", list(MemoryType))
+async def test_a_search_of_a_missing_or_pending_session_is_refused(
+    minimal_conf, patched_resource_manager, partition_registry, memory_type
+):
+    """Whichever memory the search names, including semantic memory alone, which holds nothing under the partition key."""
+    semantic_manager = MagicMock()
+    patched_resource_manager.get_semantic_session_manager = AsyncMock(
+        return_value=semantic_manager
+    )
+    machine, _, episodic_manager = _add_episodes_machine(
+        minimal_conf, patched_resource_manager
+    )
+    await partition_registry.reserve("pending")
+
+    for session_key, error in (
+        ("missing", SessionNotFoundError),
+        ("pending", PartitionPendingError),
+    ):
+        with pytest.raises(error):
+            await machine.query_search(
+                DummySessionData(session_key),
+                target_memories=[memory_type],
+                query="anything",
+            )
+
+    semantic_manager.search.assert_not_called()
+    episodic_manager.open_episodic_memory.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_an_add_to_a_pending_session_raises_partition_pending(
     minimal_conf, patched_resource_manager, partition_registry
 ):
@@ -2340,7 +2373,7 @@ async def test_add_episodes_skips_semantic_memory_when_disabled(
 
 @pytest.mark.asyncio
 async def test_query_search_skips_semantic_memory_when_disabled(
-    minimal_conf, patched_resource_manager, monkeypatch
+    minimal_conf, patched_resource_manager, monkeypatch, partition_registry
 ):
     """A search must degrade to episodic-only while semantic memory is disabled."""
     minimal_conf.semantic_memory.enabled = False
@@ -2361,6 +2394,7 @@ async def test_query_search_skips_semantic_memory_when_disabled(
     patched_resource_manager.get_semantic_session_manager = AsyncMock()
 
     memmachine = MemMachine(minimal_conf, patched_resource_manager)
+    await _create_partition(partition_registry, "disabled-search")
 
     result = await memmachine.query_search(dummy_session, query="find")
 
@@ -2372,7 +2406,7 @@ async def test_query_search_skips_semantic_memory_when_disabled(
 
 @pytest.mark.asyncio
 async def test_query_search_uses_semantic_memory_when_enabled(
-    minimal_conf, patched_resource_manager, monkeypatch
+    minimal_conf, patched_resource_manager, monkeypatch, partition_registry
 ):
     """The enabled counterpart of the disabled tests above.
 
@@ -2418,6 +2452,7 @@ async def test_query_search_uses_semantic_memory_when_enabled(
     )
 
     memmachine = MemMachine(minimal_conf, patched_resource_manager)
+    await _create_partition(partition_registry, "enabled-search")
 
     result = await memmachine.query_search(dummy_session, query="find")
 
