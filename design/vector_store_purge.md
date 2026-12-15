@@ -99,8 +99,9 @@ first, in three steps:
    `(partition_namespace, enqueued_at)` index, `LIMIT 1`. On PostgreSQL the
    pick is `FOR UPDATE SKIP LOCKED`, so a concurrent claim skips a row another
    claim is taking, and the *purgers* of every process, the tasks that call
-   `run_purge_round`, split a backlog without coordinating. SQLite drops the
-   locking clause; there the claim's one-statement write serializes claims.
+   `run_purge_round`, split a backlog without coordinating. On SQLite, which
+   has no row locks, SQLAlchemy omits the locking clause, and the claim's
+   one-statement write serializes claims.
 2. **Round.** With no transaction open, the manager runs every store's
    `purge_partition` on the tombstone's partition, and once the purge is
    finished in every store, every store's `drop_partition` (see [partition
@@ -114,21 +115,21 @@ first, in three steps:
 
 ### The lease
 
-A claim holds its tombstone until its round ends, or, for a round that never
-ends, until `purge_lease_seconds` (a registry parameter; 300, five minutes, by
-default) and then the backoff for its attempt have passed on the database
-clock. No transaction is open while the round runs, so no lock is held across
-its remote calls. On SQLite, whose write lock covers the whole database file,
-every store sharing the database can write during a round. On PostgreSQL, no
-session sits idle in a transaction, holding back vacuum or meeting
+A claim holds its tombstone until its round ends the claim, or until
+`purge_lease_seconds` (a registry parameter; 300, five minutes, by default) and
+then the backoff for its attempt have passed on the database clock, whichever
+comes first. No transaction is open while the round runs, so no lock is held
+across its remote calls. On SQLite, whose write lock covers the whole database
+file, every store sharing the database can write during a round. On PostgreSQL,
+no session sits idle in a transaction, holding back vacuum or meeting
 `idle_in_transaction_session_timeout`.
 
 - **The lease spreads work; correctness does not rest on it.** A round is safe
   to repeat and to run on two purgers at once. The lease lets purgers split a
   backlog, each taking a different tombstone, where without it they would all
-  take the oldest. A repeated round costs Qdrant a scroll and a filter-delete
-  that matches nothing; on Milvus it repeats a listing and deletes keys
-  already deleted.
+  take the oldest. A repeated round costs Qdrant one scroll and at most one
+  filter-delete, which matches nothing; on Milvus it repeats a listing and
+  deletes keys already deleted.
 - **A round that is canceled, or whose purger died, keeps its attempt.**
   Neither writes anything after its claim, which already counted the
   attempt; its tombstone is claimed again once the lease, and then the
@@ -258,12 +259,13 @@ Measured 2026-10-06 on AC power, against PostgreSQL in a container capped at
   recorded `claimed_at` and `last_failed_at`, so a changed lease or backoff
   reaches claims already held and tombstones already failing. Rejected: the
   claim's condition then branches on whether a claim is open and on when the
-  last round raised, while a stored `claimable_at` is one comparison. Both
-  durations are short, so a change still takes effect within one lease or
-  backoff.
-- **Count the backoff from when the tombstone came due**, with no new column.
-  Measured: a tombstone due for days retries at once, its backoff spent before
-  it first fails, so after an outage it fails as fast as before.
+  last round raised, while a stored `claimable_at` is one comparison. A change
+  still reaches a tombstone within one lease and one backoff, which by default
+  are five minutes and at most a day.
+- **Count the backoff from when the tombstone came due**, which needs no column
+  of its own. Measured: the backoff of a tombstone due for days has passed
+  before the tombstone first fails, so it is claimed again at once, and after an
+  outage it fails as fast as with no backoff.
 - **Dead-letter a tombstone after a bound of attempts**, keeping it and
   skipping it in claims until an operator resets it. A bound of 10 attempts
   under a 1-hour cap is about 3 hours of failing rounds, so an outage that
@@ -277,8 +279,8 @@ Measured 2026-10-06 on AC power, against PostgreSQL in a container capped at
   18: it takes a column kept for the purpose, a claim that writes each column
   one of two ways, and a second kind of claim result that runs no round. Its
   report would also describe, at the later claim's time, an attempt made
-  minutes earlier. Counting in the claim needs none of that; it gives up only
-  an error log when a purger dies on the last attempt.
+  minutes earlier. Counting in the claim needs none of that, and what it gives
+  up is a log entry saying that a round never ended.
 - **Batched deletes on Qdrant; one filter-delete on Milvus; listing Milvus
   keys by primary-key range.** Measured worse; see the per-backend documents.
 - **Hold the claim's transaction across the round**: a row lock on
