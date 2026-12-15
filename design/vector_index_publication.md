@@ -9,9 +9,9 @@ Each partition has an index of its own and a SQLite table for its records, the
 records table, which has no vector column. The index holds each record's
 vector under a key, the record's row id. The store also records each `upsert`
 and `delete` in a pending operations log in the same SQLite database, an
-`upsert` with its vector, and the operation stays there until a saved index
-holds it. The store trims the log once a save returns: it deletes the
-operations the saved index holds.
+`upsert` with its vector. The log keeps the latest operation on each record
+until a saved index holds it. The store trims the log once a save returns: it
+deletes the operations the saved index holds.
 
 ## Problem
 
@@ -232,8 +232,8 @@ publication after its trim.**
 - A partition whose first publication reverts has no index file while it is
   marked saved, so loading its index raises `IndexLoadError`. If the partition
   has pending operations, `startup` loads the index, and the error stops the
-  whole store from starting. Otherwise, `get_partition` loads the index and
-  raises the error.
+  whole store from starting. Otherwise, `get_partition`, which opens a
+  partition, loads the index and raises the error.
 
 Nothing detects an index that reverted to an earlier one. SQLite has the same
 exposure: its documentation lists, as a cause of database corruption, a drive
@@ -266,11 +266,11 @@ flush per save.
 The store could delete a save's operations from the log at the following save
 instead, so that replay recovers a publication that reverted. The store cannot
 tell which save wrote a loaded index. If two publications in a row reverted,
-the index would be two saves old while the log covered one, and records would
-still drop from search without a sign. Telling the saves apart would need
-numbered index files or a marker written into the index. With publication
-durable, this would cover only a device that loses a flushed write while
-keeping a later one.
+the index would be two saves old while the log covered one, and search would
+still omit records without a sign. Telling the saves apart would need numbered
+index files or a marker written into the index. With publication durable, this
+would cover only a device that loses a flushed write while keeping a later
+one.
 
 ### Numbered index files recorded in SQLite
 
@@ -279,7 +279,7 @@ number in SQLite in the transaction that trims the log, one save late as under
 delayed trimming. The previous file would stay until the next save. This would
 need no rename, would recover a single lost or unreadable save from the
 previous file and the log, and would raise an error on a further loss instead
-of dropping records from search without a sign.
+of letting search omit records without a sign.
 
 Its costs would be a second index file per partition, and a whole-index write
 on every save. hnswlib and USearch write the whole index on every save

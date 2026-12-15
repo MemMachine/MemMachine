@@ -31,8 +31,8 @@ def index_file_replacement(index_file_path: Path) -> Iterator[Path]:
     Raises:
         RuntimeError:
             If the body replaced the yielded file instead of writing it in
-            place. `index_file_path` holds its previous content. On Windows
-            this holds the yielded file open while the body runs, so the
+            place. `index_file_path` holds its previous content. This holds
+            the yielded file open while the body runs, so on Windows the
             replacement itself fails, and the body's error propagates.
         OSError:
             If a file operation or a flush fails. If it failed after the
