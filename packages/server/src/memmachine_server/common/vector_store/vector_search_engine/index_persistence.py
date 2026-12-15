@@ -32,8 +32,8 @@ def index_file_replacement(index_file_path: Path) -> Iterator[Path]:
         RuntimeError:
             If the body replaced the yielded file instead of writing it in
             place. `index_file_path` holds its previous content. On Windows
-            the held descriptor makes the replacement itself fail, and the
-            body's error propagates.
+            this holds the yielded file open while the body runs, so the
+            replacement itself fails, and the body's error propagates.
         OSError:
             If a file operation or a flush fails. If it failed after the
             rename, `index_file_path` holds the new index, and after a power
@@ -138,8 +138,7 @@ def create_index_directory(path: Path) -> None:
     # `os.open` refuses a directory on Windows.
     if sys.platform == "win32" or not created_directory_paths:
         return
-    # A directory's entry is held by its parent, so the existing directory that
-    # holds the topmost new one is flushed too.
+    # A directory's entry is held by its parent.
     for directory_path in (*created_directory_paths, nearest_existing_directory_path):
         _flush_path(directory_path)
 

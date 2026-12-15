@@ -71,7 +71,6 @@ class TestIndexFileReplacement:
         (tmp_path / "index.idx.tmp").write_text("STALE")
 
         with index_file_replacement(index_file_path) as index_temp_file_path:
-            # The yielded file starts empty.
             assert index_temp_file_path.read_text() == ""
             index_temp_file_path.write_text("NEW")
 
@@ -228,9 +227,11 @@ class TestFlushGuards:
     def test_a_writer_that_replaces_the_file_fails_the_save(self, tmp_path: Path):
         """If the body renames another file over the temp file, the index file keeps its previous content.
 
-        The held descriptor then refers to the replaced file, which has no
-        name, so the block raises `RuntimeError`. On Windows the open
-        descriptor makes the body's rename raise `PermissionError`.
+        `index_file_replacement` holds a descriptor on the temp file while the
+        body runs. After the body's rename, that descriptor refers to the
+        replaced file, which has no name, so the block raises `RuntimeError`.
+        On Windows that descriptor makes the body's rename raise
+        `PermissionError`.
         """
         index_file_path = tmp_path / "index.idx"
         index_file_path.write_bytes(b"old")
