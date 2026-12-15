@@ -168,7 +168,7 @@ class _RegistryInsertRejectedError(Exception):
 # ORM models
 
 
-class UtcInstant(TypeDecorator[datetime]):
+class UTCInstant(TypeDecorator[datetime]):
     """A timestamp column that holds a UTC instant.
 
     On write, a timezone-aware datetime is converted to UTC and a naive
@@ -242,7 +242,7 @@ class SegmentRow(BaseSegmentStore):
     event_uuid: MappedColumn[UUID] = mapped_column(Uuid, nullable=False)
     index: MappedColumn[int] = mapped_column(Integer, nullable=False)
     offset: MappedColumn[int] = mapped_column(Integer, nullable=False)
-    timestamp: MappedColumn[datetime] = mapped_column(UtcInstant, nullable=False)
+    timestamp: MappedColumn[datetime] = mapped_column(UTCInstant, nullable=False)
     timestamp_timezone_offset: MappedColumn[int] = mapped_column(
         Integer, nullable=False, default=0
     )
@@ -365,7 +365,7 @@ class PendingWriteDerivativeRow(BaseSegmentStore):
     pending_uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
     uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
     segment_uuid: MappedColumn[UUID] = mapped_column(Uuid, nullable=False)
-    timestamp: MappedColumn[datetime] = mapped_column(UtcInstant, nullable=False)
+    timestamp: MappedColumn[datetime] = mapped_column(UTCInstant, nullable=False)
     timestamp_timezone_offset: MappedColumn[int] = mapped_column(
         Integer, nullable=False, default=0
     )
