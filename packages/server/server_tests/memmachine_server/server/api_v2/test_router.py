@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from datetime import UTC, datetime
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -1260,6 +1261,29 @@ def test_rest_error_value_error_trace_depends_on_status():
     server_error = RestError(500, "failed", ValueError("bad state"))
     assert server_error.payload is not None
     assert server_error.payload.trace == "ValueError: bad state"
+
+
+def test_rest_error_logs_trace_left_out_of_answer(caplog):
+    """A ValueError answered with a 4xx keeps its trace in the server's log,
+    so one raised by a server bug can still be traced; one answered with a
+    5xx already logs its trace in the payload."""
+    cause = ValueError("bad filter")
+    with pytest.raises(ValueError, match="bad filter"):
+        raise cause
+    logger_name = "memmachine_server.server.api_v2.exceptions"
+    with caplog.at_level(logging.WARNING, logger=logger_name):
+        client_error = RestError(422, "invalid argument", cause)
+        RestError(500, "failed", ValueError("bad state"))
+
+    assert client_error.payload is not None
+    assert client_error.payload.trace == ""
+    client_record, server_record = [
+        record for record in caplog.records if record.name == logger_name
+    ]
+    assert client_record.exc_info is not None
+    assert client_record.exc_info[1] is cause
+    assert "Traceback" in caplog.text
+    assert server_record.exc_info is None
 
 
 def test_rest_error_without_exception():
