@@ -29,5 +29,6 @@ Holding a lock from scoring through resolution would also close the gap, but
 a query would then hold off writes while it reads its rows, and a write would
 hold off queries while it commits.
 
-The store migrates no table. A records table created without `AUTOINCREMENT`
-keeps plain rowids and still reuses its highest id after a deletion.
+The store migrates no table: MemMachine does not support migrating an existing
+schema. A records table created without `AUTOINCREMENT` keeps plain rowids and
+still reuses its highest id after a deletion.
