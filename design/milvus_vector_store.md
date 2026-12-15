@@ -129,8 +129,8 @@ efConstruction=128) recalled up to 0.03 less than AUTOINDEX's and at most
 Raising `ef` changed little once enough candidates were rescored; `refine_k`
 decided the recall (with `ef = max(k, 128)`: 0.80, 0.94, and 0.99 at recall@10
 for `refine_k` of 1, 2, and 4, one run). With the default `ef`, `refine_k = 8`
-is the least measured that comes within 0.01 of float32 HNSW searched with
-`ef = max(k, 128)` at k=10 and beats it at k=100, at a latency within noise
+is the smallest value measured that comes within 0.01 of float32 HNSW searched
+with `ef = max(k, 128)` at k=10 and beats it at k=100, at a latency within noise
 of `refine_k = 4`; 16 recalls within noise of 8 and adds 1 ms at k=100.
 
 Memory, measured on Milvus 3.0.2 at 600k vectors of 768 dimensions (tenants
@@ -148,7 +148,7 @@ bare record UUID as the key, one partition's upsert would delete another
 partition's record of the same UUID. With the composite key, two partitions'
 records of one UUID are two entities, and a reused UUID's record is stored,
 which meets the [isolation](vector_store_isolation.md) guarantee. The
-record UUID is also kept in its own field, which reads return. Measured
+record UUID is also kept in its own field, which a search returns. Measured
 against bare keys (Milvus 2.6.24, 4 CPUs / 5 GB; 1.3M rows: 1,000 tenants
 of 1,000 and 3 dead tenants of 100,000; one run):
 
