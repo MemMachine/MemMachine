@@ -291,14 +291,16 @@ set for an episode's producer, are kept
 ([#1732](https://github.com/MemMachine/MemMachine/issues/1732)).
 
 Semantic memory keeps, by episode UUID, a history of the episodes added to each
-set and the citations from features to episodes. The episodes store's purge
-deletes both for the episodes it deletes. Until then, a deleted partition's
-episodes are still stored, and semantic memory's background ingestion loads the
-episodes of the history it has not yet ingested. MemMachine gives ingestion a
-check that resolves an episode's key with the partition manager's
-`resolve_partition_uuid` (see [Operations](partition_registry.md#operations)).
-When the check reports that an episode's partition was deleted, ingestion
-deletes the episode's history at once and extracts no features from it.
+set and the citations from features to episodes. Its background ingestion
+deletes a set's history once every episode in the history is ingested. The
+episodes store's purge deletes the history and the citations for the episodes it
+deletes. Until then, a deleted partition's episodes are still stored, and
+ingestion loads the episodes of the history it has not yet ingested. MemMachine
+gives ingestion a check that resolves an episode's key with the partition
+manager's `resolve_partition_uuid` (see
+[Operations](partition_registry.md#operations)). When the check reports that an
+episode's partition was deleted, ingestion deletes the episode's history at once
+and extracts no features from it.
 
 A later partition under the same name can therefore read semantic data that came
 from a deleted partition:

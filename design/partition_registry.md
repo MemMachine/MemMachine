@@ -357,11 +357,13 @@ the purge queue. After the insert, a concurrent deletion that moved a row
 with the same UUID to the queue has already committed, because the insert
 waited on it. After the check, no queue row for this UUID can appear before
 commit, because the only row carrying the UUID is this uncommitted one. When
-the insert fails on a constraint and a row, live or pending, holds the name,
-the reservation raises `PartitionAlreadyExistsError`. A UUID rejected for
-another reason (a unique violation on it, or a tombstone carrying it) is
-replaced by a newly minted one a bounded number of times, after which the
-reservation raises `PartitionCreateAttemptsExhaustedError`.
+the insert fails on a constraint, the registry looks for a row under the
+name. If a row, live or pending, holds the name, the reservation raises
+`PartitionAlreadyExistsError`. If no row holds it, either another partition
+carries the UUID, or the partition that held the name was deleted after the
+insert failed. In both of those cases, and when a tombstone carries the UUID,
+the registry tries again with a newly minted UUID, a bounded number of times,
+after which the reservation raises `PartitionCreateAttemptsExhaustedError`.
 
 **`Reservation.confirm()`** marks the row live with an `UPDATE` conditional
 on the reservation's name and UUID and on the row being pending. When the
@@ -647,16 +649,19 @@ A write can still land in a deleted partition: between its two checks, or
 after its process died before the second check. No store refuses it and no
 handle reads it, so the purge reclaims it, which is why a tombstone waits
 out a retention before its purge starts. The retention is chosen to exceed
-how long a write can be in flight after the check before it: the
-operation's own work before it writes, such as segmenting, deriving, and
-embedding an encode's events, plus the time the client allows the write,
-such as a remote store's request timeout or, on PostgreSQL, the driver's
-`command_timeout`. The server's configuration checks the retention against
-one of these, a Qdrant or Milvus store's request timeout (see [Event memory
-on the registry](#event-memory-on-the-registry)); that the retention also
-exceeds the other parts is assumed. Checking before the operation's work saves
-that work for an operation on a deleted partition. A process paused, or an event
-loop stalled, between its check and its send or commit is outside this design.
+how long a write can be in flight after the check before it. That time has
+three parts: the operation's own work before it writes, such as segmenting,
+deriving, and embedding an encode's events; the time the client allows the
+write, such as a remote store's request timeout or, on PostgreSQL, the
+driver's `command_timeout`; and the time a backend can take, after the client
+stops waiting, to apply a write it has received (see
+[purge](vector_store_purge.md#tombstones)). The server's configuration checks
+the retention against one of these parts, a Qdrant or Milvus store's request
+timeout (see [Event memory on the registry](#event-memory-on-the-registry));
+that the retention also exceeds the other parts is assumed. Checking before
+the operation's work saves that work for an operation on a deleted partition. A
+process paused, or an event loop stalled, between its check and its send or
+commit is outside this design.
 
 ### Deletion and purge
 
@@ -879,7 +884,7 @@ differs where a store is remote:
   abandoned, and then deletes the partition with `unregister_uuid`, by
   `ListedPartition.partition_uuid`, which leaves a partition registered
   under the name later alone. `list_partitions` is where they find it.
-- **A hierarchy of partitions needs only `list_partitions` from the
+- **A hierarchy of partitions needs no operation of its own from the
   registry.** Suppose an owner wants groups of partitions that it deletes as
   a unit. It can register each group as a partition in one namespace, and
   register the group's members in a second namespace, under names that start

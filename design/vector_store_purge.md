@@ -128,8 +128,8 @@ no session sits idle in a transaction, holding back vacuum or meeting
   to repeat and to run on two purgers at once. The lease lets purgers split a
   backlog, each taking a different tombstone, where without it they would all
   take the oldest. A repeated round costs Qdrant one scroll and at most one
-  filter-delete, which matches nothing; on Milvus it repeats a listing and
-  deletes keys already deleted.
+  filter-delete, which matches nothing; on Milvus it repeats a listing and at
+  most one delete, of keys that another round deletes as well.
 - **A round that is canceled, or whose purger died, keeps its attempt.**
   Neither writes anything after its claim, which already counted the
   attempt; its tombstone is claimed again once the lease, and then the
