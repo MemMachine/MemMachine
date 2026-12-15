@@ -112,8 +112,8 @@ class VectorSearchEngine(ABC):
 
         Once this returns, a later `load` of `path` reads this index,
         including after a power failure. If this raises, or a process crash or
-        a power failure interrupts it, `path` holds this whole index or what
-        it held before.
+        a power failure interrupts this call, `path` holds this whole index or
+        the content `path` held before the call.
 
         Args:
             path (Path):

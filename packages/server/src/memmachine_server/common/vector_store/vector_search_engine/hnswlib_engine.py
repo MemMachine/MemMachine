@@ -304,7 +304,7 @@ class HnswlibVectorSearchEngine(VectorSearchEngine):
             # hnswlib raises `TypeError` for a `Path`.
             self._index.save_index(str(index_temp_file_path))
             # `save_index` returns without raising after a failed write, so on a
-            # full disk it can leave part of the file.
+            # full disk it can return after writing part of the file.
             saved_size = index_temp_file_path.stat().st_size
             expected_size = self._index.index_file_size()
             if saved_size != expected_size:

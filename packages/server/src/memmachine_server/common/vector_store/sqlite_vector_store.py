@@ -171,7 +171,8 @@ async def _save_partition_index(
     """
     Save a partition's index to `path` and delete its applied pending operations.
 
-    If the partition was dropped, the saved file is deleted instead.
+    If a drop of the partition committed first, this deletes the saved file
+    instead of the pending operations.
     """
     await search_engine.save(path)
 
@@ -190,8 +191,9 @@ async def _save_partition_index(
         if saved.rowcount == 0:
             await asyncio.to_thread(path.unlink, missing_ok=True)
             return
-        # The records table has no vector column, so until the index is saved, a
-        # pending operation is the only durable copy of its vector.
+        # The records table has no vector column, so until the index is saved,
+        # an upsert's pending operation is the only durable copy of the upserted
+        # vector.
         await session.execute(
             delete(_PendingOperationRow).where(
                 _PendingOperationRow.vector_store_name == vector_store_name,
