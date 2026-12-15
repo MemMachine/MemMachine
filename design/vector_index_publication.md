@@ -316,7 +316,7 @@ file.
 Keeping every vector in SQLite would make the index a cache that the store
 rebuilds after an unclean shutdown, and the log would need no trimming. It
 would cost a second copy of every vector, at full precision, and a rebuild
-after every crash, which is slow for a graph index.
+after every unclean shutdown, which is slow for a graph index.
 
 ### Detecting a reverted publication
 
@@ -325,9 +325,9 @@ a reverted publication. A record deleted and upserted again after the save
 that the index reverted to gets a new key, so the reverted index holds the old
 key and lacks the new one, and the counts match. A check that works needs a
 digest of the key set that every engine maintains, or a full reconciliation at
-startup, which costs most where indexes are largest. Neither is worth its cost
-against a loss that needs a device that loses a flushed write while keeping a
-later one.
+startup, which takes longest where indexes are largest. Neither is worth its
+cost against a loss that needs a device that loses a flushed write while
+keeping a later one.
 
 ### Publication in the store
 
