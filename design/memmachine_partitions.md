@@ -240,8 +240,8 @@ registered again, the newer partition carries another UUID and stays
 registered.
 
 When the semantic step raises, the request raises before it unregisters the
-name, and the partition stays registered, with some or all of the two sets'
-features already deleted. A later delete request deletes the rest. When the
+name, and the partition stays registered. Some or all of the two sets' features
+may already be deleted, and a later delete request deletes the rest. When the
 unregistration raises, the request raises, and the unregistration may or may not
 have committed.
 
@@ -531,5 +531,6 @@ That data is therefore deleted after the two retentions, one after the other.
 - No migration is provided. Data that a component stores under a partition's
   name is not found under the partition's key, and a name that the `memmachine`
   namespace's registry does not have is not a partition. Semantic ingestion
-  fails on every pass for a set that holds history of an episode stored under a
-  name, and leaves that history in place.
+  fails on every pass for a set as long as the episodes it loads, the oldest
+  that the set has not ingested, include one stored under a partition's name,
+  and it leaves the history of those episodes in place.
