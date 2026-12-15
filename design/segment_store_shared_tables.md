@@ -34,10 +34,10 @@ tenant may hold tens of thousands to tens of millions of rows.
 
 One physical schema on every dialect; the ORM models are the tables.
 
-The store holds no tenant names. Its owner's [partition
-registry](partition_registry.md) names each tenant's partition and mints its
-`partition_uuid` (a random UUID), a new one each time the name is created
-again; the store addresses everything by partition UUID.
+The store holds no tenant names. Its owner registers each tenant's partition
+under a name in a [partition registry](partition_registry.md), which mints the
+partition's `partition_uuid` (a random UUID), a new one each time the name is
+created again; the store addresses everything by partition UUID.
 
 - `segment_store_pt`: one row per created partition, holding its payload
   codec config and, while the partition is purged, the purge's cursor, the
@@ -161,10 +161,10 @@ partition against deletions of its segments 100 at a time: without the
 deletion's lock on the partition's row, a purge or a deletion failed with a
 deadlock in 14 of 20 rounds; with it, in none of 20.
 
-A dropped partition has no row to lock, and holds no segments: its owner
-drops it only after the retention, when no write to it can be in flight, and
-only after a purge has found none of its segments. The retention is chosen to
-exceed how long a write can be in flight (see
+A dropped partition has no row to lock. It holds no segments if every write to
+it landed within the retention: its owner drops it only after the retention,
+and only after a purge has found none of its segments. The retention is chosen
+to exceed how long a write can be in flight (see
 [fencing](partition_registry.md#fencing)); only a write that stays in flight
 longer than the retention leaves segments in a dropped partition, where no
 handle reads them. A purge of that partition repeated after the drop, and a
