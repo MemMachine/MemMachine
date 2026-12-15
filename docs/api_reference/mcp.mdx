@@ -22,6 +22,8 @@ Use this automatically whenever the user shares new facts, preferences, plans, e
 
 This tool writes to both short-term (episodic) and long-term (profile) memory, so that future interactions can recall relevant background knowledge even across different sessions.
 
+The first memory added to a project creates the project, with the server's default configuration.
+
 ### Parameters
 
 | Name      | Type     | Required | Description                                                  | Default                                |
@@ -49,7 +51,7 @@ Retrieve relevant context, memories, or profile information for a user.
 
 Use this whenever context is missing or unclear, or when you need to recall what has been previously discussed, even if it was from an earlier conversation or session.
 
-This searches both **Profile Memory** (long-term user traits and facts) and **Episodic Memory** (past conversations and experiences) for the most relevant results.
+This searches both **Profile Memory** (long-term user traits and facts) and **Episodic Memory** (past conversations and experiences) for the most relevant results. A search of a project that does not exist, such as one that no memory has been added to, fails with `422`.
 
 ### Parameters
 

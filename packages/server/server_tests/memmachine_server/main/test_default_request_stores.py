@@ -1,13 +1,14 @@
 """
-The stores a default request reaches are the stores readiness requires.
+The stores that creating a project and a default request on it reach are the stores readiness requires.
 
 `Configuration.required_database_ids()` states, from the configuration alone,
-which databases a default add or search (one that names no memory types) on a
-new project reaches; readiness answers 503 only for those. These tests drive
-the real `MemMachine` request path and record which database ids its database
-manager is asked for, so the rule fails here when the code it describes
-changes. The required ids are those either request reaches: an add always
-writes the episode store, while a search on a new project need not read it.
+which databases creating a project, or a default add or search on it (one that
+names no memory types), reaches; readiness answers 503 only for those. These
+tests drive the real `MemMachine` request path and record which database ids
+its database manager is asked for, so the rule fails here when the code it
+describes changes. The required ids are those either request reaches: an add
+always writes the episode store, while a search on a new project need not read
+it.
 
 The database manager serves every SQL database from a SQLite file and every
 vector store from sqlite-vec, so the stores above it run unchanged. Only what
@@ -310,7 +311,7 @@ async def _reached_by(
     request: Literal["add", "search"],
 ) -> tuple[set[str], Exception | None]:
     """
-    Run one default request on a new project and return the database ids it reached, with the error that refused it, if any.
+    Create a project, run one default request on it, and return the database ids reached, with the error that refused either, if any.
 
     Each request runs on a fresh `MemMachine`, so nothing another request
     built or cached hides a store this one reaches.
@@ -321,6 +322,7 @@ async def _reached_by(
     session = _SessionData(org_id="org", project_id=f"new-project-{request}")
     refusal: Exception | None = None
     try:
+        await memmachine.create_session(session.session_key)
         if request == "add":
             await memmachine.add_episodes(
                 session,
@@ -500,8 +502,8 @@ _SEMANTIC = {"db_semantic", "db_semantic_config"}
         ),
         # Resolution turns long-term memory off when the declarative backend
         # has no embedder or reranker, or the event backend no embedder or one
-        # of its stores. Every episodic request is then refused, because a
-        # new project's long-term memory configuration cannot be built.
+        # of its stores. Creating a project is then refused, because its
+        # long-term memory configuration cannot be built.
         pytest.param(
             {
                 "backend": "declarative",
@@ -606,13 +608,14 @@ async def test_unset_and_resolved_settings_reach_exactly_the_required_stores(
     assert required == required_ids
     assert reached_by_add <= required
     assert reached_by_search <= required
-    assert reached_by_add | reached_by_search == required
+    if refusal is not ConfigurationError:
+        # A refused add still writes the episode store. Where creating the
+        # project is refused, neither request runs.
+        assert reached_by_add | reached_by_search == required
     if refusal is None:
         assert add_refusal is None
         assert search_refusal is None
     else:
-        # Refused whatever the stores do. An add still writes the episode
-        # store and creates the project first, so the required stores are
-        # still the ones reached.
+        # Refused whatever the stores do.
         assert isinstance(add_refusal, refusal)
         assert isinstance(search_refusal, refusal)

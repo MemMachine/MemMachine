@@ -814,7 +814,7 @@ def test_long_term_stores_are_optional_while_episodic_or_long_term_memory_is_off
 def test_event_stores_are_required_whenever_the_deployment_configures_event_memory(
     backend, enabled, long_term_memory_enabled, backend_stores
 ):
-    """A default add creates the project, even one it refuses, and creating a project creates its event memory partition."""
+    """Creating a project creates its event memory partition, whatever the project's backend."""
     configuration = _configuration(
         episodic_memory=EpisodicMemoryConfPartial(
             enabled=enabled,

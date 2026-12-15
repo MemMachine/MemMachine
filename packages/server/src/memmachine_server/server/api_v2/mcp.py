@@ -37,6 +37,8 @@ from memmachine_server.server.api_v2.service import (
     _add_messages_to,
     _delete_memories,
     _search_target_memories,
+    _SessionData,
+    ensure_default_project,
 )
 from memmachine_server.server.diagnostics import (
     dump_traceback,
@@ -385,6 +387,7 @@ async def init_global_memory() -> None:
     mem_machine = await initialize_resource()
     if mem_machine is not None:
         await mem_machine.start()
+        await ensure_default_project(mem_machine)
 
 
 async def shutdown_global_memory() -> None:
@@ -451,7 +454,8 @@ async def mcp_add_memory(
 
     The model should call this whenever it detects new information
     worth remembering — for example, user preferences, recurring topics,
-    or summaries of recent exchanges.
+    or summaries of recent exchanges. The project the memory goes to is
+    created on first use, with the server's default configuration.
 
     This function supports both nested and flat parameter styles:
     - Nested: pass an AddMemoryParam object to the param argument
@@ -480,6 +484,11 @@ async def mcp_add_memory(
             user_id=user_id,
         )
         spec = param.to_add_memories_spec(content)
+        # This tool names its own project and has no create-project
+        # counterpart, so it creates the project it writes to.
+        await mem_machine.ensure_session(
+            _SessionData(org_id=spec.org_id, project_id=spec.project_id).session_key
+        )
         await _add_messages_to(
             target_memories=ALL_MEMORY_TYPES, spec=spec, memmachine=mem_machine
         )
