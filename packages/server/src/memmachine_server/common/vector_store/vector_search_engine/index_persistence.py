@@ -10,51 +10,41 @@ from pathlib import Path
 @contextlib.contextmanager
 def index_file_replacement(index_file_path: Path) -> Iterator[Path]:
     """
-    A temp file that replaces the index file at `index_file_path` when the block exits.
+    Yield a temp file path, and publish that file at `index_file_path`.
 
-    On normal exit the temp file is flushed, atomically renamed onto
-    `index_file_path`, and the rename is flushed. A reader sees either the old
-    index or the whole new one, and after the exit the new index stays at
-    `index_file_path` through a power failure. If the body raises, the temp
-    file is removed and the exception propagates, leaving any existing index
-    at `index_file_path` intact.
-
-    The body must write the yielded path in place, by opening it or by
-    truncating and rewriting it. A descriptor on the temp file is held open
-    across the body so that the flush reports writeback errors from the body's
-    own write. A body that renames another file over the yielded path leaves
-    that descriptor on an orphaned file, so the block raises `RuntimeError`
-    and publishes nothing. On Windows that rename is refused while the
-    descriptor is open, so it raises `PermissionError` in the body.
+    The body must write the index into the yielded file in place. If the body
+    finishes without raising, the file is flushed and renamed onto
+    `index_file_path`, and the rename is flushed, so the new index stays there
+    through a power failure. If the body raises, the temp file is removed and
+    the exception propagates. A reader of `index_file_path` finds its previous
+    content or the whole new index. One block at a time may be open per index
+    file.
 
     Args:
         index_file_path (Path):
-            The final index file path to swap the written index into.
+            The path of the index file.
 
     Yields:
         Path:
-            The path of the temp file to write the index to, in place.
+            The path of the temp file to write the index to.
 
     Raises:
         RuntimeError:
-            If the yielded path was replaced rather than written in place. Any
-            existing index at `index_file_path` is left as it was.
+            If the body replaced the yielded file instead of writing it in
+            place. `index_file_path` holds its previous content.
         OSError:
-            If the index bytes could not be flushed to disk, in which case any
-            existing index at `index_file_path` is left as it was. Also if the
-            rename could not be flushed, in which case `index_file_path` holds the
-            new index and a power failure may revert it.
+            If a file operation or a flush fails. If the flush of the rename
+            failed, `index_file_path` holds the new index, and a power failure
+            can restore its previous content. Otherwise it holds its previous
+            content.
     """
     index_temp_file_path = _index_temp_file_path(index_file_path)
-    # Clear any temp file an interrupted publication left, before reusing its
-    # path.
+    # `os.open` below keeps an existing file's bytes, so a stale temp file is
+    # removed first.
     index_temp_file_path.unlink(missing_ok=True)
-    # Opened before the caller writes and held across that write. Linux reports
-    # a writeback error to every descriptor that was open when the error was
-    # recorded, and to one opened later only if no other descriptor has
-    # reported the error and the kernel still holds the file's state in
-    # memory. A flush through this descriptor therefore reports every writeback
-    # error of the caller's write.
+    # Opened before the body writes: on Linux, a flush through a descriptor
+    # opened after a writeback error was recorded can succeed without reporting
+    # the error.
     temp_fd = os.open(index_temp_file_path, os.O_RDWR | os.O_CREAT, 0o644)
     try:
         try:
@@ -65,8 +55,8 @@ def index_file_replacement(index_file_path: Path) -> Iterator[Path]:
                     f"so the descriptor held across the write no longer refers "
                     f"to it"
                 )
-            # Flushed before the rename, so the new name appears only over
-            # complete bytes.
+            # Flushed before the rename, so that an atomic rename leaves
+            # `index_file_path` naming complete data.
             _fsync(temp_fd)
         finally:
             os.close(temp_fd)
@@ -86,15 +76,18 @@ def remove_stale_index_temp_file(index_file_path: Path) -> None:
     """
     Remove the temp file an interrupted publication left beside `index_file_path`, if any.
 
+    No `index_file_replacement` block may be open for `index_file_path`.
+
     Args:
         index_file_path (Path):
-            The index file path whose sibling temp file should be cleared.
+            The path of the index file.
     """
     _index_temp_file_path(index_file_path).unlink(missing_ok=True)
 
 
-# A fixed suffix, so a crash leaves at most one stale temp file per index
-# file, which the next publication or `remove_stale_index_temp_file` removes.
+# A fixed suffix gives each index file one temp file path, so that
+# `index_file_replacement` and `remove_stale_index_temp_file` find the temp file
+# a crash left.
 _INDEX_TEMP_FILE_NAME_SUFFIX = ".tmp"
 
 
@@ -107,18 +100,19 @@ def _index_temp_file_path(index_file_path: Path) -> Path:
 
 def create_index_directory(path: Path) -> None:
     """
-    Create the directory at `path` and its missing parents, flushing their creation on Linux and macOS.
+    Create the directory at `path` and its missing parents, so that they survive a power failure.
 
-    An index published into a directory survives a power failure only if the
-    directory's creation does. A directory's entry is held by its parent, so
-    each directory this creates is flushed along with the existing directory
-    that the topmost of them is created in. On Windows nothing is flushed,
-    because flushing a file inside new directories writes their creation. A
-    directory that already exists is left as it is.
+    On Linux and macOS the creation is flushed before this returns. On Windows
+    it is written when a file in the directory is flushed. If `path` exists,
+    this returns without flushing.
 
     Args:
         path (Path):
-            The path of the directory that index files are published into.
+            The path of the directory.
+
+    Raises:
+        OSError:
+            If a directory cannot be created or flushed.
     """
     nearest_existing_directory_path = next(
         directory_path
@@ -136,12 +130,18 @@ def create_index_directory(path: Path) -> None:
     # into a directory writes the directory's creation.
     if sys.platform == "win32" or not created_directory_paths:
         return
+    # A directory's entry is held by its parent, so the existing directory that
+    # holds the topmost new one is flushed too.
     for directory_path in (*created_directory_paths, nearest_existing_directory_path):
         _flush_path(directory_path)
 
 
 def _flush_path(path: Path) -> None:
-    """Flush the file or directory at `path` to the storage device."""
+    """
+    Flush the file at `path` to the storage device.
+
+    On Linux and macOS, `path` may be a directory.
+    """
     # A flush on Windows needs a descriptor with write access.
     fd = os.open(path, os.O_RDWR if sys.platform == "win32" else os.O_RDONLY)
     try:
@@ -154,11 +154,6 @@ def _fsync(fd: int) -> None:
     """
     Flush `fd` to the storage device.
 
-    Darwin's `fsync` returns once the data reaches the drive, whose volatile
-    cache can lose it to a power failure and can write later data before it,
-    so on Darwin this calls `fcntl` with `F_FULLFSYNC`, which asks the drive
-    to empty that cache. Elsewhere it calls `os.fsync`.
-
     Raises:
         OSError:
             If the flush fails.
@@ -166,6 +161,9 @@ def _fsync(fd: int) -> None:
     if sys.platform == "darwin":
         import fcntl
 
+        # `fsync` on macOS can leave the data in the device's volatile cache,
+        # which a power failure can lose or write out of order. `F_FULLFSYNC`
+        # asks the device to empty that cache.
         fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
         return
 

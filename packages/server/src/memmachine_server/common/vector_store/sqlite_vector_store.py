@@ -168,13 +168,10 @@ async def _save_partition_index(
     search_engine: VectorSearchEngine,
     path: Path,
 ) -> None:
-    """Publish a partition's index to disk and trim the operations it holds.
+    """
+    Save a partition's index to `path` and delete its applied pending operations.
 
-    The pending log is the only other copy of the vectors the index holds,
-    since the records table has no vector column, so an applied operation is
-    deleted only after `save` has published the index that holds it. A save
-    that returns after its partition was dropped removes the file it
-    published.
+    If the partition was dropped, the saved file is deleted instead.
     """
     await search_engine.save(path)
 
@@ -193,6 +190,8 @@ async def _save_partition_index(
         if saved.rowcount == 0:
             await asyncio.to_thread(path.unlink, missing_ok=True)
             return
+        # The records table has no vector column, so until the index is saved, a
+        # pending operation is the only durable copy of its vector.
         await session.execute(
             delete(_PendingOperationRow).where(
                 _PendingOperationRow.vector_store_name == vector_store_name,
