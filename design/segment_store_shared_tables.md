@@ -255,7 +255,8 @@ Measured on PostgreSQL 18.6 (0.6 to 6 million rows, statistics from
 - A plan built for the parameter values chose the scan as well for a large
   tenant outside the most common values (4,973 blocks against 80 for 20
   events of a 5,000-segment tenant, at `random_page_cost` 1.1), so
-  `plan_cache_mode = force_custom_plan` corrects only the listed tenants.
+  `plan_cache_mode = force_custom_plan` corrects the plan only for tenants
+  among the most common values.
 - In these distributions the cost of the scan grew in proportion to the
   tenant, and the cost of the statement above with the number of keys
   alone: up to 3 µs of execution per key.
@@ -286,21 +287,23 @@ estimate of 1.3 to 1.4 rows per partition):
 - The seed read of 20 segments read 202,060 blocks against 10,103 for the
   `IN` list, the link read for 20 derivative UUIDs 199,720 against 9,986,
   and the deletion of 20 segments 202,119. The reads by event UUID and by
-  segment UUID kept their lookups. PostgreSQL 16.15 read as many blocks in
-  the first three.
+  segment UUID kept their lookups. PostgreSQL 16.15 read about as many
+  blocks for the seed read, the link read for derivative UUIDs, and the
+  deletion.
 - With the estimate set to 1.4 rows per partition, the lookup of one
-  segment was priced the same through each of the segment table's three
-  indexes. Set to 1.6, both scans were priced above the lookup.
+  segment in the primary key's index was priced the same as a scan of the
+  partition's range in either of the segment table's two other indexes.
+  With the estimate set to 1.6, both scans were priced above the lookup.
 - With 600,000 partitions of one segment and 200,000 of two (an estimate of
   1.7 to 1.8), every statement kept its lookup.
 - Setting the `n_distinct` of the partition UUID column for an estimate of
-  five rows per partition gave every statement its lookup in that table,
-  and gave the scan to plans built for the values in a table of 100
-  partitions of 9,000 segments and 60 of 5,000. Such a plan estimates a
-  partition outside the most common values from the rows the most common
-  ones leave, which came to one row, and the seed read of 20 segments of a
-  5,000-segment partition read 99,560 blocks against 80. The statistics
-  are left as `ANALYZE` computes them.
+  five rows per partition gave every statement its lookup in the table of
+  1,000,000 one-segment partitions, and gave the scan to plans built for
+  the values in a table of 100 partitions of 9,000 segments and 60 of
+  5,000. Such a plan estimates a partition outside the most common values
+  from the rows the most common ones leave, which came to one row, and the
+  seed read of 20 segments of a 5,000-segment partition read 99,560 blocks
+  against 80. The statistics are left as `ANALYZE` computes them.
 
 Against an `IN` list under a plan built for the partition, the statement
 reads the same blocks up to 100 keys spread over a large tenant and about a
