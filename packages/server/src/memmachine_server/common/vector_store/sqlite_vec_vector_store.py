@@ -43,7 +43,11 @@ from memmachine_server.common.data_types import (
     SimilarityMetric,
 )
 from memmachine_server.common.filter.filter_parser import FilterExpr
-from memmachine_server.common.sql import validate_engine_connections, write_session
+from memmachine_server.common.sql import (
+    validate_engine_connections,
+    write_connection,
+    write_session,
+)
 
 from .data_types import (
     QueryMatch,
@@ -51,6 +55,7 @@ from .data_types import (
     Record,
     VectorStoreSchema,
 )
+from .sql_store_schema import record_store_schema, store_schema_tables
 from .sqlite_properties import (
     compile_property_filter,
     property_column_names,
@@ -71,6 +76,11 @@ from .vector_store import VectorStore, VectorStoreParams, VectorStorePartition
 # Maximum number of values bound in a single `IN (...)` clause, leaving room
 # for the statement's other parameters below SQLite's default limit.
 _MAX_IN_LIST_SIZE = 10_000
+
+_CATALOG_METADATA = MetaData()
+"""The tables the store's partitions share: its recorded schema."""
+
+_STORE_SCHEMA_TABLES = store_schema_tables(_CATALOG_METADATA, "vector_store_sqlite_vec")
 
 
 class SQLiteVecVectorStorePartition(VectorStorePartition):
@@ -430,14 +440,17 @@ class SQLiteVecVectorStore(VectorStore):
 
     @override
     async def prepare(self) -> None:
-        # create_partition creates each partition's tables, and the store
-        # has no others.
-        pass
+        async with write_connection(self._engine) as connection:
+            await connection.run_sync(_CATALOG_METADATA.create_all)
+            await record_store_schema(
+                connection,
+                _STORE_SCHEMA_TABLES,
+                self._vector_store_name,
+                self._store_schema,
+            )
 
     @override
     async def startup(self) -> None:
-        # create_partition creates each partition's tables, and the store
-        # has no others.
         pass
 
     @override

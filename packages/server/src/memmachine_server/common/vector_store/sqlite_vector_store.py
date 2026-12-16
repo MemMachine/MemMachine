@@ -46,7 +46,11 @@ from memmachine_server.common.data_types import (
     SimilarityMetric,
 )
 from memmachine_server.common.filter.filter_parser import FilterExpr
-from memmachine_server.common.sql import validate_engine_connections, write_session
+from memmachine_server.common.sql import (
+    validate_engine_connections,
+    write_connection,
+    write_session,
+)
 
 from .data_types import (
     _IDENTIFIER_MAX_BYTES,
@@ -55,6 +59,7 @@ from .data_types import (
     Record,
     VectorStoreSchema,
 )
+from .sql_store_schema import record_store_schema, store_schema_tables
 from .sqlite_properties import (
     compile_property_filter,
     property_column_values,
@@ -149,6 +154,11 @@ class _PendingOperationRow(BaseSQLiteVectorStore):
     )  # "upsert" or "delete"
     vector: MappedColumn[bytes | None] = mapped_column(LargeBinary, nullable=True)
     applied: MappedColumn[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+_STORE_SCHEMA_TABLES = store_schema_tables(
+    BaseSQLiteVectorStore.metadata, "vector_store_sqlite"
+)
 
 
 def _enable_sqlite_foreign_keys(
@@ -688,8 +698,14 @@ class SQLiteVectorStore(VectorStore):
     async def prepare(self) -> None:
         if self._index_directory is not None:
             self._index_directory.mkdir(parents=True, exist_ok=True)
-        async with self._sqlalchemy_engine.begin() as connection:
+        async with write_connection(self._sqlalchemy_engine) as connection:
             await connection.run_sync(BaseSQLiteVectorStore.metadata.create_all)
+            await record_store_schema(
+                connection,
+                _STORE_SCHEMA_TABLES,
+                self._vector_store_name,
+                self._store_schema,
+            )
 
     @override
     async def startup(self) -> None:

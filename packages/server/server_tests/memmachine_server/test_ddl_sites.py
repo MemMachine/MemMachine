@@ -54,6 +54,10 @@ _PREPARE = {
     ("common/sql_lease_lock/_store.py", "SQLLeaseStore.prepare"),
     ("common/vector_store/sqlite_vector_store.py", "SQLiteVectorStore.prepare"),
     (
+        "common/vector_store/sqlite_vec_vector_store.py",
+        "SQLiteVecVectorStore.prepare",
+    ),
+    (
         "episodic_memory/event_memory/segment_store/sqlalchemy_segment_store.py",
         "SQLAlchemySegmentStore.prepare",
     ),
