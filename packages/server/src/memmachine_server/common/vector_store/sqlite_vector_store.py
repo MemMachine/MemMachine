@@ -649,7 +649,8 @@ class SQLiteVectorStore(VectorStore):
     engine and its index file live in the process that got the partition's
     handle, so one process at a time may use a partition.
 
-    A query reflects every write that returned before the query began.
+    A query reflects every write to the same store object that returned
+    before the query began.
     """
 
     def __init__(self, params: SQLiteVectorStoreParams) -> None:
