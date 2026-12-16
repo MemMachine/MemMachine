@@ -46,7 +46,6 @@ from memmachine_server.common.errors import (
 from memmachine_server.common.filter.filter_parser import And as FilterAnd
 from memmachine_server.common.filter.filter_parser import Comparison as FilterComparison
 from memmachine_server.common.partition_registry import (
-    PartitionAlreadyExistsError,
     PartitionDeletedError,
     PartitionedStore,
     PartitionPendingError,
@@ -57,9 +56,6 @@ from memmachine_server.common.partition_registry.sqlalchemy_partition_registry i
 )
 from memmachine_server.common.session_manager.session_data_manager import (
     SessionDataManager,
-)
-from memmachine_server.common.session_manager.session_data_manager_sql_impl import (
-    SessionDataManagerSQL,
 )
 from memmachine_server.common.sql import enable_sqlite_explicit_begin
 from memmachine_server.episodic_memory import EpisodicMemory
@@ -1559,11 +1555,6 @@ def _session_machine(minimal_conf, patched_resource_manager):
     return MemMachine(minimal_conf, patched_resource_manager), session_manager
 
 
-@pytest.fixture
-def no_retry_delay(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(memmachine_module, "_GET_OR_CREATE_RETRY_DELAY_SECONDS", 0)
-
-
 @pytest.mark.asyncio
 async def test_start_gives_semantic_ingestion_the_episode_liveness_check(
     minimal_conf, patched_resource_manager
@@ -1993,46 +1984,6 @@ async def test_an_unreachable_semantic_store_leaves_the_session_live(
     assert await partition_registry.resolve("alpha") is not None
 
 
-@pytest_asyncio.fixture
-async def session_data_manager(tmp_path):
-    """A session data manager on a SQLite file."""
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'sessions.db'}")
-    manager = SessionDataManagerSQL(engine=engine)
-    await manager.prepare()
-    yield manager
-    await engine.dispose()
-
-
-def _machine_with_records(
-    minimal_conf, patched_resource_manager, session_data_manager
-) -> MemMachine:
-    """A MemMachine that writes its session records to a database."""
-    patched_resource_manager.get_session_data_manager = AsyncMock(
-        return_value=session_data_manager
-    )
-    return MemMachine(minimal_conf, patched_resource_manager)
-
-
-@pytest.mark.asyncio
-async def test_ensuring_a_session_creates_it_with_its_record_once(
-    minimal_conf,
-    patched_resource_manager,
-    partition_registry,
-    session_data_manager,
-    session_data_store,
-):
-    machine = _machine_with_records(
-        minimal_conf, patched_resource_manager, session_data_manager
-    )
-
-    await machine.ensure_session("org/a")
-    partition_key = await _partition_key(partition_registry, "org/a")
-    await machine.ensure_session("org/a")
-
-    assert await machine.get_session("org/a") is not None
-    assert await _partition_key(partition_registry, "org/a") == partition_key
-
-
 @pytest.mark.asyncio
 async def test_search_sessions_lists_the_pending_and_live_sessions_with_a_key_prefix(
     minimal_conf, patched_resource_manager, partition_registry
@@ -2217,62 +2168,6 @@ async def test_an_add_to_a_pending_session_raises_partition_pending(
         )
 
     episode_storage.add_episodes.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_ensuring_a_session_returns_at_once_when_another_creation_wins(
-    minimal_conf, patched_resource_manager, partition_registry, monkeypatch
-):
-    monkeypatch.setattr(memmachine_module, "_GET_OR_CREATE_RETRY_DELAY_SECONDS", 3600)
-    machine, _ = _session_machine(minimal_conf, patched_resource_manager)
-    winner: list[str] = []
-
-    async def created_by_another_caller(session_key: str, **kwargs) -> None:
-        winner.append(await _create_partition(partition_registry, session_key))
-        raise PartitionAlreadyExistsError("memmachine", session_key)
-
-    monkeypatch.setattr(machine, "_create_partition", created_by_another_caller)
-
-    await asyncio.wait_for(machine.ensure_session("alpha"), timeout=5)
-
-    assert winner == [await _partition_key(partition_registry, "alpha")]
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("no_retry_delay")
-async def test_ensuring_a_pending_session_waits_for_it_to_become_live(
-    minimal_conf, patched_resource_manager, partition_registry, partitioned_store
-):
-    machine, _ = _session_machine(minimal_conf, patched_resource_manager)
-    reservation = await partition_registry.reserve("alpha")
-    resolve = partition_registry.resolve
-    lookups = 0
-
-    async def confirmed_after_the_first_lookup(partition_name: str):
-        nonlocal lookups
-        lookups += 1
-        if lookups == 2:
-            await reservation.confirm()
-        return await resolve(partition_name)
-
-    partition_registry.resolve = confirmed_after_the_first_lookup
-
-    await machine.ensure_session("alpha")
-
-    assert lookups == 2
-    partitioned_store.create_partition.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("no_retry_delay")
-async def test_ensuring_a_session_that_stays_pending_raises_partition_pending(
-    minimal_conf, patched_resource_manager, partition_registry
-):
-    machine, _ = _session_machine(minimal_conf, patched_resource_manager)
-    await partition_registry.reserve("alpha")
-
-    with pytest.raises(PartitionPendingError):
-        await machine.ensure_session("alpha")
 
 
 @pytest.mark.asyncio

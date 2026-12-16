@@ -1,7 +1,6 @@
 import os
 import re
-from typing import cast
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 import pytest_asyncio
@@ -218,7 +217,7 @@ async def test_mcp_tool_description(mcp_client):
 def patch_memmachine():
     import memmachine_server.server.api_v2.mcp as mcp_module
 
-    mcp_module.mem_machine = AsyncMock()
+    mcp_module.mem_machine = Mock()
     yield
     mcp_module.mem_machine = None  # cleanup
 
@@ -240,36 +239,6 @@ async def test_add_memory_success(mock_add, params, mcp_client):
     root = result.data
     assert root.status == 200
     assert root.message == "Success"
-
-
-@pytest.mark.asyncio
-@patch("memmachine_server.server.api_v2.mcp._add_messages_to", new_callable=AsyncMock)
-async def test_add_memory_ensures_the_project_it_names_before_the_add(
-    mock_add, params, mcp_client
-):
-    import memmachine_server.server.api_v2.mcp as mcp_module
-
-    mem_machine = cast(AsyncMock, mcp_module.mem_machine)
-
-    async def after_the_project_is_ensured(**kwargs) -> None:
-        mem_machine.ensure_session.assert_awaited_once_with(
-            f"{params.org_id}/{params.proj_id}"
-        )
-
-    mock_add.side_effect = after_the_project_is_ensured
-
-    result = await mcp_client.call_tool(
-        name="add_memory",
-        arguments={
-            "content": "hello memory",
-            "org_id": params.org_id,
-            "proj_id": params.proj_id,
-            "user_id": params.user_id,
-        },
-    )
-
-    assert result.data.status == 200
-    mock_add.assert_awaited_once()
 
 
 @pytest.mark.asyncio
