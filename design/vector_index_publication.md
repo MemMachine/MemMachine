@@ -206,7 +206,7 @@ leave an unusable index or a database that does not open:
 |---|---|---|
 | FAT32 on Linux | unreadable, also where the trim was on the disk | did not open at many points |
 | FAT32 on Windows | unreadable, new index after the trim committed | did not open in many trials |
-| exFAT on Linux | new index | did not open at one point |
+| exFAT on Linux | new index | had lost its tables at one point |
 | exFAT on Windows | new index | did not open in a few trials |
 | FAT32 and exFAT on macOS | new index | opened in every trial |
 
@@ -246,9 +246,9 @@ trial without the flush.
 ## Effects of crashes and power failures
 
 **A process crash loses no `upsert` or `delete` that returned.** Each one
-commits to SQLite before it returns. `startup`, which runs when a server
-starts, replays the log: it applies the log's operations to the index. The
-kernel writes back a rename the process issued before it died.
+commits to SQLite before it returns. `startup`, which runs before the store
+opens any partition, replays the log: it applies the log's operations to the
+index. The kernel writes back a rename the process issued before it died.
 
 **A power failure loses no vector of a record SQLite kept, on a device that
 completes the flushes it reports and a file system that renames atomically and
