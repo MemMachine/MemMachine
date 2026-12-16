@@ -9,11 +9,13 @@ produces a family of defects, each diagnosed and measured:
 - `DROP ... CASCADE` of one tenant's child tables removes the store-wide
   parent-level foreign key, ending referential integrity for every other
   tenant (#1544).
-- Any statement with the partition key as a bind parameter switches to a
-  cached generic plan after five executions, and a generic plan locks every
-  child partition per execution: 9 locks per read with a custom plan, 319
-  with the generic plan at 316 partitions, and HTTP 500 `out of shared
-  memory` under 128-way concurrency (#1546).
+- PostgreSQL switches a prepared statement with the partition key as a bind
+  parameter to a cached generic plan after five executions if it estimates
+  the generic plan to cost less than a custom plan built for every
+  execution. A generic plan locks every child partition per execution: 9
+  locks per read with a custom plan, 319 with the generic plan at 316
+  partitions, and HTTP 500 `out of shared memory` under 128-way concurrency
+  (#1546).
 - PostgreSQL's foreign-key integrity triggers address the partitioned
   parents internally, so writes and deletes keep a per-backend lock spike
   proportional to partition count even with custom plans for the client
@@ -231,8 +233,8 @@ rows it estimates the partition to hold. In a plan built for the
 statement's parameter values, it has that number for the partitions among
 the column's most common values (100 at the default statistics target),
 and for a partition outside those values it uses the average over all the
-partitions outside them. In the generic plan a prepared statement
-switches to after five executions, it uses the average over all
+partitions outside them. In the generic plan a prepared statement can
+switch to after five executions, it uses the average over all
 partitions. Where most tenants are small, it prices the scan below the
 lookups once the list holds more than a few keys, and on a large tenant
 the scan reads every row the tenant has.
@@ -376,10 +378,11 @@ requirement excludes.
   schema.
 - Datetime convention: filter nodes normalize datetime values to UTC-aware
   instants at construction (`FilterExpr`'s contract), so every consumer
-  sees instants. The Neo4j compiler parses ISO-string filter values and
-  applies the naive-means-UTC rule the rest of the codebase uses. The
-  in-memory short-term evaluator tags a naive stored metadata datetime the
-  same way at comparison time, since stored user data is not rewritten.
+  sees instants. The filter compiler of semantic memory's Neo4j storage
+  parses an ISO string that a filter compares with a creation or update
+  time, and applies the naive-means-UTC rule the rest of the codebase uses.
+  The in-memory short-term evaluator tags a naive stored metadata datetime
+  the same way at comparison time, since stored user data is not rewritten.
   Storage write paths tag a naive value with `ensure_tz_aware` at each
   site, and those that store UTC convert it with `.astimezone(UTC)` as a
   second, explicit step. A composed `to_utc` helper was rejected: its name
