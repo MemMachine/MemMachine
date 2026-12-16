@@ -217,10 +217,10 @@ their writes that the partition is live, and raise `SessionNotFoundError` when
 it was deleted in the meantime. When such a request reports success, the
 partition was therefore live after the writes. What the failed request wrote
 under the key stays there, out of reach of every later request, until the
-partition's purge rounds delete it. Deleting episodes, and a request that only
-reads, make no second check. The data under a deleted partition's key stays in
-place until its purge rounds, so a read that is running when the unregistration
-commits returns what it would have returned just before.
+partition's purge rounds delete it. A request that only reads makes no second
+check: the data under a deleted partition's key stays in place until its purge
+rounds, so a read that is running when the unregistration commits returns what
+it would have returned just before.
 
 ### Deletion and purge
 

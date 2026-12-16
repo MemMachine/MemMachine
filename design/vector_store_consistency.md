@@ -26,9 +26,9 @@ assumption of its own:
 The contract promises only what every store can keep, and a store that keeps
 more says so in its own docstring: if a store states nothing, its callers
 assume that queries can lag a write. The contract says nothing about
-overlapping writes to one record, which no caller depends on. It promises no
-read-your-writes, and a query returns records' UUIDs and scores, from which no
-caller can read back what it wrote.
+overlapping writes to one record, so no caller may depend on their outcome. It
+promises no read-your-writes, and a query returns records' UUIDs and scores,
+from which no caller can read back what it wrote.
 
 ## What each store states
 
@@ -116,17 +116,15 @@ document).
 
 ## Overlapping writes on replicated Qdrant
 
-Under Qdrant's default `weak` ordering, overlapping writes to one point
-through different nodes can leave replicas disagreeing. `medium` and `strong`
-prevent it at a cost to write throughput (measured in the
+Under Qdrant's default `weak` ordering, overlapping writes to one point through
+different nodes can leave replicas disagreeing. `medium` and `strong` prevent
+it at a cost to write throughput (measured in the
 [Qdrant](qdrant_vector_store.md) document), except that `medium`, by Qdrant's
 documentation, "might cause minor inconsistencies in case of leader change".
-The contract does not promise convergence, and nothing in MemMachine writes one
-record from two places at once and depends on the outcome, so the store keeps
-the default. A caller that depended on the outcome of such writes would need
-`medium`, or `strong` if it could not accept those inconsistencies; `strong`
-costs the same but makes writes unavailable while a shard's permanent leader is
-down.
+The contract does not promise convergence, so the store keeps the default. A
+caller that depended on the outcome of such writes would need `medium`, or
+`strong` if it could not accept those inconsistencies; `strong` costs the same
+but makes writes unavailable while a shard's permanent leader is down.
 
 ## Alternatives considered
 

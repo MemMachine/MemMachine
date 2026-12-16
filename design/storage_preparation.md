@@ -1,12 +1,11 @@
 # Storage preparation
 
 Every store's durable resources (SQL tables, native vector collections and
-their indexes, graph schemas) are created by one setup step,
-`memmachine-server prepare`, run before servers start. A serving process
-creates none of them, apart from the structures that a request creates for a
-partition, session, or set (see [What `prepare`
-covers](#what-prepare-covers)). This document records how that step is built
-and what it covers.
+their indexes, graph schemas) are created by one setup step, `memmachine-server
+prepare`, run before servers start. A serving process creates no schema. What a
+request creates for a partition, session, or set is data-plane work (see [What
+`prepare` covers](#what-prepare-covers)). This document records how that step
+is built and what it covers.
 
 ## The setup step
 
