@@ -132,7 +132,7 @@ error, callers still need a uniqueness rule, and the writer bears its cost
 (measured on Qdrant 1.19.1 in two runs on the data and layout above, one client
 over REST; the second run applied the filter to derived ids):
 
-| Request | p50 scoped against plain, each round of the first run | Each round of the second run | Server CPU per point, every round |
+| Request | p50 with `update_filter` against without, each round of the first run | Each round of the second run | Server CPU per point, with against without, every round |
 |---|---|---|---|
 | 1 new point | +57%, +35% | +10%, +5% | x0.75-2.20 |
 | 1 point overwritten | +13%, -1% | -14%, +4% | x0.97-1.31 |
@@ -142,7 +142,7 @@ over REST; the second run applied the filter to derived ids):
 | 100 points overwritten | +21%, +60% | +8%, +50% | x1.36-1.76 |
 | 1,000 new points | +2%, -1% | -2%, +3% | x1.07-1.53 |
 | 1,000 points overwritten | +13%, +11% | +16%, +12% | x0.96-1.30 |
-| 8 clients, 1 new point each: requests/s | 4,384-4,684 -> 3,440-3,554 (-24%), over gRPC | 2,441-2,549 -> 1,553-1,981 (-27%), over REST | x1.03-1.21 per request |
+| 8 clients, 1 new point each: requests/s, without -> with | 4,384-4,684 -> 3,440-3,554 (-24%), over gRPC | 2,441-2,549 -> 1,553-1,981 (-27%), over REST | x1.03-1.21 per request |
 
 Both runs show a cost with 8 clients and in overwrites of 100 points or more.
 With one client, new points and overwrites of up to 10 points ranged from 16%
@@ -202,21 +202,22 @@ rounds):
 | The same: search p50 / p99 | 2.1-2.2 / 11-13 ms | 2.0 / 8-9 ms |
 | Delay until a retrieve sees a write, less the retrieve's own time: p99 / max | none | 0 / 3-153 ms at 800 points/s; 119-207 / 276-386 ms at 2,400 |
 
-Not waiting saves a writer 0.4 to 1.6 ms at the median, in batches of up to 10
-points at up to 800 points/s, and much of its tail at load. At 800 points/s,
-the searches and the CPU showed no consistent difference. At 2,400 points/s,
-writers that wait stall. In eight rounds (two over gRPC with one writer
-process, two over gRPC with three, and four over REST with three), the p99 of a
-waiting write was 0.5 to 13.6 s, and waiting writers sent as little as 1,957 of
-the 2,400 points/s. Writers that did not wait kept the rate, and their writes
-returned within 1.3 s, except 2 of 115,200 that failed when the server closed
-the connection. Beside waiting writers, the 4 searchers completed 5-46% fewer
-searches than beside writers that did not wait. In a separate run, one round
-without waiting stalled for 4.4 s as well. A tenant's writes, a few small
-batches at a time, are well served either way, so the store waits. Then the
-writes Qdrant has accepted but not applied are at most the store's writes in
-flight, each one's wait visible to its caller as latency, where without waiting
-they would build up unseen; and a failure to apply reaches the caller.
+In this run, not waiting saved 0.4 to 1.6 ms at the median for one writer that
+sent 1 or 10 points at a time back to back, 1.2 to 1.5 ms for batches of 10 at
+800 points/s, and much of the tail at load. At 800 points/s, the searches and
+the CPU showed no consistent difference. At 2,400 points/s, writers that wait
+stall. In eight rounds (two over gRPC with one writer process, two over gRPC
+with three, and four over REST with three), the p99 of a waiting write was 0.5
+to 13.6 s, and waiting writers sent as little as 1,957 of the 2,400 points/s.
+Writers that did not wait kept the rate, and their writes returned within 1.3
+s, except 2 of 115,200 that failed when the server closed the connection.
+Beside waiting writers, the 4 searchers completed 5-46% fewer searches than
+beside writers that did not wait. In a separate run, one round without waiting
+stalled for 4.4 s as well. A tenant's writes, a few small batches at a time,
+are well served either way, so the store waits. Then the writes Qdrant has
+accepted but not applied are at most the store's writes in flight, each one's
+wait visible to its caller as latency, where without waiting they would build
+up unseen; and a failure to apply reaches the caller.
 
 **Replicated.** Qdrant's consistency documentation: a write succeeds once
 `write_consistency_factor` replicas (1 by default) apply it; a query reads one
