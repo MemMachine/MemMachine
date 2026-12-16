@@ -82,10 +82,10 @@ configuration API has made to it since, the required stores are:
    and `long_term_memory_enabled` is not false;
 3. event memory's `vector_store`, `segment_store`, and `partition_registry`
    whenever the deployment configures event memory (sets those three and
-   `embedder`), whatever the backend and whether episodic or long-term memory
-   is enabled: a default add on a new project runs the project's creation,
-   even when the request is then refused, and creating a project creates its
-   event memory partition (see [MemMachine
+   `embedder`), whatever the backend, and whether or not episodic memory and
+   long-term memory are enabled: a default add on a new project runs the
+   project's creation, even when the request is then refused, and creating a
+   project creates its event memory partition (see [MemMachine
    partitions](memmachine_partitions.md#creation));
 4. semantic memory's storage (`database`, or `feature_store` and
    `vector_collection` when `storage_backend` is `vector_store`) and its
@@ -125,7 +125,7 @@ memory off, and when `episodic_memory.enabled` is `false` or `null`, the
 default add and the default search are refused, and the ids they reach still
 equal the required set.
 
-### Why a required store answers 503
+### Why readiness answers 503 for a failed required store
 
 A required store failing fails default requests on every replica alike, so
 503 removes every replica together. It is still the answer:

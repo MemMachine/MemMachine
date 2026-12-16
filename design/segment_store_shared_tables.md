@@ -137,9 +137,9 @@ with a new UUID.
     and the server's resource manager runs those rounds (see
     [the sweeper](vector_store_purge.md#the-sweeper)).
   - Pacing, not deletion speed, bounds how fast a backlog drains: a call
-    deletes at most `purge_max_segments` segment rows and the resource
-    manager pauses between busy rounds, so one process drains at most
-    `purge_max_segments` rows per pause.
+    deletes at most `purge_max_segments` segment rows, and the resource
+    manager pauses after every round, so one process drains at most
+    `purge_max_segments` segment rows per pause.
 
 ### Fencing
 
