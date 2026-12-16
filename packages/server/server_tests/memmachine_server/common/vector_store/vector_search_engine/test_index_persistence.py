@@ -222,6 +222,20 @@ class TestCreateIndexDirectory:
             )
         ]
 
+    def test_raises_the_error_of_mkdir_when_no_parent_exists(
+        self, tmp_path: Path, monkeypatch
+    ):
+        """A path on a Windows drive that does not exist has no existing parent."""
+
+        def failing_mkdir(self: Path, **_options: bool) -> None:
+            raise FileNotFoundError(2, "No such file or directory", str(self))
+
+        monkeypatch.setattr(Path, "exists", lambda self: False)
+        monkeypatch.setattr(Path, "mkdir", failing_mkdir)
+
+        with pytest.raises(FileNotFoundError):
+            create_index_directory(tmp_path / "indexes")
+
 
 class TestFlushGuards:
     def test_a_writer_that_replaces_the_file_fails_the_save(self, tmp_path: Path):

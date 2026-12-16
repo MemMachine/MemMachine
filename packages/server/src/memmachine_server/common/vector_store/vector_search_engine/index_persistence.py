@@ -123,23 +123,20 @@ def create_index_directory(path: Path) -> None:
         OSError:
             If a directory cannot be created or flushed.
     """
-    nearest_existing_directory_path = next(
+    missing_directory_paths = [
         directory_path
         for directory_path in (path, *path.parents)
-        if directory_path.exists()
-    )
-    path.mkdir(parents=True, exist_ok=True)
-    created_directory_paths = [
-        directory_path
-        for directory_path in (path, *path.parents)
-        if directory_path != nearest_existing_directory_path
-        and directory_path.is_relative_to(nearest_existing_directory_path)
+        if not directory_path.exists()
     ]
+    path.mkdir(parents=True, exist_ok=True)
     # `os.open` refuses a directory on Windows.
-    if sys.platform == "win32" or not created_directory_paths:
+    if sys.platform == "win32" or not missing_directory_paths:
         return
     # A directory's entry is held by its parent.
-    for directory_path in (*created_directory_paths, nearest_existing_directory_path):
+    for directory_path in (
+        *missing_directory_paths,
+        missing_directory_paths[-1].parent,
+    ):
         _flush_path(directory_path)
 
 
