@@ -12,7 +12,19 @@ from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, and_, false, or_
+from sqlalchemy import (
+    Boolean,
+    ColumnElement,
+    DateTime,
+    Integer,
+    Numeric,
+    String,
+    TypeDecorator,
+    and_,
+    false,
+    or_,
+)
+from sqlalchemy.types import TypeEngine
 
 from memmachine_server.common.data_types import (
     PROPERTY_TYPE_TO_PROPERTY_TYPE_NAME,
@@ -63,16 +75,44 @@ def _get_op(op: str) -> Callable[[ColumnElement, object], ColumnElement[bool]]:
     return op_fn
 
 
+_COLUMN_LITERALS: list[
+    tuple[tuple[type[TypeEngine], ...], tuple[type[PropertyValue], ...], str]
+] = [
+    ((DateTime,), (datetime,), "date('...')"),
+    ((String,), (str,), "a quoted string"),
+    ((Boolean,), (bool,), "true or false"),
+    ((Integer, Numeric), (int, float), "a number"),
+]
+"""The value types a column of each SQL type is compared with, and how a filter writes them."""
+
+
+def _validate_column_value(column: ColumnElement, value: PropertyValue) -> None:
+    """Raise ValueError unless the value is of the type the column holds."""
+    # A bind takes the type of its Python value, not of the column, so a
+    # mismatched pair reaches the database as a comparison it cannot type
+    # (PostgreSQL) or answers as text (SQLite).
+    column_type = column.type
+    if isinstance(column_type, TypeDecorator):
+        column_type = column_type.impl_instance
+    for sql_types, value_types, literal in _COLUMN_LITERALS:
+        if isinstance(column_type, sql_types):
+            # `bool` is an `int` at runtime and is its own type here.
+            if type(value) not in value_types:
+                raise ValueError(f"expected {literal}, got {type(value).__name__}")
+            return
+    raise ValueError("not comparable with a filter value")
+
+
 def _compile_column_leaf(
     expr: IsNull | In | Comparison,
     column: ColumnElement,
 ) -> ColumnElement[bool]:
     if isinstance(expr, IsNull):
         return column.is_(None)
+    for value in expr.values if isinstance(expr, In) else [expr.value]:
+        _validate_column_value(column, value)
     if isinstance(expr, In):
-        if not expr.values:
-            return false()
-        return column.in_(expr.values)
+        return column.in_(expr.values) if expr.values else false()
     return _get_op(expr.op)(column, expr.value)
 
 
@@ -91,26 +131,24 @@ def _compile_uuid_leaf(
 
 def _cast_json_value(
     column: ColumnElement,
-    value: bool | float | str,
+    value: PropertyValue,
 ) -> ColumnElement:
-    """Cast a raw JSON path element based on the Python value type."""
+    """
+    Cast a raw JSON path element based on the Python value type.
+
+    Raises ValueError for a datetime, which raw JSON has no type for.
+    """
     if isinstance(value, bool):
         return column.as_boolean()
     if isinstance(value, int):
         return column.as_integer()
     if isinstance(value, float):
         return column.as_float()
-    return column.as_string()
-
-
-def _check_json_value(value: PropertyValue) -> bool | int | float | str:
-    """Validate that a filter value is usable with raw JSON fields."""
-    if isinstance(value, datetime):
-        raise TypeError(
-            "datetime filtering requires 'properties_json' fields; "
-            "raw 'json' fields do not support datetime"
-        )
-    return value
+    if isinstance(value, str):
+        return column.as_string()
+    raise ValueError(
+        f"expected a quoted string, number, or boolean, got {type(value).__name__}"
+    )
 
 
 def _compile_json_leaf(
@@ -124,12 +162,9 @@ def _compile_json_leaf(
     if isinstance(expr, In):
         if not expr.values:
             return false()
-        return _cast_json_value(column, _check_json_value(expr.values[0])).in_(
-            expr.values
-        )
-    return _get_op(expr.op)(
-        _cast_json_value(column, _check_json_value(expr.value)), expr.value
-    )
+        casts = [_cast_json_value(column, value) for value in expr.values]
+        return casts[0].in_(expr.values)
+    return _get_op(expr.op)(_cast_json_value(column, expr.value), expr.value)
 
 
 def _cast_properties_json_value(
@@ -187,6 +222,22 @@ def _compile_properties_json_leaf(
     return and_(type_check, _get_op(expr.op)(casted_column, normalized_value))
 
 
+def _compile_leaf(
+    expr: IsNull | In | Comparison,
+    column: ColumnElement,
+    kind: FieldEncoding,
+) -> ColumnElement[bool]:
+    if kind == "column":
+        return _compile_column_leaf(expr, column)
+    if kind == "uuid":
+        return _compile_uuid_leaf(expr, column)
+    if kind == "json":
+        return _compile_json_leaf(expr, column)
+    if kind == "properties_json":
+        return _compile_properties_json_leaf(expr, column)
+    raise ValueError(f"Unknown field kind: {kind!r}")
+
+
 def compile_sql_filter(
     expr: FilterExpr,
     resolve_field: FieldResolver,
@@ -200,19 +251,17 @@ def compile_sql_filter(
     Datetime values arrive already normalized -- `Comparison`/`In` nodes
     convert them to UTC-aware instants at construction -- so
     column-encoded leaves bind them as-is, and the JSON-text encodings
-    only choose a representation.
+    only choose a representation. A column-encoded leaf takes a value of
+    the type its column holds, an int and a float counting as one type; a
+    raw JSON leaf takes no datetime value. Breaking either rule raises
+    `ValueError` before a statement is built.
     """
     if isinstance(expr, Comparison | In | IsNull):
         column, kind = resolve_field(expr.field)
-        if kind == "column":
-            return _compile_column_leaf(expr, column)
-        if kind == "uuid":
-            return _compile_uuid_leaf(expr, column)
-        if kind == "json":
-            return _compile_json_leaf(expr, column)
-        if kind == "properties_json":
-            return _compile_properties_json_leaf(expr, column)
-        raise ValueError(f"Unknown field kind: {kind!r}")
+        try:
+            return _compile_leaf(expr, column, kind)
+        except ValueError as err:
+            raise ValueError(f"Field {expr.field!r}: {err}") from err
 
     if isinstance(expr, And):
         return and_(
