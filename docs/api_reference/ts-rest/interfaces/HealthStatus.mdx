@@ -7,7 +7,7 @@ description: "The data model for server connectivity and component status."
 
 The `HealthStatus` interface is returned by the `client.healthCheck()` method, which requests the server's readiness check (`/ready` under the client's base URL) and reports whether the databases the server's memory configuration uses answer.
 
-A database is required when creating a project, or a default add or search on it, one that names no memory types, reaches it. The server answers 503 only when a required database fails, and `healthCheck()` then throws. When only optional databases fail, the server answers 200 and `healthCheck()` resolves with status `"degraded"`. Act on whether the call resolves or throws; `stores` says which database failed.
+A required database is one that creating a project uses, or that an add or search uses when it names no memory types and its project has the default configuration. The server answers 503 only when a required database fails, and `healthCheck()` then throws. When only optional databases fail, the server answers 200 and `healthCheck()` resolves with status `"degraded"`. Act on whether the call resolves or throws; `stores` says which database failed.
 
 ---
 

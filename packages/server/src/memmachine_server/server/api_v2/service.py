@@ -47,12 +47,10 @@ class _SessionData:
 
 
 async def ensure_default_project(memmachine: MemMachine) -> None:
-    """Create the project that requests naming none are routed to, if it does not exist.
+    """Create the project that a request omitting `org_id` and `project_id` uses, if it does not exist.
 
-    `org_id` and `project_id` default to `DEFAULT_ORG_AND_PROJECT_ID`, and no
-    memory request creates a project, so the server creates this one when it
-    starts. A failure is logged and not raised: the server still serves every
-    other project, and a create-project request can create this one.
+    A failure is logged, not raised, so that other projects can still be
+    served.
     """
     session_key = _SessionData(
         org_id=DEFAULT_ORG_AND_PROJECT_ID, project_id=DEFAULT_ORG_AND_PROJECT_ID
@@ -61,8 +59,8 @@ async def ensure_default_project(memmachine: MemMachine) -> None:
         await memmachine.ensure_session(session_key)
     except Exception:
         logger.exception(
-            "Creating the default project %s failed; requests that name no "
-            "project fail until it exists",
+            "Failed to create the default project %s; adds and searches that "
+            "omit org_id and project_id fail until it is created",
             session_key,
         )
 

@@ -684,7 +684,7 @@ def test_search_memories(client, mock_memmachine):
         assert response.status_code == 404
         assert response.json()["detail"]["message"] == "Project does not exist"
 
-        # A search never creates a project: an unknown one is not found.
+        # The project does not exist
         mock_search.reset_mock()
         mock_search.side_effect = SessionNotFoundError("org/project")
         response = client.post("/api/v2/memories/search", json=payload)

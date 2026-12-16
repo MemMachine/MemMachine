@@ -14,8 +14,7 @@ _project_ensured = False
 def ensure_project() -> None:
     """Create the chatbot's project if it does not exist.
 
-    Runs once per process, before the first memory request, so the example
-    never relies on a memory request creating the project it names.
+    After a call succeeds, later calls in the same process send no request.
     """
     global _project_ensured
     if _project_ensured:
@@ -25,7 +24,8 @@ def ensure_project() -> None:
         json={"org_id": ORG_ID, "project_id": PROJECT_ID},
         timeout=10,
     )
-    # 409: the project already exists, which is the state this asks for.
+    # 409: the project exists with another configuration, or another request
+    # is creating or deleting it.
     if resp.status_code != 409:
         resp.raise_for_status()
     _project_ensured = True

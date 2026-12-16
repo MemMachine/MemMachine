@@ -382,7 +382,7 @@ async def global_memory_lifespan() -> AsyncGenerator[None, None]:
 
 
 async def init_global_memory() -> None:
-    """Initialize global resource manager based on configuration."""
+    """Set and start the module-level MemMachine, and create the default project if it does not exist."""
     global mem_machine
     mem_machine = await initialize_resource()
     if mem_machine is not None:

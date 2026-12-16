@@ -653,17 +653,18 @@ class Configuration(BaseModel):
 
     def required_database_ids(self) -> set[str]:
         """
-        Return the ids of the databases that creating a project, or a default request on it, reaches.
+        Return the ids of the databases that creating a project or a default request reaches.
 
-        A default request is an add or a search that names no memory types.
-        The databases are the session and episode store databases; the stores
+        A default request is an add or a search that names no memory types, on
+        a project that has the deployment's default configuration. The
+        databases are the session and episode store databases; the stores
         of the deployment's long-term memory backend while episodic memory and
         long-term memory are enabled; event memory's stores whenever the
         deployment configures event memory, because creating a project creates
         its event memory partition; and semantic memory's storage and config
         database while semantic memory is enabled. Every replica shares these
-        stores, so an outage of one fails such requests on every replica
-        alike.
+        stores, so an outage of one fails creating projects, or default
+        requests, on every replica alike.
 
         It reflects the configuration as it stands. MemMachine resolves the
         configuration once, at startup: it turns long-term memory off when it
@@ -702,7 +703,7 @@ class Configuration(BaseModel):
 
     def optional_database_ids(self) -> set[str]:
         """
-        Return the ids of the databases the memory configuration names that neither creating a project nor a default request on it reaches.
+        Return the ids of the databases the memory configuration names that neither creating a project nor a default request reaches.
 
         These are the stores of the long-term memory backend that is not the
         deployment's, which a project that selects it uses; the default

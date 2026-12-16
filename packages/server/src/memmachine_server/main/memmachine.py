@@ -1119,11 +1119,13 @@ class MemMachine:
                 property key (`validate_user_property_key`), before any store
                 is written.
             PartitionPendingError:
-                If the session's creation has not completed. No store is
-                written.
+                If the session's creation has not completed.
             SessionNotFoundError:
                 If the session does not exist, before any store is written,
                 or if it was deleted while the episodes were added.
+            ResourceNotReadyError:
+                If episodic memory is targeted and the deployment disables
+                it. The other stores are still written.
 
         """
         episode_storage = await self._resources.get_episode_storage()
@@ -1238,7 +1240,12 @@ class MemMachine:
             retrieval_agent: Optional top-level retrieval agent for long-term search.
 
         Returns:
-            Episodic memory query response, if episodic memory is enabled.
+            Episodic memory query response, or None if the session disables
+            episodic memory.
+
+        Raises:
+            ResourceNotReadyError:
+                If the deployment disables episodic memory.
 
         """
         episodic_memory_manager = await self._resources.get_episodic_memory_manager()
@@ -1447,11 +1454,15 @@ class MemMachine:
             Aggregated search results across memory types.
 
         Raises:
+            ValueError:
+                If `search_filter` is malformed.
             PartitionPendingError:
                 If the session's creation has not completed.
             SessionNotFoundError:
-                If the session does not exist, whichever memories the search
-                names.
+                If the session does not exist.
+            ResourceNotReadyError:
+                If episodic memory is targeted and the deployment disables
+                it.
 
         """
         episodic_task: Task | None = None

@@ -335,10 +335,10 @@ class SpecDoc:
     checking it failed, and `timeout` when it did not answer in time."""
 
     STORE_REQUIRED = """
-    Whether creating a project, or a default add or search on it, one that
-    names no memory types, reaches this store. Only a required store that
-    fails turns the answer to 503; an optional one is reported and the answer
-    stays 200."""
+    Whether creating a project uses this store, or an add or search uses it
+    when it names no memory types and its project has the default
+    configuration. Only a required store that fails turns the answer to 503;
+    an optional one is reported and the answer stays 200."""
 
     RESOURCE_NAME = """
     The unique name/identifier of the resource."""
@@ -779,9 +779,10 @@ class RouterDoc:
     ADD_MEMORIES = """
     Add memory messages to a project.
 
-    A project that does not exist is not created: the request is answered with
-    404. The server creates the project `universal/universal`, which a request
-    that omits `org_id` and `project_id` names, when it starts.
+    If the project does not exist, a not-found error is returned. If its
+    creation has not completed, the request fails with 409. A request that
+    omits `org_id` and `project_id` uses the project `universal/universal`,
+    which the server creates when it starts.
 
     The `types` field in the request specifies which memory types to add to:
     - If `types` is empty or not provided, memories are added to all types (episodic and semantic)
@@ -801,8 +802,10 @@ class RouterDoc:
     """
 
     SEARCH_MEMORIES = """
-    Search memories within a project. A project that does not exist is not
-    created: the request is answered with 404.
+    Search memories within a project.
+
+    If the project does not exist, a not-found error is returned. If its
+    creation has not completed, the request fails with 409.
 
     System returns the top K relevant memories matching the natural language query.
     The result is sorted by timestamp to help with context.
@@ -871,16 +874,17 @@ class RouterDoc:
     rerankers are not checked.
 
     A store fails when its check fails or it does not answer within 5
-    seconds. Each store is required or optional. A required store is one
-    that creating a project, or a default add or search on it, which names no
-    memory types, reaches: the session and episode store databases, the
-    stores of the deployment's long-term memory backend while episodic memory
-    and long-term memory are enabled, and semantic memory's storage and config
-    database while semantic memory is enabled. Every other checked store is
-    optional: the other backend's stores, the stores of a disabled section,
-    and a store the server holds a connection to that the configuration does
-    not name. Every replica shares these stores, so failing readiness on a
-    store only some requests use would refuse every request; such a store is
+    seconds. Each store is required or optional. A required store is one that
+    creating a project uses, or that an add or search uses when it names no
+    memory types and its project has the default configuration. These are the
+    session and episode store databases, the stores of the deployment's
+    long-term memory backend while episodic memory and long-term memory are
+    enabled, event memory's stores whenever the deployment configures event
+    memory, and semantic memory's storage and config database while semantic
+    memory is enabled. Every other checked store is optional, including a
+    store the server holds a connection to that the configuration does not
+    name. Every replica shares these stores, so failing readiness on an
+    optional store would refuse requests that do not use it; its failure is
     reported instead.
 
     Answers 200 with status `healthy` when every store answers, 200 with

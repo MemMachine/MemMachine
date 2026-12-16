@@ -80,7 +80,7 @@ status = client.health_check()
 
 **Returns:**
 
-A dictionary containing `status`, `service`, `version`, and `stores`, the result of checking each database the memory configuration uses and whether it is required. A required database is one that creating a project, or a default add or search on it, reaches. Raises `requests.RequestException` when a required database does not answer, because the server then answers 503. When only an optional database fails, the server answers 200 and `status` is `degraded`.
+A dictionary containing `status`, `service`, `version`, and `stores`, the result of checking each database the memory configuration uses and whether it is required. A required database is one that creating a project uses, or that an add or search uses when it names no memory types and its project has the default configuration. Raises `requests.RequestException` when a required database does not answer, because the server then answers 503. When only an optional database fails, the server answers 200 and `status` is `degraded`.
 
 ------
 

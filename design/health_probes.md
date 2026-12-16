@@ -1,10 +1,10 @@
 # Health probes
 
 The server answers two probes. `GET /api/v2/live` says whether the process
-answers requests; `GET /api/v2/ready` says whether the stores a default
-request needs answer. This document records what each answers, how readiness
-checks stores, which stores can take a server out of service, and the limits
-of that answer.
+answers requests; `GET /api/v2/ready` says whether the stores needed to create
+a project, or to serve a default request, answer. This document records what
+each answers, how readiness checks stores, which stores can take a server out
+of service, and the limits of that answer.
 
 ## Two paths, and no `health`
 
@@ -66,9 +66,10 @@ How a round runs (`packages/server/src/memmachine_server/server/api_v2/health.py
 
 ### Required and optional stores
 
-A required store is one that creating a project reaches, or that a default add
-or search on that project, one that names no memory types, reaches. From the
-configuration as MemMachine resolved it at startup, that is:
+A default request is an add or a search that names no memory types, on a
+project that has the deployment's default configuration. A required store is
+one that creating a project reaches, or that a default request reaches. From
+the configuration as MemMachine resolved it at startup, that is:
 
 1. `session_manager.database` and `episode_store.database`;
 2. the stores of the deployment's long-term memory backend
@@ -97,32 +98,34 @@ when only optional stores fail, and 503 `unhealthy` when a required store
 fails. Probes and scripts act on the status code; the body says which store
 failed.
 
-Every replica shares the same stores. If readiness failed on a store only
-part of the traffic uses, every replica would leave the Service at once, and
-an outage that would have failed some requests would refuse all of them. So
-only a store that creating a project or a default request on it needs can take
-a server out of service; the rest are reported.
+Every replica shares the same stores, so when readiness fails on a store,
+every replica leaves the Service at once, and requests that do not use the
+store are refused too. Readiness accepts that only for the stores that creating
+a project or a default request needs. The failure of any other store is
+reported, and the server stays in service.
 
 `packages/server/server_tests/memmachine_server/main/test_default_request_stores.py`
-keeps the rule honest. For each combination of backend, long-term memory on
-or off, semantic memory on or off, and semantic storage backend, it creates a
-project and runs a default add on it, and does the same with a default search,
-through the real `MemMachine` request path. It records the database ids the
-database manager is asked for, and checks that each run's ids are within the
-required set and that the two runs' together equal it. (A search alone can
-leave out the episode store, which only an add writes.) Further cases cover
+tests the rule. For each combination of backend, long-term memory on or off,
+semantic memory on or off, and semantic storage backend, it makes two runs
+through the real `MemMachine` request path. One creates a project and runs a
+default add on it; the other creates another project and runs a default search
+on it. The test records the database ids the database manager is asked for, and
+checks that each run's ids are within the required set and that the two runs'
+together equal it. (A search alone can leave out the episode store, which only
+an add writes.) Further cases cover
 an unset `long_term_memory_enabled` and backend, long-term memory that
 resolution turns off, and `episodic_memory.enabled` set to `false` or
 `null`, with semantic memory on and off. Where resolution turns long-term
-memory off, creating a project is refused, and the ids reached are within the
-required set. Where `episodic_memory.enabled` is `false` or `null`, every
-default episodic request is refused, and the ids reached still equal the
-required set.
+memory off, creating a project with the default configuration is refused, and
+the ids reached are within the required set. Where `episodic_memory.enabled` is
+`false` or `null`, every default request is refused, and the ids reached still
+equal the required set.
 
 ### Why a required store answers 503
 
-A required store failing fails creating projects or default requests on every
-replica alike, so 503 removes every replica together. It is still the answer:
+When a required store fails, no replica can create a project, or none can serve
+a default request, so every replica answers 503 and all leave the Service
+together. 503 is still the answer:
 
 - In a deployment with several replicas and a rolling update, a single pod
   that cannot reach a store, through its node's network or a connection pool
@@ -156,20 +159,22 @@ replica alike, so 503 removes every replica together. It is still the answer:
   while the server holds a client for them, and as optional. Existing event
   projects then fail outright, because event memory reads its stores from the
   deployment's configuration.
-- **Some refused requests would have worked.** During an outage of the
-  default backend's store, project, list, and count requests use only the
-  session and episode databases and would succeed. During an outage of a
+- **Some refused requests would have worked.** Requests that get or list
+  projects, or that list or count episodes, use only the session and episode
+  databases, and would succeed during an outage of the default backend's store.
+  When the deployment configures event memory and its default backend is
+  declarative, an outage of event memory's stores fails only creating projects
+  and requests on projects that use event memory. During an outage of a
   semantic database the session and episode stores do not share, adds and
   searches with `types: [episodic]` would succeed.
 - **200 does not promise requests succeed.** Embedders, rerankers, and
   language models are not checked. A deployment that sets
   `episodic_memory.enabled` to `false` or `null` (omitting the key leaves its
   default, true) refuses every default add and search whatever its stores do
-  (`MemMachine._require_episodic_memory_enabled`). One whose long-term memory
-  resolution turned off for lack of an embedder, a declarative reranker, or an
-  event store refuses to create projects: a new project's long-term memory
-  configuration cannot be built, and creating one fails with a configuration
-  error.
+  (`MemMachine._require_episodic_memory_enabled`). When resolution turned
+  long-term memory off for lack of an embedder, a declarative reranker, or an
+  event store, the default long-term memory configuration cannot be built, and
+  creating a project with it fails with a configuration error.
 - **A new pod can fail to start while running pods stay ready.** The chart's
   `prepare` init container runs `memmachine-server prepare`
   (`ResourceManagerImpl.prepare`), which connects to the session and episode
@@ -194,9 +199,9 @@ replica alike, so 503 removes every replica together. It is still the answer:
   on. Readiness checks that database only as a held client, optional unless
   another field names it, and counts the new one as required. Long-term
   memory that resolution turned off at startup and the API turns back on is
-  not resolved again: readiness counts its stores as required, while
-  creating a project stays refused until the fields resolution found missing
-  are set too.
+  not resolved again: readiness counts its stores as required, while creating
+  a project with the default configuration stays refused until the fields that
+  were missing at startup are set too.
 - **Some stores are checked loosely or not at all.** Semantic memory's config
   store is served mostly from a per-process cache (`with_config_cache`), so
   requests can outlast an outage of `config_database` that readiness reports.

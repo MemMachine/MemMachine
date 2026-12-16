@@ -1,14 +1,14 @@
 """
-The stores that creating a project and a default request on it reach are the stores readiness requires.
+The stores that creating a project or a default request reaches are the stores readiness requires.
 
 `Configuration.required_database_ids()` states, from the configuration alone,
-which databases creating a project, or a default add or search on it (one that
-names no memory types), reaches; readiness answers 503 only for those. These
-tests drive the real `MemMachine` request path and record which database ids
-its database manager is asked for, so the rule fails here when the code it
-describes changes. The required ids are those either request reaches: an add
-always writes the episode store, while a search on a new project need not read
-it.
+which databases these are; readiness answers 503 only for those. A default
+request is an add or a search that names no memory types, on a project with the
+default configuration. These tests drive the real `MemMachine` request path and
+record which database ids its database manager is asked for, so the rule fails
+here when the code it describes changes. The required ids are those that
+creating the project or either request reaches: an add always writes the
+episode store, while a search on a new project need not read it.
 
 The database manager serves every SQL database from a SQLite file and every
 vector store from sqlite-vec, so the stores above it run unchanged. Only what
@@ -311,7 +311,7 @@ async def _reached_by(
     request: Literal["add", "search"],
 ) -> tuple[set[str], Exception | None]:
     """
-    Create a project, run one default request on it, and return the database ids reached, with the error that refused either, if any.
+    Create a project, run one default request on it, and return the database ids reached, with the error that refused the creation or the request, if any.
 
     Each request runs on a fresh `MemMachine`, so nothing another request
     built or cached hides a store this one reaches.

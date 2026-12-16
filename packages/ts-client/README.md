@@ -31,7 +31,7 @@ async function run() {
   // Create a MemMachineProject instance
   const project = client.project({ org_id: 'demo_org', project_id: 'demo_project' })
 
-  // Create the project with config options on the MemMachine server if it does not exist
+  // The project must exist before memories are added to it. Create it if it does not:
   // await project.create({ description: 'Demo Project' })
 
   // Create a MemMachineMemory instance for the project

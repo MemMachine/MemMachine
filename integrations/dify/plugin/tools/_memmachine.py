@@ -58,9 +58,11 @@ class MemMachineClient:
     def ensure_project(self, org_id: str, project_id: str) -> None:
         """Create the project if it does not exist.
 
-        Called before a write, so the tool never relies on a write creating
-        the project. A 409 means it already exists, which is the state asked
-        for.
+        A 409 is accepted: the project exists with another configuration, or
+        another request is creating or deleting it.
+
+        Raises:
+            requests.HTTPError: If the server answers with any other error.
         """
         url = self.base_url.rstrip("/") + "/projects"
         resp = requests.post(

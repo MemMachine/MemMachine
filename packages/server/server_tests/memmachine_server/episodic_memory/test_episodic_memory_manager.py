@@ -249,11 +249,11 @@ async def test_create_episodic_memory_matching_session_succeeds(
 
 
 @pytest.mark.asyncio
-async def test_open_after_create_and_after_close(
+async def test_open_loads_a_closed_session_from_storage(
     manager: EpisodicMemoryManager,
     mock_episodic_memory_conf,
 ):
-    """A created session opens from the cache, and from storage after a close."""
+    """Each open after a close builds the instance from the stored session."""
     session_key = "created_session"
     async with manager.create_episodic_memory(
         session_key, mock_episodic_memory_conf, "", {}
@@ -275,7 +275,9 @@ async def test_open_after_create_and_after_close(
 
 
 @pytest.mark.asyncio
-async def test_open_never_creates_a_session(manager: EpisodicMemoryManager):
+async def test_opening_a_missing_session_raises_session_not_found(
+    manager: EpisodicMemoryManager,
+):
     with pytest.raises(SessionNotFoundError):
         async with manager.open_episodic_memory("never_created"):
             pass
