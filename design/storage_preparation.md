@@ -3,8 +3,8 @@
 Every store's durable resources (SQL tables, native vector collections and
 their indexes, graph schemas) are created by one setup step,
 `memmachine-server prepare`, run before servers start. A serving process
-creates none of them. This document records how that step is built and what
-it covers.
+creates none of them, and checks the ones it opens. This document records how
+that step is built, what it covers, and what the check compares.
 
 ## The setup step
 
@@ -41,9 +41,39 @@ store, and promises nothing for any other state. Some stores' creation code
 does more, such as converting session tables and Neo4j semantic memory data
 of an older shape or upgrading pgvector semantic storage's tables, but
 nothing relies on that, and a database an earlier release created is
-recreated. `startup` creates nothing: it opens the store on what `prepare`
-created, and does what serving needs beyond schema, such as loading a Milvus
-collection or replaying a SQLite vector store's pending operations.
+recreated.
+
+`check_schema` changes nothing. It raises `SchemaMismatchError` when the
+store's durable resources are missing or have another schema than the store
+needs. It is a method of its own, apart from `startup`, so a store can be
+checked without starting a server.
+
+`startup` creates nothing: it calls `check_schema`, opens the store on what
+`prepare` created, and does what serving needs beyond schema, such as loading
+a Milvus collection or replaying a SQLite vector store's pending operations.
+So a server that meets an unprepared or differently shaped store fails when
+it opens the store, with an error that says what to do, rather than in some
+later query.
+
+Graph stores have neither `startup` nor `check_schema`.
+
+## What the check compares
+
+- **A SQL store** compares its database with the tables its code declares, by
+  table and column name. It accepts tables and columns the code does not
+  declare: several stores share a database, and a column another version added
+  does not by itself stop this one from serving. It does not compare column
+  types, constraints, indexes, or collations, so a database that differs only
+  in those passes.
+- **A vector store** compares its dimensions, metric, and declared
+  properties, by type, and accepts only an exact match. Qdrant and Milvus
+  report their collection's schema. The SQLite stores keep vectors and
+  properties in tables of each partition, so `prepare` records the store's
+  schema in the store's catalog, and the check reads that record. `prepare`
+  keeps a collection or a record that is already there, so it makes the same
+  check after creating, and refuses a store that has another schema.
+- **Semantic memory's Neo4j storage** checks that its constraints exist, and
+  its vector store backend that its one partition exists.
 
 ## What `prepare` covers
 
