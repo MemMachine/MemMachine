@@ -88,11 +88,12 @@ Measured (Milvus 2.6.24, 4 CPUs / 5 GB; 200 tenants: 1 of 50,000, 10 of 5,000,
 | Admitting a tenant | a registry row; nothing in Milvus | 2.0 s: create, index, load an empty collection |
 | Recall@10 (50k / 5k / 1k / 100-row tenants) | 1.00 / 0.985 / 0.997 / 1.00 | 1.00 / 0.983 / 1.00 / 1.00 |
 | Search p50 (same classes) | 2.4 / 1.6 / 1.2 / 1.2 ms | 1.8 / 1.1 / 1.0 / 0.9 ms |
-| 4-client throughput | 3,007/s | 2,982/s |
+| Searches per second, 4 at a time | 3,007/s | 2,982/s |
 
-A search of a tenant's own collection took 0.2 to 0.6 ms less at the median, and
-throughput with 4 clients was equal. The costs that differ are those of setting
-up and admitting tenants.
+A search of a tenant's own collection took 0.2 to 0.6 ms less at the median,
+and 4 searches at a time ran at the same rate within 1%. The shared collection
+takes far less to set up, holds less memory, and admits a tenant without
+creating anything in Milvus.
 
 The per-tenant collections' 1k-row recall of 1.00 is an artifact: Milvus does
 not index a segment under 1,024 rows, so those tenants were searched exactly.
@@ -178,9 +179,11 @@ deleted partitions of 10k to 1M among live tenants under search, upsert, and
 scroll traffic; 2 CPUs / 4 GB): rounds stayed flat at about 100 ms to the end
 of a 1M purge, with at most a 0.3 s stall for other tenants; one filter-delete
 of 1M points instead stalled every tenant's reads and writes for 2.7-9 s at
-Session consistency. Listing by the partition UUID field took 88-106 ms per
-round of 10,000 against 91 ms by primary-key range, at 16-26% less server CPU
-(1.4M rows, Milvus 2.6.24, rounds 1 s apart).
+Session consistency. In a separate measurement (Milvus 2.6.24, 4 CPUs / 5 GB,
+1.4M rows, rounds 1 s apart), a round that listed and deleted 10,000 keys took
+a median of 88-106 ms when it listed by the partition UUID field and 91 ms when
+it listed by primary-key range, and listing by the field used 16-26% less
+server CPU.
 
 The listing reads at Bounded, like every other read, and is correct there: a
 Bounded read is at most `common.gracefulTime` (5 s by default) behind, far
