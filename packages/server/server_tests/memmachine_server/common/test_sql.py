@@ -1,15 +1,17 @@
-"""Tests for the shared SQL engine setup and transactions."""
+"""Tests for the shared SQL engine setup, transactions, and table checks."""
 
 import contextlib
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import event, text
+from sqlalchemy import Column, Integer, MetaData, Table, event, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import AsyncAdaptedQueuePool, StaticPool
 
+from memmachine_server.common.errors import SchemaMismatchError
 from memmachine_server.common.sql import (
+    check_tables,
     enable_sqlite_explicit_begin,
     validate_engine_connections,
     write_connection,
@@ -255,3 +257,52 @@ async def test_an_engine_on_in_memory_sqlite_is_refused(url):
             validate_engine_connections(engine)
     finally:
         await engine.dispose()
+
+
+def _metadata(**columns_by_table: tuple[str, ...]) -> MetaData:
+    metadata = MetaData()
+    for table_name, column_names in columns_by_table.items():
+        Table(
+            table_name,
+            metadata,
+            *(Column(name, Integer, primary_key=True) for name in column_names),
+        )
+    return metadata
+
+
+async def _create(engine, metadata: MetaData) -> None:
+    async with engine.begin() as connection:
+        await connection.run_sync(metadata.create_all)
+
+
+@pytest.mark.asyncio
+async def test_check_tables_accepts_tables_and_columns_it_does_not_declare(
+    sqlalchemy_engine,
+):
+    await _create(sqlalchemy_engine, _metadata(ct_a=("x", "y"), ct_b=("z",)))
+
+    await check_tables(sqlalchemy_engine, _metadata(ct_a=("x",)))
+
+
+@pytest.mark.asyncio
+async def test_check_tables_names_every_missing_table(sqlalchemy_engine):
+    await _create(sqlalchemy_engine, _metadata(ct_a=("x",)))
+
+    with pytest.raises(
+        SchemaMismatchError, match=r"missing the tables ct_b, ct_c\. Run `memmachine"
+    ):
+        await check_tables(
+            sqlalchemy_engine, _metadata(ct_a=("x",), ct_b=("x",), ct_c=("x",))
+        )
+
+
+@pytest.mark.asyncio
+async def test_check_tables_names_every_missing_column(sqlalchemy_engine):
+    await _create(sqlalchemy_engine, _metadata(ct_a=("x",), ct_b=("z",)))
+
+    with pytest.raises(
+        SchemaMismatchError, match=r"missing the columns ct_a\.y, ct_b\.w:"
+    ):
+        await check_tables(
+            sqlalchemy_engine, _metadata(ct_a=("x", "y"), ct_b=("w", "z"))
+        )

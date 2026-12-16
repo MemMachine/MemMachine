@@ -80,6 +80,7 @@ from memmachine_server.common.properties_json import (
     encode_properties,
 )
 from memmachine_server.common.sql import (
+    check_tables,
     validate_engine_connections,
     write_connection,
     write_session,
@@ -947,8 +948,13 @@ class SQLAlchemySegmentStore(SegmentStore):
             await connection.run_sync(BaseSegmentStore.metadata.create_all)
 
     @override
+    async def check_schema(self) -> None:
+        async with self._tracker("check_schema"):
+            await check_tables(self._engine, BaseSegmentStore.metadata)
+
+    @override
     async def startup(self) -> None:
-        pass
+        await self.check_schema()
 
     @override
     async def shutdown(self) -> None:

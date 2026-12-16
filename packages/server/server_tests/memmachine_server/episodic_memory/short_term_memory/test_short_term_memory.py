@@ -54,6 +54,12 @@ class MockShortTermMemoryDataManager(SessionDataManager):
     async def prepare(self):
         pass
 
+    async def check_schema(self):
+        pass
+
+    async def startup(self):
+        pass
+
     async def drop_tables(self):
         pass
 

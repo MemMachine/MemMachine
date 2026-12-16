@@ -46,7 +46,11 @@ from sqlalchemy.orm import (
     mapped_column,
 )
 
-from memmachine_server.common.sql import validate_engine_connections, write_connection
+from memmachine_server.common.sql import (
+    check_tables,
+    validate_engine_connections,
+    write_connection,
+)
 from memmachine_server.common.utils import ensure_tz_aware
 
 from .data_types import (
@@ -279,8 +283,12 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
             await connection.run_sync(BasePartitionRegistry.metadata.create_all)
 
     @override
+    async def check_schema(self) -> None:
+        await check_tables(self._engine, BasePartitionRegistry.metadata)
+
+    @override
     async def startup(self) -> None:
-        pass
+        await self.check_schema()
 
     @override
     async def _reserve(self, partition_name: str) -> Reservation:

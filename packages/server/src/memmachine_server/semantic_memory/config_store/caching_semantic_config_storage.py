@@ -50,6 +50,9 @@ class CachingSemanticConfigStorage(SemanticConfigStorage):
     async def prepare(self) -> None:
         await self._wrapped.prepare()
 
+    async def check_schema(self) -> None:
+        await self._wrapped.check_schema()
+
     async def startup(self) -> None:
         await self._wrapped.startup()
 

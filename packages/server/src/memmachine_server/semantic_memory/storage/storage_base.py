@@ -34,8 +34,27 @@ class SemanticStorage(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    async def check_schema(self) -> None:
+        """
+        Check that the storage's durable resources exist with the schema the storage needs.
+
+        It changes nothing, and can be called without `startup`.
+
+        Raises:
+            SchemaMismatchError:
+                If they are missing or have another schema.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
     async def startup(self) -> None:
-        """Initialize the semantic storage connection."""
+        """
+        Start the storage on the durable resources `prepare` created, creating none.
+
+        Raises:
+            SchemaMismatchError:
+                If `check_schema` refuses them.
+        """
         raise NotImplementedError
 
     @abstractmethod

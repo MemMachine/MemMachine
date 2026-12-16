@@ -181,8 +181,24 @@ class SQLLeaseLockService:
         """Create the service's SQL tables and fencing counter, before `startup`."""
         await self._store.prepare()
 
+    async def check_schema(self) -> None:
+        """
+        Check that the tables `prepare` creates exist, changing nothing.
+
+        Raises:
+            SchemaMismatchError:
+                If a table or a column is missing.
+        """
+        await self._store.check_schema()
+
     async def startup(self) -> None:
-        """Start the service on the tables `prepare` created."""
+        """
+        Start the service on the tables `prepare` created.
+
+        Raises:
+            SchemaMismatchError:
+                If `check_schema` refuses them.
+        """
         await self._store.startup()
 
     async def try_acquire(self, key: str, *, lease_duration: timedelta) -> Lease | None:

@@ -20,7 +20,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from memmachine_server.common.sql import write_connection
+from memmachine_server.common.sql import check_tables, write_connection
 
 _metadata = MetaData()
 _lease_lock = Table(
@@ -70,8 +70,12 @@ class SQLLeaseStore:
                 statement = pg_insert(_counter).values(**values)
             await conn.execute(statement.on_conflict_do_nothing(index_elements=["id"]))
 
+    async def check_schema(self) -> None:
+        """Check that the lock and fencing counter tables exist."""
+        await check_tables(self._engine, _metadata)
+
     async def startup(self) -> None:
-        pass
+        await self.check_schema()
 
     async def _lock_resource(
         self, conn: AsyncConnection, key: str, *, create: bool = False

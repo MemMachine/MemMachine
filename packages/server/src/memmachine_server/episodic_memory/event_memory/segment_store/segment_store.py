@@ -176,8 +176,27 @@ class SegmentStore(PartitionedStore):
         raise NotImplementedError
 
     @abstractmethod
+    async def check_schema(self) -> None:
+        """
+        Check that the store's durable resources exist with the schema the store needs.
+
+        It changes nothing, and can be called without `startup`.
+
+        Raises:
+            SchemaMismatchError:
+                If they are missing or have another schema.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
     async def startup(self) -> None:
-        """Startup."""
+        """
+        Start the store on the durable resources `prepare` created, creating none.
+
+        Raises:
+            SchemaMismatchError:
+                If `check_schema` refuses them.
+        """
         raise NotImplementedError
 
     @abstractmethod

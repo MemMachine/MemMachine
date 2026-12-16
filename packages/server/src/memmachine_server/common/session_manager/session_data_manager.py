@@ -22,8 +22,32 @@ class SessionDataManager(ABC):
         """
         Create the manager's durable resources, starting from none.
 
-        The caller runs it before the manager serves, while no other process
-        uses the manager. Run again on what it created, it changes nothing.
+        The caller runs it before `startup`, while no other process uses the
+        manager. Run again on what it created, it changes nothing.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def check_schema(self) -> None:
+        """
+        Check that the manager's durable resources exist with the schema the manager needs.
+
+        It changes nothing, and can be called without `startup`.
+
+        Raises:
+            SchemaMismatchError:
+                If they are missing or have another schema.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def startup(self) -> None:
+        """
+        Start the manager on the durable resources `prepare` created, creating none.
+
+        Raises:
+            SchemaMismatchError:
+                If `check_schema` refuses them.
         """
         raise NotImplementedError
 

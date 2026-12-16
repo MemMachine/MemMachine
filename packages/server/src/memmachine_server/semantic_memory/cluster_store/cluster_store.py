@@ -21,7 +21,27 @@ class ClusterStateStorage(Protocol):
         """
         ...
 
-    async def startup(self) -> None: ...
+    async def check_schema(self) -> None:
+        """
+        Check that the storage's durable resources exist with the schema the storage needs.
+
+        It changes nothing, and can be called without `startup`.
+
+        Raises:
+            SchemaMismatchError:
+                If they are missing or have another schema.
+        """
+        ...
+
+    async def startup(self) -> None:
+        """
+        Start the storage on the durable resources `prepare` created, creating none.
+
+        Raises:
+            SchemaMismatchError:
+                If `check_schema` refuses them.
+        """
+        ...
 
     async def delete_all(self) -> None: ...
 

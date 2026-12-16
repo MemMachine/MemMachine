@@ -1,4 +1,4 @@
-"""Tests for SqlAlchemyEpisodeStore.prepare().
+"""Tests for SqlAlchemyEpisodeStore.prepare() and check_schema().
 
 Covers:
 - Connection-failure wrapping (OperationalError, socket.gaierror → ConfigurationError)
@@ -35,7 +35,7 @@ from memmachine_server.common.errors import ConfigurationError
 # ---------------------------------------------------------------------------
 
 
-class _FailingBeginContext:
+class _FailingContext:
     def __init__(self, exc: Exception):
         self._exc = exc
 
@@ -51,7 +51,10 @@ class _FakeAsyncEngine:
         self._exc = exc
 
     def begin(self):
-        return _FailingBeginContext(self._exc)
+        return _FailingContext(self._exc)
+
+    def connect(self):
+        return _FailingContext(self._exc)
 
 
 class _AsyncCtxMgr:
@@ -121,6 +124,24 @@ async def test_prepare_wraps_socket_gaierror():
         await store.prepare()
 
     assert isinstance(exc_info.value.__cause__, socket.gaierror)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        OperationalError("select 1", {}, Exception("db down")),
+        socket.gaierror(8, "dns lookup failed"),
+    ],
+    ids=["operational-error", "dns-failure"],
+)
+async def test_check_schema_wraps_a_connection_failure(error):
+    store = SqlAlchemyEpisodeStore(_FakeAsyncEngine(error))  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+
+    with pytest.raises(ConfigurationError) as exc_info:
+        await store.check_schema()
+
+    assert exc_info.value.__cause__ is error
 
 
 def test_episode_primary_key_is_uuid_and_not_autoincremented():

@@ -58,7 +58,7 @@ from memmachine_server.common.metrics_factory import (
     OperationTracker,
     timed,
 )
-from memmachine_server.common.sql import write_session
+from memmachine_server.common.sql import check_tables, write_session
 from memmachine_server.common.utils import ensure_tz_aware
 
 logger = logging.getLogger(__name__)
@@ -181,8 +181,16 @@ class SqlAlchemyEpisodeStore(EpisodeStorage):
                 "Failed to connect to the database while preparing, please check your configuration."
             ) from err
 
+    async def check_schema(self) -> None:
+        try:
+            await check_tables(self._engine, BaseEpisodeStore.metadata)
+        except (OperationalError, socket.gaierror) as err:
+            raise ConfigurationError(
+                "Failed to connect to the database while checking its schema, please check your configuration."
+            ) from err
+
     async def startup(self) -> None:
-        pass
+        await self.check_schema()
 
     async def delete_all(self) -> None:
         async with write_session(self._session_factory) as session:

@@ -241,8 +241,27 @@ class PartitionRegistry(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    async def check_schema(self) -> None:
+        """
+        Check that the registry's durable resources exist with the schema the registry needs.
+
+        It changes nothing, and can be called without `startup`.
+
+        Raises:
+            SchemaMismatchError:
+                If they are missing or have another schema.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
     async def startup(self) -> None:
-        """Start the registry on the durable resources `prepare` created."""
+        """
+        Start the registry on the durable resources `prepare` created, creating none.
+
+        Raises:
+            SchemaMismatchError:
+                If `check_schema` refuses them.
+        """
         raise NotImplementedError
 
     async def reserve(self, partition_name: str) -> Reservation:

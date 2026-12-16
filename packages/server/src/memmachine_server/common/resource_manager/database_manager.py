@@ -33,6 +33,7 @@ from memmachine_server.common.errors import (
     MilvusConfigurationError,
     Neo4JConfigurationError,
     QdrantConfigurationError,
+    SchemaMismatchError,
     SQLConfigurationError,
     VectorStoreConfigurationError,
 )
@@ -1073,6 +1074,8 @@ class DatabaseManager:
                 vector_store_id, conf, vector_store_name, store_schema
             )
             await store.startup()
+        except SchemaMismatchError:
+            raise
         except Exception as e:
             raise VectorStoreConfigurationError(
                 f"Vector store {vector_store_name!r} on '{vector_store_id}' failed to start: {e}",
