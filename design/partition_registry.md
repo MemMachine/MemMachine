@@ -602,10 +602,10 @@ partition is returned, and a pending one is reported with
 leaves its partition pending until the partition is deleted. Whether and
 when to give up on a creation is its caller's decision: the caller deletes
 the pending partition with `unregister_uuid`, by the UUID
-`PartitionPendingError` carries, and creates the name again. The stopped
-creation's `confirm`, conditional on its own UUID, then raises
-`PartitionDeletedError`. Deleting by the UUID leaves alone a partition that
-another caller registered under the name later.
+`PartitionPendingError` carries, and creates the name again. If the creation
+that the caller gave up on is still running, its `confirm`, conditional on its
+own UUID, raises `PartitionDeletedError`. Deleting by the UUID leaves alone a
+partition that another caller registered under the name later.
 
 A caller that gets a name and creates the partition when none holds it
 composes the two itself, as read-then-create retried a bounded number of

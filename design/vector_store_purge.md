@@ -35,9 +35,11 @@ A tombstone becomes *due* once the partition namespace's
 `tombstone_retention_seconds` has passed since the partition's deletion.
 
 - **Why wait.** A write that passed its liveness check before the deletion
-  committed can land after it, and the backend cannot refuse it. Every such
-  write has landed once the longest a request can be in flight has passed;
-  `request_timeout_seconds` (30 by default) bounds the client's part.
+  committed can land after it, and the backend cannot refuse it. The longest
+  time a write can be in flight after that check has three parts (see
+  [fencing](partition_registry.md#fencing)), and `request_timeout_seconds` (30
+  by default) bounds one of them, the time the client allows the write. Every
+  such write has landed once that longest time has passed since the deletion.
 - **What a round sees.** A round lists the partition's records with the
   store's own reads, which may lag writes by a delay the store states (see
   [consistency](vector_store_consistency.md)): at most `common.gracefulTime`
