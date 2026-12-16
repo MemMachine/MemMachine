@@ -246,9 +246,9 @@ trial without the flush.
 ## Effects of crashes and power failures
 
 **A process crash loses no `upsert` or `delete` that returned.** Each one
-commits to SQLite before it returns. `startup`, which runs before the store
-opens any partition, replays the log: it applies the log's operations to the
-index. The kernel writes back a rename the process issued before it died.
+commits to SQLite before it returns. `startup` replays the log: it applies the
+log's operations to the index. The kernel writes back a rename the process
+issued before it died.
 
 **A power failure loses no vector of a record SQLite kept, on a device that
 completes the flushes it reports and a file system that renames atomically and
