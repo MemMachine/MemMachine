@@ -785,9 +785,7 @@ class RouterDoc:
     Add memory messages to a project.
 
     If the project does not exist, a not-found error is returned. If its
-    creation has not completed, the request fails with 409. A request that
-    omits `org_id` and `project_id` uses the project `universal/universal`,
-    which the server creates when it starts.
+    creation has not completed, the request fails with 409.
 
     The `types` field in the request specifies which memory types to add to:
     - If `types` is empty or not provided, memories are added to all types (episodic and semantic)

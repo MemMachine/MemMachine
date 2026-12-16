@@ -8,7 +8,6 @@ from typing import cast
 from fastapi import Request
 from memmachine_common.api import MemoryType as MemoryTypeE
 from memmachine_common.api.spec import (
-    DEFAULT_ORG_AND_PROJECT_ID,
     AddMemoriesSpec,
     AddMemoryResult,
     DeleteMemoriesSpec,
@@ -44,25 +43,6 @@ class _SessionData:
     @property
     def session_key(self) -> str:
         return f"{self.org_id}/{self.project_id}"
-
-
-async def ensure_default_project(memmachine: MemMachine) -> None:
-    """Create the project that a request omitting `org_id` and `project_id` uses, if it does not exist.
-
-    A failure is logged, not raised, so that other projects can still be
-    served.
-    """
-    session_key = _SessionData(
-        org_id=DEFAULT_ORG_AND_PROJECT_ID, project_id=DEFAULT_ORG_AND_PROJECT_ID
-    ).session_key
-    try:
-        await memmachine.ensure_session(session_key)
-    except Exception:
-        logger.exception(
-            "Failed to create the default project %s; adds and searches that "
-            "omit org_id and project_id fail until it is created",
-            session_key,
-        )
 
 
 async def _add_messages_to(

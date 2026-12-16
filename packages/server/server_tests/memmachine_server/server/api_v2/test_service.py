@@ -24,7 +24,6 @@ from memmachine_server.server.api_v2.service import (
     _add_messages_to,
     _list_target_memories,
     _search_target_memories,
-    ensure_default_project,
 )
 
 # ---------------------------------------------------------------------------
@@ -272,26 +271,3 @@ async def test_list_target_memories_other_fields_still_passed():
     assert call_kwargs["page_size"] == 25
     assert call_kwargs["page_num"] == 2
     assert call_kwargs["set_metadata"] == {"user_id": "u2"}
-
-
-@pytest.mark.asyncio
-async def test_the_default_project_is_the_project_a_request_without_ids_uses():
-    spec = SearchMemoriesSpec.model_validate({"query": "anything"})
-    memmachine = AsyncMock()
-
-    await ensure_default_project(memmachine)
-
-    memmachine.ensure_session.assert_awaited_once_with(
-        f"{spec.org_id}/{spec.project_id}"
-    )
-
-
-@pytest.mark.asyncio
-async def test_a_failure_to_create_the_default_project_is_logged_and_not_raised(caplog):
-    memmachine = AsyncMock()
-    memmachine.ensure_session.side_effect = ConnectionError("store unreachable")
-
-    await ensure_default_project(memmachine)
-
-    assert "universal/universal" in caplog.text
-    assert "store unreachable" in caplog.text

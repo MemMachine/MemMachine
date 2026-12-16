@@ -56,7 +56,6 @@ from memmachine_server.common.metrics_factory import OperationTracker
 from memmachine_server.common.partition_registry import (
     ListedPartition,
     PartitionAlreadyExistsError,
-    PartitionCreateAttemptsExhaustedError,
     PartitionDeletedError,
     PartitionManager,
     PartitionPendingError,
@@ -115,11 +114,6 @@ _PARTITION_NAMESPACE = "memmachine"
 The registry finds a partition by its namespace and its name, so the
 namespace stays the same for the registered partitions to stay findable.
 """
-
-# Maximum number of attempts to get or create a partition, and the seconds to
-# wait after an attempt that found the partition pending.
-_MAX_GET_OR_CREATE_ATTEMPTS = 10
-_GET_OR_CREATE_RETRY_DELAY_SECONDS = 1
 
 # Number of partitions requested from the registry in one listing call.
 _SESSION_LIST_PAGE_SIZE = 1000
@@ -501,60 +495,6 @@ class MemMachine:
         if registration is None:
             raise SessionNotFoundError(session_key)
         return registration
-
-    async def ensure_session(self, session_key: str) -> None:
-        """
-        Create a session if no session has the session key.
-
-        A session created here has the deployment's default configuration; a
-        live session is left as it is, whatever its configuration. If another
-        creation has the session key pending, this waits and retries a
-        bounded number of times.
-
-        Args:
-            session_key: Unique identifier for the session.
-
-        Raises:
-            ValueError:
-                If the registry refuses the session key as a partition name.
-            PartitionPendingError:
-                If the partition is pending under another creation at the
-                last attempt.
-            PartitionCreateAttemptsExhaustedError:
-                If the registry gave up creating the partition, or if the
-                last attempt was interrupted by a concurrent creation or
-                deletion under the same session key.
-            Exception:
-                Whatever a store raised while creating the partition.
-
-        """
-        partition_manager = await self._partition_manager()
-        pending_error: PartitionPendingError | None = None
-        for _ in range(_MAX_GET_OR_CREATE_ATTEMPTS):
-            if pending_error is not None:
-                await asyncio.sleep(_GET_OR_CREATE_RETRY_DELAY_SECONDS)
-            try:
-                registration = await partition_manager.resolve_partition(session_key)
-                if registration is None:
-                    await self._create_partition(session_key)
-                    registration = await partition_manager.resolve_partition(
-                        session_key
-                    )
-            except PartitionPendingError as err:
-                pending_error = err
-                continue
-            except (PartitionAlreadyExistsError, PartitionDeletedError):
-                pending_error = None
-                continue
-            pending_error = None
-            if registration is not None:
-                return
-        if pending_error is not None:
-            raise pending_error
-        raise PartitionCreateAttemptsExhaustedError(
-            f"Getting or creating the partition of session {session_key!r} made "
-            f"no progress after {_MAX_GET_OR_CREATE_ATTEMPTS} attempts"
-        )
 
     @staticmethod
     async def _require_live_partition(
