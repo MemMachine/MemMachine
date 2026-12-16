@@ -86,11 +86,7 @@ _COLUMN_LITERALS: list[
 """The value types a column of each SQL type is compared with, and how a filter writes them."""
 
 
-def _validate_column_value(
-    field: str,
-    column: ColumnElement,
-    value: PropertyValue,
-) -> None:
+def _validate_column_value(column: ColumnElement, value: PropertyValue) -> None:
     """Raise ValueError unless the value is of the type the column holds."""
     # A bind takes the type of its Python value, not of the column, so a
     # mismatched pair reaches the database as a comparison it cannot type
@@ -102,11 +98,9 @@ def _validate_column_value(
         if isinstance(column_type, sql_types):
             # `bool` is an `int` at runtime and is its own type here.
             if type(value) not in value_types:
-                raise ValueError(
-                    f"Field {field!r} takes {literal}, not {type(value).__name__}"
-                )
+                raise ValueError(f"expected {literal}, got {type(value).__name__}")
             return
-    raise ValueError(f"Field {field!r} cannot be compared with a value")
+    raise ValueError("not comparable with a filter value")
 
 
 def _compile_column_leaf(
@@ -115,12 +109,10 @@ def _compile_column_leaf(
 ) -> ColumnElement[bool]:
     if isinstance(expr, IsNull):
         return column.is_(None)
+    for value in expr.values if isinstance(expr, In) else [expr.value]:
+        _validate_column_value(column, value)
     if isinstance(expr, In):
-        if not expr.values:
-            return false()
-        _validate_column_value(expr.field, column, expr.values[0])
-        return column.in_(expr.values)
-    _validate_column_value(expr.field, column, expr.value)
+        return column.in_(expr.values) if expr.values else false()
     return _get_op(expr.op)(column, expr.value)
 
 
@@ -139,27 +131,24 @@ def _compile_uuid_leaf(
 
 def _cast_json_value(
     column: ColumnElement,
-    value: bool | float | str,
+    value: PropertyValue,
 ) -> ColumnElement:
-    """Cast a raw JSON path element based on the Python value type."""
+    """
+    Cast a raw JSON path element based on the Python value type.
+
+    Raises ValueError for a datetime, which raw JSON has no type for.
+    """
     if isinstance(value, bool):
         return column.as_boolean()
     if isinstance(value, int):
         return column.as_integer()
     if isinstance(value, float):
         return column.as_float()
-    return column.as_string()
-
-
-def _validate_json_value(value: PropertyValue) -> bool | int | float | str:
-    """Validate that a filter value is usable with raw JSON fields."""
-    value_is_datetime = isinstance(value, datetime)
-    if value_is_datetime:
-        raise ValueError(
-            "datetime filtering requires 'properties_json' fields; "
-            "raw 'json' fields do not support datetime"
-        )
-    return value
+    if isinstance(value, str):
+        return column.as_string()
+    raise ValueError(
+        f"expected a quoted string, number, or boolean, got {type(value).__name__}"
+    )
 
 
 def _compile_json_leaf(
@@ -173,12 +162,9 @@ def _compile_json_leaf(
     if isinstance(expr, In):
         if not expr.values:
             return false()
-        return _cast_json_value(column, _validate_json_value(expr.values[0])).in_(
-            expr.values
-        )
-    return _get_op(expr.op)(
-        _cast_json_value(column, _validate_json_value(expr.value)), expr.value
-    )
+        casts = [_cast_json_value(column, value) for value in expr.values]
+        return casts[0].in_(expr.values)
+    return _get_op(expr.op)(_cast_json_value(column, expr.value), expr.value)
 
 
 def _cast_properties_json_value(
@@ -236,6 +222,22 @@ def _compile_properties_json_leaf(
     return and_(type_check, _get_op(expr.op)(casted_column, normalized_value))
 
 
+def _compile_leaf(
+    expr: IsNull | In | Comparison,
+    column: ColumnElement,
+    kind: FieldEncoding,
+) -> ColumnElement[bool]:
+    if kind == "column":
+        return _compile_column_leaf(expr, column)
+    if kind == "uuid":
+        return _compile_uuid_leaf(expr, column)
+    if kind == "json":
+        return _compile_json_leaf(expr, column)
+    if kind == "properties_json":
+        return _compile_properties_json_leaf(expr, column)
+    raise ValueError(f"Unknown field kind: {kind!r}")
+
+
 def compile_sql_filter(
     expr: FilterExpr,
     resolve_field: FieldResolver,
@@ -256,15 +258,10 @@ def compile_sql_filter(
     """
     if isinstance(expr, Comparison | In | IsNull):
         column, kind = resolve_field(expr.field)
-        if kind == "column":
-            return _compile_column_leaf(expr, column)
-        if kind == "uuid":
-            return _compile_uuid_leaf(expr, column)
-        if kind == "json":
-            return _compile_json_leaf(expr, column)
-        if kind == "properties_json":
-            return _compile_properties_json_leaf(expr, column)
-        raise ValueError(f"Unknown field kind: {kind!r}")
+        try:
+            return _compile_leaf(expr, column, kind)
+        except ValueError as err:
+            raise ValueError(f"Field {expr.field!r}: {err}") from err
 
     if isinstance(expr, And):
         return and_(

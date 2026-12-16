@@ -429,9 +429,9 @@ async def test_created_at_filter_rejects_non_datetime_value(
 ):
     """created_at compares only with a date() literal; another value type
     is refused as an invalid argument instead of reaching the database."""
-    with pytest.raises(ValueError, match="takes date"):
+    with pytest.raises(ValueError, match="expected date"):
         await episode_storage.get_episode_messages(filter_expr=_filter(spec))
-    with pytest.raises(ValueError, match="takes date"):
+    with pytest.raises(ValueError, match="expected date"):
         await episode_storage.get_episode_messages_count(filter_expr=_filter(spec))
 
 
@@ -453,9 +453,9 @@ async def test_string_field_filter_rejects_non_string_value(
     """A string field compares only with a quoted value; a number or a
     boolean is refused as an invalid argument instead of reaching the
     database."""
-    with pytest.raises(ValueError, match="takes a quoted string"):
+    with pytest.raises(ValueError, match="expected a quoted string"):
         await episode_storage.get_episode_messages(filter_expr=_filter(spec))
-    with pytest.raises(ValueError, match="takes a quoted string"):
+    with pytest.raises(ValueError, match="expected a quoted string"):
         await episode_storage.get_episode_messages_count(filter_expr=_filter(spec))
 
 
@@ -467,7 +467,9 @@ async def test_metadata_filter_rejects_date_value(
     """Episode metadata is raw JSON, which has no datetime type, so a date()
     literal there is refused as an invalid argument."""
     spec = "metadata.due > date('2026-01-01T00:00:00Z')"
-    with pytest.raises(ValueError, match="do not support datetime"):
+    with pytest.raises(
+        ValueError, match="expected a quoted string, number, or boolean"
+    ):
         await episode_storage.get_episode_messages(filter_expr=_filter(spec))
 
 

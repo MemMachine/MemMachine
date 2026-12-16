@@ -293,12 +293,12 @@ def test_column_datetime_ordering(json_session):
 def test_column_datetime_rejects_non_datetime_value(json_session, filter_str):
     """A datetime column takes a date() literal; any other value type is
     rejected at compile time rather than handed to the database."""
-    with pytest.raises(ValueError, match="takes date"):
+    with pytest.raises(ValueError, match="expected date"):
         _query_json_names(json_session, filter_str)
 
 
 def test_column_non_datetime_rejects_datetime_value(json_session):
-    with pytest.raises(ValueError, match="takes a quoted string"):
+    with pytest.raises(ValueError, match="expected a quoted string"):
         _query_json_names(json_session, "name > date('2026-01-01T00:00:00Z')")
 
 
@@ -314,7 +314,7 @@ def test_column_non_datetime_rejects_datetime_value(json_session):
 def test_column_string_rejects_non_string_value(json_session, filter_str):
     """A string column takes a quoted value; a number or a boolean is
     rejected at compile time rather than handed to the database."""
-    with pytest.raises(ValueError, match="takes a quoted string"):
+    with pytest.raises(ValueError, match="expected a quoted string"):
         _query_json_names(json_session, filter_str)
 
 
@@ -366,6 +366,24 @@ def test_column_takes_only_values_of_its_type(column_type, accepted, value_type)
             compile_sql_filter(expr, resolve_field)
 
 
+@pytest.mark.parametrize(
+    ("field", "values", "message"),
+    [
+        ("name", ["alpha", 5], "expected a quoted string, got int"),
+        ("id", [1, "2"], "expected a number, got str"),
+        (
+            "m.count",
+            [5, datetime(2026, 1, 1, tzinfo=UTC)],
+            "expected a quoted string, number, or boolean, got datetime",
+        ),
+    ],
+)
+def test_in_rejects_a_wrong_value_after_the_first(field, values, message):
+    expr = In(field=field, values=cast(Any, values))
+    with pytest.raises(ValueError, match=message):
+        compile_sql_filter(expr, _resolve_json_field)
+
+
 def test_column_compares_int_and_float_by_value(json_session):
     assert _query_json_names(json_session, "id = 2.0") == {"beta"}
     assert _query_json_names(json_session, "id < 2.5") == {"alpha", "beta"}
@@ -375,7 +393,10 @@ def test_column_compares_int_and_float_by_value(json_session):
 def test_json_rejects_datetime_value(json_session):
     """A raw JSON field has no datetime type, so a date() literal there is
     an invalid argument."""
-    with pytest.raises(ValueError, match="do not support datetime"):
+    with pytest.raises(
+        ValueError,
+        match=r"Field 'm\.count': expected a quoted string, number, or boolean, got datetime",
+    ):
         _query_json_names(json_session, "m.count > date('2026-01-01T00:00:00Z')")
 
 
