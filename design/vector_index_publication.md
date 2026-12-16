@@ -35,11 +35,11 @@ including after a process crash or a power failure.
 - **Durably.** Once a save returns, a later `load` of `path` reads the new
   index, including after a power failure.
 
-Both assume a storage device that completes the flushes it reports, and
-atomicity also assumes a file system that renames atomically. [Effects of
-crashes and power failures](#effects-of-crashes-and-power-failures) covers a
-device that loses a flushed write while keeping a later one, and a file system
-whose rename is not atomic.
+Both assume a storage device that completes the flushes it reports, and a file
+system that renames atomically and writes a rename when the rename is flushed.
+FAT32 is not such a file system. [Effects of crashes and power
+failures](#effects-of-crashes-and-power-failures) covers FAT32, and a device
+that loses a flushed write while keeping a later one.
 
 ## Publication steps
 
@@ -73,22 +73,21 @@ disk before the data, and a power failure then leaves `path` naming a file
 whose data never arrived. With the data flushed first, an atomic rename
 leaves `path` naming complete data.
 
-A simulated power loss on Windows, whose method is described under [the flush
-after the rename](#the-flush-after-the-rename), shows the failure. A temp file
-was renamed over an index without this flush, and an unrelated file on the
-volume was then rewritten and flushed. On NTFS the index read back as a file
-of the right length holding only zeros, in every trial. On exFAT and FAT32,
-with the unrelated file in the same directory, the index read back as zeros or
-as other bytes in every trial but one, a FAT32 trial that held the new index.
-With the unrelated file in another directory, exFAT held the old index and the
-index on FAT32 was unreadable, in every trial.
+[Simulated power loss](#simulated-power-loss) shows the failure. On Windows, a
+temp file was renamed over an index without this flush, and an unrelated file
+on the volume was then rewritten and flushed. On NTFS the index read back as a
+file of the right length holding only zeros, in every trial. On exFAT and
+FAT32, with the unrelated file in the same directory, the index read back as
+zeros or as other bytes in every trial but one, a FAT32 trial that held the
+new index. On Linux, with the unrelated file in another directory, the same
+sequence left an empty index file on XFS and exFAT and an unreadable one on
+FAT32, while ext4 held the new index and btrfs the old one.
 
-With the temp file flushed before the rename, the same two sequences left the
-new index on NTFS in every trial. With the unrelated file in the same
-directory, exFAT and FAT32 held the new index in every trial. With the
-unrelated file in another directory, exFAT held the old index in every trial,
-and [Effects of crashes and power
-failures](#effects-of-crashes-and-power-failures) covers FAT32.
+With the temp file flushed before the rename, the sequence left the new index
+on NTFS, exFAT, and FAT32 on Windows in every trial with the unrelated file in
+the same directory. With the unrelated file in another directory, NTFS held
+the new index and exFAT the old one, in every trial, and [Effects of crashes
+and power failures](#effects-of-crashes-and-power-failures) covers FAT32.
 
 The flush goes through a descriptor opened before the engine writes. Linux
 reports a writeback error to every descriptor that was open when the error was
@@ -118,10 +117,10 @@ documents that flushing a file does not ensure its directory entry has reached
 the disk, and that the directory must be flushed for that. On Linux and macOS
 the helper therefore flushes the parent directory, with `fsync` on Linux and
 `F_FULLFSYNC` on macOS, and with the same rule as for the temp file: any error
-fails the save. macOS (Darwin 25.5) accepted `F_FULLFSYNC` on a directory on
-APFS, HFS+, exFAT, FAT16, and FAT32. The directory flush was not tested by
-simulated power loss on Linux or macOS: on Linux it follows the documented
-rule, and the helper makes the same flush on macOS.
+fails the save. In the simulated power loss, leaving out this flush lost the
+rename in every trial on ext4, XFS, btrfs, and exFAT on Linux, and on APFS and
+HFS+ on macOS. With the flush, all six held the new index in every trial once
+the save had returned.
 
 On Windows the helper flushes the renamed file. Python's `os.open` cannot open
 a directory there, and Microsoft's documentation does not settle which call
@@ -131,26 +130,11 @@ information of a file, without saying whether that includes its name.
 the file is moved on the disk, and it states a flush guarantee for a move
 performed as a copy and delete, which is how it moves a file to another
 volume. A save renames within one volume. The flush of the renamed file was
-therefore tested by simulating power loss ([the script and its
-workflow](https://github.com/MemMachine/MemMachine/pull/1460#issuecomment-7717704726)):
+therefore compared with the other calls in the simulated power loss. The temp
+file was flushed before every rename in this table, and every trial of a
+sequence in it gave the same outcome on a given file system:
 
-- A file system was created on a virtual disk, and the sequences of file
-  operations ran on it one after another. After each sequence, every block of
-  the disk was copied through the raw disk device, which sits below the file
-  system and its cache, so the copy held what the file system had written to
-  the disk, not what it still cached.
-- Each copy was later attached as a disk of its own, which Windows mounted the
-  same way it mounts a disk after a power failure, and its files were compared
-  with what the sequence wrote.
-- Every sequence ran on NTFS, exFAT, and FAT32, on Windows Server 2022 (build
-  20348) and Windows Server 2025 (build 26100), in eight trials per file
-  system and Windows version in each run. There were five runs. FAT32 was in
-  the last four, and later runs added sequences.
-
-The temp file was flushed before every rename in the table below. Every trial
-of a sequence in the table gave the same outcome on a given file system:
-
-| Sequence before the copy | NTFS | exFAT | FAT32 |
+| Sequence before the power loss | NTFS | exFAT | FAT32 |
 |---|---|---|---|
 | Rename, nothing after | old index | old index | old index |
 | Rename, then flush the renamed file | new index | new index | new index |
@@ -159,29 +143,65 @@ of a sequence in the table gave the same outcome on a given file system:
 | New file written, not flushed | missing | missing | missing |
 | New file written through one descriptor, flushed through another | complete | complete | complete |
 
-The control sequences, which end without a flush or a write-through, lost
-their change in every trial, which shows that a change still in the cache is
-absent from a copy. The first two rows were also run with a rename to a name
-that did not exist: with nothing after the rename the name was absent, and
-with the renamed file flushed it held the new index.
-
-The last row matters because the helper's descriptor on the temp file is not
-the one the engine writes through.
+The first two rows were also run with a rename to a name that did not exist:
+with nothing after the rename the name was absent, and with the renamed file
+flushed it held the new index. The last row matters because the helper's
+descriptor on the temp file is not the one the engine writes through.
 
 The test flushed the directory, which was not the volume's root, through a
-handle opened with the Windows API. That wrote the rename on NTFS only. On
-exFAT and FAT32 the call succeeded and the rename was absent from the copy.
-For FAT32 that matches Microsoft's published FAT driver, whose flush routine
-does nothing for a directory other than the root. `MOVEFILE_WRITE_THROUGH` and
-the flush of the renamed file each wrote the rename on all three file systems.
-The helper flushes the renamed file because that needs no call beyond those it
-already makes.
+handle opened with the Windows API. On exFAT and FAT32 the call succeeded and
+the rename was absent afterwards. For FAT32 that matches Microsoft's published
+FAT driver, whose flush routine does nothing for a directory other than the
+root. `MOVEFILE_WRITE_THROUGH` and the flush of the renamed file each wrote
+the rename on all three file systems. The helper flushes the renamed file
+because that needs no call beyond those it already makes.
 
-A write issued while a copy runs can be in the copy, so a copy can hold a
-change that a power failure at the end of the sequence would lose. No control
-sequence's change was in its copy, so no such write carried a control
-sequence's change. A copy does not show that a physical drive completes a
-flush, and the results apply to the two Windows builds above.
+## Simulated power loss
+
+The tests ran sequences of file operations on a virtual disk and then looked
+at what a power failure would have left on it ([the scripts and their
+workflow](https://github.com/MemMachine/MemMachine/pull/1460#issuecomment-7717704726)).
+
+- **Windows** Server 2022 (build 20348) and 2025 (build 26100), on NTFS,
+  exFAT, and FAT32. The sequences ran one after another on one file system.
+  After each sequence, every block of the disk was copied through the raw disk
+  device, which sits below the file system and its cache, so the copy held
+  what the file system had written to the disk, not what it still cached. Each
+  copy was later attached as a disk of its own, which Windows mounted the same
+  way it mounts a disk after a power failure.
+- **macOS** 26.5 (Darwin 25.5), on APFS, HFS+, exFAT, and FAT32. The method
+  was the same, with a clone of the disk image as the copy.
+- **Linux** 7.0, on ext4, XFS, btrfs, exFAT, and FAT32. The virtual disk
+  recorded every write and every flush. It was then rebuilt and mounted for
+  each of them, as a power failure there could leave it: with the writes
+  before the last completed flush, with every write so far, and with the
+  flushed writes and a random part of the later ones.
+
+On Windows, the sequences that end without a flush or a write-through lost
+their change in every trial. On macOS, leaving out a flush lost the change on
+APFS and HFS+ and not on exFAT and FAT32, so the macOS results show nothing
+about exFAT and FAT32. A write issued while a copy runs can be in the copy, so
+a copy can hold a change that a power failure at the end of the sequence would
+lose. No test shows that a physical drive completes a flush.
+
+The helper was also run in the store's own sequence: a commit to SQLite, the
+publication, and the commit that trims the log. The table gives what a restart
+found:
+
+| File system | Index once the save returned | SQLite database |
+|---|---|---|
+| ext4, XFS, and btrfs on Linux | new index | opened in every trial |
+| NTFS on Windows | new index | opened in every trial |
+| exFAT on Linux and Windows | new index | did not open in a few trials |
+| APFS and HFS+ on macOS | new index | did not open right after a commit |
+| FAT32 on Linux and Windows | unreadable or empty | did not open in many trials |
+
+On FAT32 on Windows, a publication without a commit before it left the new
+index; after a commit, no copy had both an index and a database that could be
+used. Where the database did not open, the index was not examined. The macOS
+failures come from SQLite's default there, a plain `fsync`: with SQLite's
+`fullfsync` on, the database opened in every trial
+([#2066](https://github.com/MemMachine/MemMachine/issues/2066)).
 
 ## Save, trim, and directory creation
 
@@ -211,17 +231,18 @@ starts, replays the log: it applies the log's operations to the index. The
 kernel writes back a rename the process issued before it died.
 
 **A power failure loses no vector of a record SQLite kept, on a device that
-completes the flushes it reports and a file system that renames atomically.**
-The index is flushed before `save` returns, and the trim is issued after that,
-so the vector of every record is in the saved index or in the log. After a
-power failure SQLite can roll back the transaction it committed last. The
-store uses SQLite's default journal mode, in which a commit deletes the
-rollback journal, and SQLite flushes the directory after that deletion if
-`synchronous` is `EXTRA`, which the store does not set. If the rolled-back
-transaction is the one that trims the log, the log still holds the operations
-the saved index holds, and replay applies them again with the same result. If
-that save was the partition's first, the partition is not marked saved, so it
-starts from an empty index and replays the log.
+completes the flushes it reports and a file system that renames atomically and
+writes a rename when the rename is flushed.** The index is flushed before
+`save` returns, and the trim is issued after that, so the vector of every
+record is in the saved index or in the log. After a power failure SQLite can
+roll back the transaction it committed last. The store uses SQLite's default
+journal mode, in which a commit deletes the rollback journal, and SQLite
+flushes the directory after that deletion if `synchronous` is `EXTRA`, which
+the store does not set. If the rolled-back transaction is the one that trims
+the log, the log still holds the operations the saved index holds, and replay
+applies them again with the same result. If that save was the partition's
+first, the partition is not marked saved, so it starts from an empty index and
+replays the log.
 
 **A device that loses a flushed write while keeping a later one can revert a
 publication after its trim.**
@@ -242,14 +263,16 @@ exposure: its documentation lists, as a cause of database corruption, a drive
 that keeps content written after a sync while losing content written before
 it.
 
-**FAT32 on Windows does not rename atomically.** In the simulated power loss
-above, a temp file was flushed and renamed over the index, a file in another
-directory was then rewritten and flushed, and the disk was copied before any
-flush of the renamed file. On FAT32 the index was unreadable in every trial. A
-power failure between a save's rename and the flush that follows it can
-therefore leave an unreadable index. If the partition was already marked
-saved, loading that index raises `IndexLoadError`, in `startup` or in
-`get_partition`.
+**On FAT32, a power failure can leave an unreadable index or an unreadable
+database.** In the simulated power loss on Windows, a temp file was flushed
+and renamed over the index, and a file in another directory was then rewritten
+and flushed before any flush of the renamed file. The index was unreadable in
+every trial. On Linux, the index was unreadable or empty even after the save
+returned. If the partition was already marked saved, loading that index raises
+`IndexLoadError`, in `startup` or in `get_partition`. SQLite fails in the same
+conditions: it commits by deleting its rollback journal, and when a file in
+another directory was flushed after a commit, the database did not open in any
+trial on Windows or on Linux.
 
 **A temp file left by an interrupted save** stays on disk if the partition is
 dropped before its next load or save.
@@ -286,10 +309,15 @@ of letting search omit records without a sign.
 Its costs would be a second index file per partition, and a whole-index write
 on every save. hnswlib and USearch write the whole index on every save
 already; an engine that saves incrementally into one file could no longer do
-so. Its advantages over a flushed rename would appear on FAT32 on Windows,
-where a rename is not atomic, and on a device that loses a flushed write while
-keeping a later one, where SQLite itself can be corrupted. Protecting the
-index against a failure that can corrupt the records table protects little.
+so.
+
+Numbered files would add nothing on FAT32, where the store's database fails in
+the same conditions as the index. Saving into a numbered file flushes a file
+in another directory right after a commit, and that left a database that did
+not open in some trials on Windows and on Linux. On a device that loses a
+flushed write while keeping a later one, they would recover the index, but
+SQLite itself can be corrupted there. Protecting the index against a failure
+that can corrupt the records table protects little.
 
 ### A commit point inside a file
 
