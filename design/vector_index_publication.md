@@ -165,11 +165,12 @@ workflow](https://github.com/MemMachine/MemMachine/pull/1460#issuecomment-771770
 
 - **Windows** Server 2022 (build 20348) and 2025 (build 26100), on NTFS,
   exFAT, and FAT32. The sequences ran one after another on one file system.
-  After each sequence, every block of the disk was copied through the raw disk
-  device, which sits below the file system and its cache, so the copy held
-  what the file system had written to the disk, not what it still cached. Each
-  copy was later attached as a disk of its own, which Windows mounted the same
-  way it mounts a disk after a power failure.
+  Each sequence stopped at its end or at a chosen step, and every block of the
+  disk was then copied through the raw disk device, which sits below the file
+  system and its cache, so the copy held what the file system had written to
+  the disk, not what it still cached. Each copy was later attached as a disk
+  of its own, which Windows mounted the same way it mounts a disk after a
+  power failure.
 - **macOS** 26.5 and 26.7, on APFS, HFS+, exFAT, and FAT32. The method was the
   same, with a clone of the disk image as the copy.
 - **Linux** 7.0, on ext4, XFS, btrfs, exFAT, and FAT32. The virtual disk
@@ -196,13 +197,15 @@ found:
 | exFAT on Linux and Windows | new index | did not open in a few trials |
 | APFS and HFS+ on macOS | new index | did not open in nearly every copy taken right after a commit |
 | exFAT and FAT32 on macOS | new index | opened in every trial |
-| FAT32 on Linux and Windows | unreadable | did not open in many trials |
+| FAT32 on Linux | unreadable | did not open in many trials |
+| FAT32 on Windows | unreadable when the save returned, new index after the trim committed | did not open in many trials |
 
 Where the database did not open, the index was not examined. On FAT32 on
-Windows, a publication without a commit before it left the new index, and the
-index was unreadable with a commit before it. The macOS failures come from
-SQLite's default there, a plain `fsync`: with SQLite's `fullfsync` on, the
-database opened in every trial
+Windows, a publication without a commit before it left the new index. With a
+commit before it, the index was unreadable in the copy taken when the save
+returned, and it was the new index in the copy taken after the commit that
+trims the log. The macOS failures come from SQLite's default there, a plain
+`fsync`: with SQLite's `fullfsync` on, the database opened in every trial
 ([#2066](https://github.com/MemMachine/MemMachine/issues/2066)).
 
 ## Save, trim, and directory creation
@@ -265,17 +268,17 @@ exposure: its documentation lists, as a cause of database corruption, a drive
 that keeps content written after a sync while losing content written before
 it.
 
-**On FAT32, a power failure can leave an unreadable index or an unreadable
-database.** In the simulated power loss on Windows, a temp file was flushed
-and renamed over the index, and a file in another directory was then rewritten
-and flushed before any flush of the renamed file. The index was unreadable in
-every trial. The index could also be unreadable after the save returned: on
-Linux, and on Windows after a commit to SQLite. If the partition was already
-marked saved, loading that index raises `IndexLoadError`, in `startup` or in
-`get_partition`. SQLite can fail there too: it commits by deleting its
-rollback journal, and when an existing file in another directory was rewritten
-and flushed after a commit, the database did not open in any trial on Windows
-or on Linux.
+**On FAT32 on Linux and Windows, a power failure can leave an unreadable index
+or an unreadable database.** In the simulated power loss on Windows, a temp
+file was flushed and renamed over the index, and a file in another directory
+was then rewritten and flushed before any flush of the renamed file. The index
+was unreadable in every trial. The index could also be unreadable after the
+save returned: on Linux, and on Windows after a commit to SQLite. If the
+partition was already marked saved, loading that index raises
+`IndexLoadError`, in `startup` or in `get_partition`. SQLite can fail there
+too: it commits by deleting its rollback journal, and when an existing file in
+another directory was rewritten and flushed after a commit, the database did
+not open in any trial on Windows or on Linux.
 
 **A temp file left by an interrupted save** stays on disk if the partition is
 dropped before its next load or save.
