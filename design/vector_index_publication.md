@@ -220,7 +220,8 @@ leave an unusable index or a database that does not open:
   The flush reported success, and the index was unreadable after it. Repairing
   the file system left the index file empty.
 
-On macOS, as on Windows, no copy was taken while a step ran.
+On Windows and macOS no copy was taken while a step ran, so the tests there
+saw fewer states of the disk than on Linux.
 
 ## Save, trim, and directory creation
 
@@ -290,10 +291,10 @@ it.
 **On FAT32 and exFAT, which the contract does not cover, a power failure can
 lose a partition's whole index.** [FAT32 and exFAT](#fat32-and-exfat) gives
 the test results. If the partition was already marked saved, loading an index
-that is empty or holds only zeros raises `IndexLoadError`, in `startup` or in
-`get_partition`, so the partition cannot be opened. No test loaded an
-unreadable index through an engine. The vectors trimmed from the log are
-stored nowhere else.
+that is unreadable, empty, or all zeros raises `IndexLoadError`, in `startup`
+or in `get_partition`, so the partition cannot be opened. For an unreadable
+index, this was tested on FAT32 on Linux, with hnswlib and USearch. The
+vectors trimmed from the log are stored nowhere else.
 
 **A temp file left by an interrupted save** stays on disk if the partition is
 dropped before its next load or save.
