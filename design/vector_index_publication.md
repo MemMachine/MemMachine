@@ -155,13 +155,12 @@ at what a power failure would have left on it ([the scripts and their
 workflow](https://github.com/MemMachine/MemMachine/pull/1460#issuecomment-7717704726)).
 
 - **Windows** Server 2022 (build 20348) and 2025 (build 26100), on NTFS. The
-  sequences ran one after another on one file system.
-  Each sequence stopped at its end or at a chosen step, and every block of the
-  disk was then copied through the raw disk device, which sits below the file
-  system and its cache, so the copy held what the file system had written to
-  the disk, not what it still cached. Each copy was later attached as a disk
-  of its own, which Windows mounted the same way it mounts a disk after a
-  power failure.
+  sequences ran one after another on one file system. Each sequence stopped at
+  its end or at a chosen step, and every block of the disk was then copied
+  through the raw disk device, which sits below the file system and its cache,
+  so the copy held what the file system had written to the disk, not what it
+  still cached. Each copy was later attached as a disk of its own, which
+  Windows mounted the same way it mounts a disk after a power failure.
 - **macOS** 26.5 and 26.7, on APFS and HFS+. The method was the same, with a
   clone of the disk image as the copy.
 - **Linux** 6.12, on ext4, XFS, and btrfs. The virtual disk recorded every
@@ -187,12 +186,13 @@ found:
 | NTFS on Windows | new index | opened in every trial |
 | APFS and HFS+ on macOS | new index | did not open in nearly every copy taken right after a commit |
 
-Where the database did not open, the index was not examined. On Linux the
-sequence ended with one more commit, after which the trim was on the disk: on
-ext4, XFS, and btrfs, the index was the new one at every point where the trim
-was on the disk. No copy on NTFS, APFS, or HFS+ had the trim on the disk. The
-macOS failures come from SQLite's default there, a plain `fsync`: with
-SQLite's `fullfsync` on, the database opened in every trial
+Where the database did not open, the index was not examined. The sequence
+ended with one more commit, so that the trim would reach the disk. Wherever
+the database opened with the trim on the disk, the index was the new one. On
+APFS and HFS+ no copy showed that with SQLite's default there, a plain
+`fsync`, which causes the failures in the table. With SQLite's `fullfsync` on,
+the database opened in every trial, and every copy taken after the last commit
+had the trim on the disk and held the new index
 ([#2066](https://github.com/MemMachine/MemMachine/issues/2066)).
 
 ### FAT32 and exFAT
