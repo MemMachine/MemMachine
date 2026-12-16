@@ -373,10 +373,10 @@ That data is therefore deleted after the two retentions, one after the other.
   purge rounds then delete that partition's data.
 - **Readiness counts event memory's stores as required whenever the deployment
   configures event memory.** Creating a project creates its event memory
-  partition whatever the project's backend and whether its long-term memory is
-  on, and a default add on a new project runs the project's creation, even when
-  the request is then refused. Readiness counts as required the stores that a
-  default request on a new project reaches (see [Required and optional
+  partition whatever the project's backend, and whether or not its long-term
+  memory is on. A default add on a new project runs the project's creation, even
+  when the request is then refused. Readiness counts as required the stores that
+  a default request on a new project reaches (see [Required and optional
   stores](health_probes.md#required-and-optional-stores)), so it counts event
   memory's vector store, segment store, and partition registry.
 
