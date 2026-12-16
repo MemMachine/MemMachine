@@ -37,16 +37,16 @@ registry](partition_registry.md),
 - **Client:** `AsyncQdrantClient`, with `request_timeout_seconds` as its
   timeout.
 - **Oversized upserts are halved.** Qdrant's REST API refuses a request over
-  `service.max_request_size_mb` (32 by default) with a 400 (measured on
-  1.19.1; the status is not documented), and a proxy in front of it may
-  refuse one with a 413. An upsert refused with either is halved until its
-  halves fit or a single point is refused. A malformed batch is halved too,
-  since only the message, which the store does not parse, tells the two 400s
-  apart. Sizing requests beforehand would mean reproducing qdrant-client's
-  undocumented serialization. gRPC has no such limit: Qdrant's server and
-  qdrant-client set none, and a 140 MB upsert went through. Any other error
-  raises at once: a timed-out request may still be applied, and sending it
-  again adds load to a server already too slow.
+  `service.max_request_size_mb` (32 by default) with a 400 (measured on 1.19.1;
+  the status is not documented), and a proxy in front of it may refuse one with
+  a 413. An upsert refused with either is halved until its halves fit or a
+  single point is refused. A malformed batch is halved too, since only the
+  message, which the store does not parse, tells the two 400s apart. Sizing
+  requests beforehand would mean reproducing qdrant-client's undocumented
+  serialization. gRPC has no such limit: Qdrant's server and qdrant-client set
+  none, and an upsert of 144 MB as REST JSON, a 52 MB gRPC message, went
+  through. Any other error raises at once: a timed-out request may still be
+  applied, and sending it again adds load to a server already too slow.
 
 ## Point ids
 

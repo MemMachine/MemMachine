@@ -176,9 +176,9 @@ deletion's lock on the partition's row, a purge or a deletion failed with a
 deadlock in 14 of 20 rounds; with it, in none of 20.
 
 A dropped partition has no row to lock. It holds no segments if every write to
-it landed within the retention: its owner drops it only after the retention,
-and only after a purge has found none of its segments. The retention is chosen
-to exceed how long a write can be in flight (see
+it landed within the retention: the purge rounds drop it only after the
+retention, and only after a purge has found none of its segments. The retention
+is chosen to exceed how long a write can be in flight (see
 [fencing](partition_registry.md#fencing)); only a write that stays in flight
 longer than the retention leaves segments in a dropped partition, where no
 handle reads them. A purge of that partition repeated after the drop, and a

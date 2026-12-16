@@ -34,8 +34,8 @@ caller can read back what it wrote.
 
 | Store | Delay before queries reflect a write (stated by the store) | Overlapping writes to one record (not in the contract) |
 |---|---|---|
-| SQLite (engine-backed) | not stated; a write returns once applied | a known bug: the table and the search engine can apply them in different orders (#1468) |
-| sqlite-vec | not stated; a write returns once applied | one SQL transaction each |
+| SQLite (engine-backed) | none; stated | a known bug: the table and the search engine can apply them in different orders (#1468) |
+| sqlite-vec | none; stated | one SQL transaction each |
 | Qdrant, one node | not stated; a write returns once applied, since the store waits for it (see [Qdrant](qdrant_vector_store.md)) | applied in one order |
 | Qdrant, replicated | unbounded, not stated: a query reads one replica | can diverge across replicas under Qdrant's default `weak` ordering (see below) |
 | Milvus | at most `common.gracefulTime` (5 s by default) at Bounded, the level of every read; stated | one write-ahead log order |
