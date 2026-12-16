@@ -1166,6 +1166,31 @@ async def test_a_first_pass_that_failed_is_covered_by_the_second(sqlalchemy_engi
 
 
 @pytest.mark.asyncio
+async def test_second_passes_ended_in_any_order_delete_each_tombstone(
+    sqlalchemy_engine,
+):
+    store = await _store(sqlalchemy_engine)
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    records = await partition.add([_ingot() for _ in range(3)])
+    await partition.delete([record.ingot.ingot_uuid for record in records])
+    first_passes = await _claim_some(store, "memory")
+    await first_passes.progress([record.incarnation_uuid for record in records])
+    await _make_claimable(store, second_passes=True)
+
+    second_passes = await _claim_some(store, "memory")
+    assert [job.second_pass for job in second_passes.delete_jobs] == [True] * 3
+    first, second, third = (job.incarnation_uuid for job in second_passes.delete_jobs)
+    # The position stays before the first deletion until its pass ends, so
+    # the passes ended before it leave their tombstones until then.
+    await second_passes.complete([third])
+    await second_passes.complete([second])
+    assert await _tombstones(store) == 3
+    await second_passes.complete([first])
+    assert await _tombstones(store) == 0
+
+
+@pytest.mark.asyncio
 async def test_a_tombstone_stays_while_a_failed_second_pass_owes_it(
     sqlalchemy_engine,
 ):

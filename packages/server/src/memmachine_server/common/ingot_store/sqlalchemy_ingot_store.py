@@ -1170,8 +1170,13 @@ class _SQLAlchemyJobBatch(JobBatch):
         # window past the position holds no failures, which are at or behind
         # it.
         cleared = sorted(item.seq for item in done if item.source != _WINDOW)
+        # Every second pass the batch has ended, in this call or an earlier
+        # one: the position moves past a tombstone only once those before it
+        # have ended, which may be in a later call than its own.
         passed = {
-            item.seq for item in done if item.kind == _DELETE and item.second_pass
+            item.seq
+            for incarnation_uuid, item in self.items.items()
+            if incarnation_uuid in ended and item.kind == _DELETE and item.second_pass
         }
         values = self._position_values(ended, failed, done, cleared, released=released)
         async with (
