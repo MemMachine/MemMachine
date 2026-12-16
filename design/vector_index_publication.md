@@ -37,9 +37,9 @@ including after a process crash or a power failure.
 
 Both assume a storage device that completes the flushes it reports, and a file
 system that renames atomically and writes a rename when the rename is flushed.
-FAT32 is not such a file system. [Effects of crashes and power
-failures](#effects-of-crashes-and-power-failures) covers FAT32, and a device
-that loses a flushed write while keeping a later one.
+FAT32 on Linux and on Windows is not such a file system. [Effects of crashes
+and power failures](#effects-of-crashes-and-power-failures) covers FAT32 and a
+device that loses a flushed write while keeping a later one.
 
 ## Publication steps
 
@@ -102,13 +102,14 @@ the helper fails the save if the descriptor and the temp path name different
 files. Windows refuses that rename while the descriptor is open, which also
 fails the save.
 
-On macOS, `fsync` returns once the data reaches the drive, which may hold it
-in a volatile cache and write later data first. The helper calls `fcntl` with
-`F_FULLFSYNC`, which asks the drive to empty that cache, and fails the save if
-the call fails. SQLite falls back to `fsync` when `F_FULLFSYNC` fails. The
-helper does not fall back, because after `fsync` alone the drive can still
-write the rename before the data, which the flush exists to prevent. Failing
-on every error also avoids deciding which error numbers mean "unsupported".
+On macOS, `fsync` returns once the data reaches the storage device, which may
+hold it in a volatile cache and write later data first. The helper calls
+`fcntl` with `F_FULLFSYNC`, which asks the device to empty that cache, and
+fails the save if the call fails. SQLite falls back to `fsync` when
+`F_FULLFSYNC` fails. The helper does not fall back, because after `fsync`
+alone the device can still write the rename before the data, which the flush
+exists to prevent. Failing on every error also avoids deciding which error
+numbers mean "unsupported".
 
 ### The flush after the rename
 
@@ -169,20 +170,20 @@ workflow](https://github.com/MemMachine/MemMachine/pull/1460#issuecomment-771770
   what the file system had written to the disk, not what it still cached. Each
   copy was later attached as a disk of its own, which Windows mounted the same
   way it mounts a disk after a power failure.
-- **macOS** 26.5 (Darwin 25.5), on APFS, HFS+, exFAT, and FAT32. The method
-  was the same, with a clone of the disk image as the copy.
+- **macOS** 26.5 and 26.7, on APFS, HFS+, exFAT, and FAT32. The method was the
+  same, with a clone of the disk image as the copy.
 - **Linux** 7.0, on ext4, XFS, btrfs, exFAT, and FAT32. The virtual disk
-  recorded every write and every flush. It was then rebuilt and mounted for
-  each of them, as a power failure there could leave it: with the writes
-  before the last completed flush, with every write so far, and with the
+  recorded every write and every flush. It was then rebuilt and mounted as a
+  power failure could leave it: after each flush with the writes before it,
+  after each write with every write so far, and at random points with the
   flushed writes and a random part of the later ones.
 
 On Windows, the sequences that end without a flush or a write-through lost
-their change in every trial. On macOS, leaving out a flush lost the change on
-APFS and HFS+ and not on exFAT and FAT32, so the macOS results show nothing
-about exFAT and FAT32. A write issued while a copy runs can be in the copy, so
-a copy can hold a change that a power failure at the end of the sequence would
-lose. No test shows that a physical drive completes a flush.
+their change in every trial. On macOS, a rename with no flush after it was
+lost in every trial on APFS and HFS+, and in some trials on exFAT and FAT32. A
+write issued while a copy runs can be in the copy, so a copy can hold a change
+that a power failure at the end of the sequence would lose. No test shows that
+a physical drive completes a flush.
 
 The helper was also run in the store's own sequence: a commit to SQLite, the
 publication, and the commit that trims the log. The table gives what a restart
@@ -193,15 +194,16 @@ found:
 | ext4, XFS, and btrfs on Linux | new index | opened in every trial |
 | NTFS on Windows | new index | opened in every trial |
 | exFAT on Linux and Windows | new index | did not open in a few trials |
-| APFS and HFS+ on macOS | new index | did not open right after a commit |
-| FAT32 on Linux and Windows | unreadable or empty | did not open in many trials |
+| APFS and HFS+ on macOS | new index | did not open in nearly every copy taken right after a commit |
+| exFAT and FAT32 on macOS | new index | opened in every trial |
+| FAT32 on Linux and Windows | unreadable | did not open in many trials |
 
-On FAT32 on Windows, a publication without a commit before it left the new
-index; with a commit before it, no copy taken when the save returned had both
-an index and a database that could be used. Where the database did not open,
-the index was not examined. The macOS failures come from SQLite's default
-there, a plain `fsync`: with SQLite's `fullfsync` on, the database opened in
-every trial ([#2066](https://github.com/MemMachine/MemMachine/issues/2066)).
+Where the database did not open, the index was not examined. On FAT32 on
+Windows, a publication without a commit before it left the new index, and the
+index was unreadable with a commit before it. The macOS failures come from
+SQLite's default there, a plain `fsync`: with SQLite's `fullfsync` on, the
+database opened in every trial
+([#2066](https://github.com/MemMachine/MemMachine/issues/2066)).
 
 ## Save, trim, and directory creation
 
@@ -236,13 +238,13 @@ writes a rename when the rename is flushed.** The index is flushed before
 `save` returns, and the trim is issued after that, so the vector of every
 record is in the saved index or in the log. After a power failure SQLite can
 roll back the transaction it committed last. The store uses SQLite's default
-journal mode, in which a commit deletes the rollback journal, and SQLite
-flushes the directory after that deletion if `synchronous` is `EXTRA`, which
-the store does not set. If the rolled-back transaction is the one that trims
-the log, the log still holds the operations the saved index holds, and replay
-applies them again with the same result. If that save was the partition's
-first, the partition is not marked saved, so it starts from an empty index and
-replays the log.
+journal mode, in which a commit deletes the rollback journal. On Linux and
+macOS, SQLite flushes the directory after that deletion if `synchronous` is
+`EXTRA`, which the store does not set. If the rolled-back transaction is the
+one that trims the log, the log still holds the operations the saved index
+holds, and replay applies them again with the same result. If that save was
+the partition's first, the partition is not marked saved, so it starts from an
+empty index and replays the log.
 
 **A device that loses a flushed write while keeping a later one can revert a
 publication after its trim.**
@@ -267,12 +269,13 @@ it.
 database.** In the simulated power loss on Windows, a temp file was flushed
 and renamed over the index, and a file in another directory was then rewritten
 and flushed before any flush of the renamed file. The index was unreadable in
-every trial. On Linux, the index was unreadable or empty even after the save
-returned. If the partition was already marked saved, loading that index raises
-`IndexLoadError`, in `startup` or in `get_partition`. SQLite fails in the same
-conditions: it commits by deleting its rollback journal, and when a file in
-another directory was flushed after a commit, the database did not open in any
-trial on Windows or on Linux.
+every trial. The index could also be unreadable after the save returned: on
+Linux, and on Windows after a commit to SQLite. If the partition was already
+marked saved, loading that index raises `IndexLoadError`, in `startup` or in
+`get_partition`. SQLite can fail there too: it commits by deleting its
+rollback journal, and when an existing file in another directory was rewritten
+and flushed after a commit, the database did not open in any trial on Windows
+or on Linux.
 
 **A temp file left by an interrupted save** stays on disk if the partition is
 dropped before its next load or save.
@@ -311,9 +314,9 @@ on every save. hnswlib and USearch write the whole index on every save
 already; an engine that saves incrementally into one file could no longer do
 so.
 
-Numbered files would add nothing on FAT32, where the store's database fails in
-the same conditions as the index. Saving into a numbered file flushes a file
-in another directory right after a commit, and that left a database that did
+Numbered files would not make the store safe on FAT32. They kept a usable
+index there in the simulated power loss, but the store's database can fail in
+the same conditions: after a commit and the flush of a numbered file, it did
 not open in some trials on Windows and on Linux. On a device that loses a
 flushed write while keeping a later one, they would recover the index, but
 SQLite itself can be corrupted there. Protecting the index against a failure
