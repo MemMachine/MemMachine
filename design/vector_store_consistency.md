@@ -90,9 +90,10 @@ feature's changed properties, was rejected:
 of what the callers' own stores hold, only as fresh as the store's reads,
 and an invitation to treat them as the record; no caller needs them. Each
 caller resolves a hit through the store that owns the mapping: event
-memory through the segment store's derivative link rows, semantic memory
-through the feature row's `vector_uuid` column. Properties are still
-stored and filtered on.
+memory through the derivative link rows of the [segment
+store](segment_store_shared_tables.md#design), semantic memory through the
+feature row's `vector_uuid` column. Properties are still stored and filtered
+on.
 
 **Every read of a store runs at one level.** On Milvus that is Milvus's
 default, Bounded, for searches and for the purge's listing alike; the purge is
