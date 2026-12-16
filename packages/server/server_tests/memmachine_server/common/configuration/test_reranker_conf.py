@@ -209,6 +209,131 @@ def test_missing_required_field_in_bedrock_reranker():
     assert "aws_secret_access_key" in str(exc_info.value)
 
 
+KEY_VARIABLE = "MEMMACHINE_RERANKER_CONF_TEST_KEY"
+SECRET_VARIABLE = "MEMMACHINE_RERANKER_CONF_TEST_SECRET"
+EMPTY_VARIABLE = "MEMMACHINE_RERANKER_CONF_TEST_EMPTY"
+UNSET_VARIABLE = "MEMMACHINE_RERANKER_CONF_TEST_UNSET"
+
+
+@pytest.fixture
+def key_environment(monkeypatch):
+    monkeypatch.setenv(KEY_VARIABLE, "key-from-env")
+    monkeypatch.setenv(SECRET_VARIABLE, "secret-from-env")
+    monkeypatch.setenv(EMPTY_VARIABLE, "")
+    monkeypatch.delenv(UNSET_VARIABLE, raising=False)
+
+
+@pytest.mark.parametrize(
+    ("written", "expected"),
+    [
+        (f"${KEY_VARIABLE}", "key-from-env"),
+        (f"${{{KEY_VARIABLE}}}", "key-from-env"),
+        (f"prefix-${{{KEY_VARIABLE}}}", "prefix-key-from-env"),
+        ("plain-key", "plain-key"),
+        (f"${{{EMPTY_VARIABLE}}}", ""),
+        (f"${UNSET_VARIABLE}", f"${UNSET_VARIABLE}"),
+        (f"${{{UNSET_VARIABLE}}}", f"${{{UNSET_VARIABLE}}}"),
+    ],
+)
+def test_cohere_key_resolves_environment_variables(key_environment, written, expected):
+    conf = CohereRerankerConf(cohere_key=SecretStr(written))
+    assert conf.cohere_key == SecretStr(expected)
+
+
+def test_cohere_key_accepts_null():
+    conf = CohereRerankerConf(cohere_key=None)
+    assert conf.cohere_key is None
+
+
+@pytest.mark.parametrize(
+    ("conf_class", "config"),
+    [
+        (CohereRerankerConf, {"cohere_key": 12345}),
+        (
+            AmazonBedrockRerankerConf,
+            {
+                "region": "us-west-2",
+                "model_id": "amazon.rerank-v1:0",
+                "aws_access_key_id": 12345,
+                "aws_secret_access_key": "secret-key",
+            },
+        ),
+    ],
+)
+def test_reranker_keys_reject_non_string(conf_class, config):
+    with pytest.raises(ValidationError, match="should be a valid string"):
+        conf_class.model_validate(config)
+
+
+@pytest.mark.parametrize(
+    "field_name",
+    ["aws_access_key_id", "aws_secret_access_key", "aws_session_token"],
+)
+@pytest.mark.parametrize(
+    ("written", "expected"),
+    [
+        (f"${SECRET_VARIABLE}", "secret-from-env"),
+        (f"${{{SECRET_VARIABLE}}}", "secret-from-env"),
+        ("plain-secret", "plain-secret"),
+        (f"${UNSET_VARIABLE}", f"${UNSET_VARIABLE}"),
+    ],
+)
+def test_bedrock_reranker_credentials_resolve_environment_variables(
+    key_environment, field_name, written, expected
+):
+    config = {
+        "region": "us-west-2",
+        "model_id": "amazon.rerank-v1:0",
+        "aws_access_key_id": "key-id",
+        "aws_secret_access_key": "secret-key",
+        field_name: written,
+    }
+    conf = AmazonBedrockRerankerConf.model_validate(config)
+    assert getattr(conf, field_name) == SecretStr(expected)
+
+
+def test_bedrock_reranker_credentials_accept_null():
+    conf = AmazonBedrockRerankerConf.model_validate(
+        {
+            "region": "us-west-2",
+            "model_id": "amazon.rerank-v1:0",
+            "aws_access_key_id": None,
+            "aws_secret_access_key": None,
+            "aws_session_token": None,
+        }
+    )
+    assert conf.aws_access_key_id is None
+    assert conf.aws_secret_access_key is None
+    assert conf.aws_session_token is None
+
+
+def test_reranker_keys_resolve_environment_variables_from_yaml(key_environment):
+    conf = RerankersConf.parse(
+        yaml.safe_load(
+            f"""
+rerankers:
+  cohere_reranker_id:
+    provider: cohere
+    config:
+      cohere_key: "${{{KEY_VARIABLE}}}"
+      base_url: https://rerank.example.com
+  aws_reranker_id:
+    provider: amazon-bedrock
+    config:
+      region: us-west-2
+      model_id: amazon.rerank-v1:0
+      aws_access_key_id: ${KEY_VARIABLE}
+      aws_secret_access_key: ${{{SECRET_VARIABLE}}}
+"""
+        )
+    )
+    assert conf.cohere["cohere_reranker_id"].cohere_key == SecretStr("key-from-env")
+    bedrock = conf.amazon_bedrock["aws_reranker_id"]
+    assert bedrock.aws_access_key_id == SecretStr("key-from-env")
+    assert bedrock.aws_secret_access_key == SecretStr("secret-from-env")
+    assert bedrock.aws_session_token is None
+
+
 def test_invalid_cohere_base_url():
     with pytest.raises(ValidationError, match="Invalid base URL"):
         CohereRerankerConf(

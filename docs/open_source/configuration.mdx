@@ -324,6 +324,8 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
   <Accordion title="Resources">
     This section centralizes the definitions of various external resources, which can then be referenced by ID in other parts of the configuration. 
 
+    A secret setting, such as `password`, `api_key`, `token`, `cohere_key`, or an AWS credential, can name an environment variable instead of holding the value: write `$NAME` or `${NAME}`, and the server reads the variable when it loads the file. A reference to a variable that isn't set is kept as written.
+
     ### Databases
     Defines connections to various database backends. Relational and graph
     databases store structured memory data; VectorStore providers such as

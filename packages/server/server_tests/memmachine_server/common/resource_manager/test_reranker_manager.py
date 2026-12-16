@@ -89,7 +89,7 @@ class FakeEmbedder(Embedder):
 
 
 class FakeEmbedderFactory:
-    async def get_embedder(self, _: str) -> Embedder:
+    async def get_embedder(self, name: str) -> Embedder:
         return FakeEmbedder()
 
 
@@ -206,6 +206,39 @@ async def test_build_cohere_reranker_omits_base_url_when_not_configured(monkeypa
 
     assert isinstance(reranker, CohereReranker)
     assert captured_kwargs == {"api_key": "test-cohere-key"}
+
+
+@pytest.mark.asyncio
+async def test_build_cohere_reranker_passes_key_from_environment(monkeypatch):
+    cohere = pytest.importorskip("cohere", reason="needs the cohere extra")
+    from memmachine_server.common.reranker.cohere_reranker import CohereReranker
+
+    captured_kwargs = {}
+    fake_client = AsyncMock(spec=cohere.AsyncClientV2)
+
+    def fake_client_v2(**kwargs):
+        captured_kwargs.update(kwargs)
+        return fake_client
+
+    monkeypatch.setattr("cohere.AsyncClientV2", fake_client_v2)
+    monkeypatch.setenv("MEMMACHINE_RERANKER_MANAGER_TEST_KEY", "key-from-env")
+
+    conf = RerankersConf(
+        cohere={
+            "cohere_reranker_id": CohereRerankerConf(
+                cohere_key=SecretStr("${MEMMACHINE_RERANKER_MANAGER_TEST_KEY}"),
+            ),
+        },
+    )
+    reranker_manager = RerankerManager(
+        conf=conf,
+        embedder_factory=FakeEmbedderFactory(),
+    )
+
+    reranker = await reranker_manager.get_reranker("cohere_reranker_id")
+
+    assert isinstance(reranker, CohereReranker)
+    assert captured_kwargs == {"api_key": "key-from-env"}
 
 
 @pytest.mark.asyncio
@@ -459,6 +492,51 @@ async def test_amazon_bedrock_rerankers(reranker_manager):
     assert reranker_manager.has_reranker("aws_reranker_id")
     reranker = reranker_manager.get_reranker("aws_reranker_id")
     assert reranker is not None
+
+
+@pytest.mark.asyncio
+async def test_build_amazon_bedrock_reranker_passes_credentials_from_environment(
+    monkeypatch,
+):
+    pytest.importorskip("boto3", reason="needs the bedrock extra")
+
+    captured_kwargs = {}
+
+    def fake_boto3_client(service_name, **kwargs):
+        captured_kwargs.update(kwargs)
+        return SimpleNamespace()
+
+    monkeypatch.setattr("boto3.client", fake_boto3_client)
+    monkeypatch.setenv("MEMMACHINE_RERANKER_MANAGER_TEST_KEY_ID", "key-id-from-env")
+    monkeypatch.setenv("MEMMACHINE_RERANKER_MANAGER_TEST_SECRET", "secret-from-env")
+    monkeypatch.setenv("MEMMACHINE_RERANKER_MANAGER_TEST_TOKEN", "token-from-env")
+
+    conf = RerankersConf(
+        amazon_bedrock={
+            "aws_reranker_id": AmazonBedrockRerankerConf(
+                model_id="amazon.rerank-v1:0",
+                region="us-west-2",
+                aws_access_key_id=SecretStr("$MEMMACHINE_RERANKER_MANAGER_TEST_KEY_ID"),
+                aws_secret_access_key=SecretStr(
+                    "${MEMMACHINE_RERANKER_MANAGER_TEST_SECRET}"
+                ),
+                aws_session_token=SecretStr("$MEMMACHINE_RERANKER_MANAGER_TEST_TOKEN"),
+            ),
+        },
+    )
+    reranker_manager = RerankerManager(
+        conf=conf,
+        embedder_factory=FakeEmbedderFactory(),
+    )
+
+    await reranker_manager.get_reranker("aws_reranker_id")
+
+    assert captured_kwargs == {
+        "region_name": "us-west-2",
+        "aws_access_key_id": "key-id-from-env",
+        "aws_secret_access_key": "secret-from-env",
+        "aws_session_token": "token-from-env",
+    }
 
 
 @pytest.mark.asyncio
