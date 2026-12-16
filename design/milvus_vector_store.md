@@ -83,12 +83,16 @@ Measured (Milvus 2.6.24, 4 CPUs / 5 GB; 200 tenants: 1 of 50,000, 10 of 5,000,
 
 | | Shared (partition key + isolation) | One collection per tenant |
 |---|---|---|
-| Setup (create, insert, index, load) | 15 s wall, 28 CPU-s | 841 s wall, 155 CPU-s |
-| Memory after load | 0.78 GB | 0.92 GB (about 0.7 MB more per collection) |
+| Setup (create, insert, index, load) | 18 s wall, 30 CPU-s | 839 s wall, 167 CPU-s |
+| Memory after load | 0.83 GB | 0.98 GB (about 0.7 MB more per collection) |
 | Admitting a tenant | a registry row; nothing in Milvus | 2.0 s: create, index, load an empty collection |
-| Recall@10 (50k / 5k / 1k / 100-row tenants) | 1.00 / 0.95 / 0.96 / 1.00 | 1.00 / 0.94 / 1.00 / 1.00 |
-| Search p50 (same classes) | 2.1 / 1.2 / 1.1 / 1.2 ms | 3.4 / 1.3 / 1.5 / 1.4 ms |
-| 4-client throughput | 2,794/s | 3,041/s |
+| Recall@10 (50k / 5k / 1k / 100-row tenants) | 1.00 / 0.985 / 0.997 / 1.00 | 1.00 / 0.983 / 1.00 / 1.00 |
+| Search p50 (same classes) | 2.4 / 1.6 / 1.2 / 1.2 ms | 1.8 / 1.1 / 1.0 / 0.9 ms |
+| 4-client throughput | 3,007/s | 2,982/s |
+
+A search of a tenant's own collection took 0.2 to 0.6 ms less at the median, and
+throughput with 4 clients was equal. The costs that differ are those of setting
+up and admitting tenants.
 
 The per-tenant collections' 1k-row recall of 1.00 is an artifact: Milvus does
 not index a segment under 1,024 rows, so those tenants were searched exactly.
@@ -174,8 +178,9 @@ deleted partitions of 10k to 1M among live tenants under search, upsert, and
 scroll traffic; 2 CPUs / 4 GB): rounds stayed flat at about 100 ms to the end
 of a 1M purge, with at most a 0.3 s stall for other tenants; one filter-delete
 of 1M points instead stalled every tenant's reads and writes for 2.7-9 s at
-Session consistency. Listing by the partition UUID field took 57-63 ms per round
-of 10,000 against 70-75 ms by primary-key range (1.4M rows, Milvus 2.6.24).
+Session consistency. Listing by the partition UUID field took 88-106 ms per
+round of 10,000 against 91 ms by primary-key range, at 16-26% less server CPU
+(1.4M rows, Milvus 2.6.24, rounds 1 s apart).
 
 The listing reads at Bounded, like every other read, and is correct there: a
 Bounded read is at most `common.gracefulTime` (5 s by default) behind, far

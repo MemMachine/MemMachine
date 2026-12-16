@@ -81,9 +81,10 @@ always by scoping the id.
 - **A conditional upsert on Qdrant** (`update_filter` on the writer's
   partition UUID, first write wins). It keeps partitions from replacing each
   other's points, but a reused UUID's record is dropped without an error, the
-  contract has to keep a uniqueness rule for callers, and single-point writes
-  ran 46% slower. It is Qdrant-specific, while scoping the id works on nearly
-  every backend in the table above.
+  contract has to keep a uniqueness rule for callers, and 8 clients writing
+  single points completed about a quarter fewer requests. It is
+  Qdrant-specific, while scoping the id works on nearly every backend in the
+  table above.
 - **Check before writing** (read the id, then write if it is absent or the
   writer's). Not atomic: another partition's write can land between the read
   and the write.
