@@ -1,10 +1,11 @@
 # Health probes
 
 The server answers two probes. `GET /api/v2/live` says whether the process
-answers requests; `GET /api/v2/ready` says whether the stores a default
-request needs answer. This document records what each probe answers, how
-readiness checks stores, which stores can take a server out of service, and
-what readiness does not show.
+answers requests; `GET /api/v2/ready` says whether the server's required
+stores answer (see [Required and optional
+stores](#required-and-optional-stores)). This document records what each probe
+answers, how readiness checks stores, which stores can take a server out of
+service, and what readiness does not show.
 
 ## Probe paths
 
@@ -68,9 +69,10 @@ A *round* checks each of these stores once
 
 ### Required and optional stores
 
-A required store is one a default add or search, one that names no memory
-types, on a new project reaches. From the configuration as MemMachine
-resolved it at startup, that is:
+A required store is a store that a default request on a new project reaches. A
+default request is an add or a search that names no memory types. Under the
+configuration as MemMachine resolved it at startup, with any change that the
+configuration API has made to it since, the required stores are:
 
 1. `session_manager.database` and `episode_store.database`;
 2. the stores of the deployment's long-term memory backend

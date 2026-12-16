@@ -182,12 +182,13 @@ inside the tombstone retention, and waits rather than read staler, so a round
 that lists nothing has found the partition empty. When the query node keeps
 up, a Bounded read waits for nothing, so a round can list entities whose
 deletion by the previous round the node has not applied yet, and delete them
-again. With one purging process and no concurrent writes, the resource
-manager's one-second pause after a busy round left nothing to list again.
-Under concurrent writes the node can apply a delete more than a second late,
-and sweepers in several processes can claim consecutive rounds of one
-partition with no pause between them, so a round can still list entities
-already deleted and delete them again: repeated work, never a wrong result.
+again. With one purging process and no concurrent writes, the one-second pause
+between the rounds of the server's [sweeper](vector_store_purge.md#the-sweeper)
+left nothing to list again. Under concurrent writes the node can apply a delete
+more than a second late, and sweepers in several processes can claim consecutive
+rounds of one partition with no pause between them, so a round can still list
+entities already deleted and delete them again: repeated work, never a wrong
+result.
 Measured with one purger and no writers (Milvus 2.6.24, 4 CPUs / 5 GB; one
 deleted partition of 200,000 entities among 50 live tenants of 2,000, 128
 dimensions; rounds of 10,000 on the async client while 4 tasks search live
