@@ -13,6 +13,7 @@ admits fewer.
 
 from collections.abc import Iterable, Mapping, Sequence
 from itertools import batched
+from pathlib import Path
 from typing import ClassVar, override
 from uuid import UUID
 
@@ -43,9 +44,13 @@ from memmachine_server.common.data_types import (
     SimilarityMetric,
 )
 from memmachine_server.common.filter.filter_parser import FilterExpr
+from memmachine_server.common.schema_migration import (
+    Lineage,
+    upgrade_lineage,
+    validate_lineage,
+)
 from memmachine_server.common.sql import (
     validate_engine_connections,
-    validate_tables,
     write_connection,
     write_session,
 )
@@ -86,6 +91,12 @@ _CATALOG_METADATA = MetaData()
 """The tables the store's partitions share: its recorded schema."""
 
 _STORE_SCHEMA_TABLES = store_schema_tables(_CATALOG_METADATA, "vector_store_sqlite_vec")
+
+SQLITE_VEC_VECTOR_STORE_LINEAGE = Lineage(
+    name="sqlite_vec_vector_store",
+    versions=Path(__file__).parent / "migrations" / "sqlite_vec_vector_store",
+    metadata=_CATALOG_METADATA,
+)
 
 
 class SQLiteVecVectorStorePartition(VectorStorePartition):
@@ -445,8 +456,8 @@ class SQLiteVecVectorStore(VectorStore):
 
     @override
     async def prepare(self) -> None:
+        await upgrade_lineage(self._engine, SQLITE_VEC_VECTOR_STORE_LINEAGE)
         async with write_connection(self._engine) as connection:
-            await connection.run_sync(_CATALOG_METADATA.create_all)
             await record_store_schema(
                 connection,
                 _STORE_SCHEMA_TABLES,
@@ -458,7 +469,7 @@ class SQLiteVecVectorStore(VectorStore):
 
     @override
     async def validate_prepared(self) -> None:
-        await validate_tables(self._engine, _CATALOG_METADATA)
+        await validate_lineage(self._engine, SQLITE_VEC_VECTOR_STORE_LINEAGE)
         await validate_store_schema(
             self._engine,
             _STORE_SCHEMA_TABLES,

@@ -47,9 +47,13 @@ from memmachine_server.common.data_types import (
 )
 from memmachine_server.common.errors import NotPreparedError
 from memmachine_server.common.filter.filter_parser import FilterExpr
+from memmachine_server.common.schema_migration import (
+    Lineage,
+    upgrade_lineage,
+    validate_lineage,
+)
 from memmachine_server.common.sql import (
     validate_engine_connections,
-    validate_tables,
     write_connection,
     write_session,
 )
@@ -164,6 +168,12 @@ class _PendingOperationRow(BaseSQLiteVectorStore):
 
 _STORE_SCHEMA_TABLES = store_schema_tables(
     BaseSQLiteVectorStore.metadata, "vector_store_sqlite"
+)
+
+SQLITE_VECTOR_STORE_LINEAGE = Lineage(
+    name="sqlite_vector_store",
+    versions=Path(__file__).parent / "migrations" / "sqlite_vector_store",
+    metadata=BaseSQLiteVectorStore.metadata,
 )
 
 
@@ -704,8 +714,8 @@ class SQLiteVectorStore(VectorStore):
     async def prepare(self) -> None:
         if self._index_directory is not None:
             self._index_directory.mkdir(parents=True, exist_ok=True)
+        await upgrade_lineage(self._sqlalchemy_engine, SQLITE_VECTOR_STORE_LINEAGE)
         async with write_connection(self._sqlalchemy_engine) as connection:
-            await connection.run_sync(BaseSQLiteVectorStore.metadata.create_all)
             await record_store_schema(
                 connection,
                 _STORE_SCHEMA_TABLES,
@@ -717,7 +727,7 @@ class SQLiteVectorStore(VectorStore):
 
     @override
     async def validate_prepared(self) -> None:
-        await validate_tables(self._sqlalchemy_engine, BaseSQLiteVectorStore.metadata)
+        await validate_lineage(self._sqlalchemy_engine, SQLITE_VECTOR_STORE_LINEAGE)
         await validate_store_schema(
             self._sqlalchemy_engine,
             _STORE_SCHEMA_TABLES,
