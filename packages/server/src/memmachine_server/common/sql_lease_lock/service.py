@@ -178,16 +178,17 @@ class SQLLeaseLockService:
         self._store = SQLLeaseStore(engine)
 
     async def prepare(self) -> None:
-        """Create the service's SQL tables and fencing counter, before `startup`."""
+        """Create the service's SQL tables and fencing counter, or bring them up to date, before `startup`."""
         await self._store.prepare()
 
     async def validate_prepared(self) -> None:
         """
-        Validate that the tables and the fencing counter `prepare` creates exist, changing nothing.
+        Validate that the tables `prepare` creates are up to date and the fencing counter exists, changing nothing.
 
         Raises:
             NotPreparedError:
-                If a table, a column, or the counter is missing.
+                If the tables are missing or at another revision, or the
+                counter is missing.
         """
         await self._store.validate_prepared()
 
