@@ -169,22 +169,24 @@ workflow](https://github.com/MemMachine/MemMachine/pull/1460#issuecomment-771770
   with every write so far, and at random points with the flushed writes and a
   random part of the later ones.
 
-On Windows, the sequences that end without a flush or a write-through lost
-their change in every trial. On macOS, a rename with no flush after it was
-lost in every trial on APFS and HFS+. A write issued while a copy runs can be
-in the copy, so a copy can hold a change that a power failure at the end of
-the sequence would lose. No test shows that a physical drive completes a
-flush.
+In the Windows runs behind the table under [The flush after the
+rename](#the-flush-after-the-rename), the sequences that end without a flush
+or a write-through lost their change in every trial. On macOS, a rename with
+no flush after it was lost in every trial on APFS and HFS+. A write issued
+while a copy runs can be in the copy, so a copy can hold a change that a power
+failure at the end of the sequence would lose. No test shows that a physical
+drive completes a flush.
 
-The helper was also run in the store's own sequence: a commit to SQLite, the
-publication, and the commit that trims the log. The table gives what a restart
-found:
+The helper was also run between SQLite commits in the store's order: a commit,
+the publication, and the commit that trims the log. A script stood in for the
+store: its index was a file of fixed bytes, and a flag in its database stood
+for the operation in the log. The table gives what each copy held:
 
 | File system | Index once the save returned | SQLite database |
 |---|---|---|
 | ext4, XFS, and btrfs on Linux | new index | opened at every point |
 | NTFS on Windows | new index | opened in every trial |
-| APFS and HFS+ on macOS | new index | did not open in nearly every copy taken right after a commit |
+| APFS and HFS+ on macOS | new index | did not open in any copy taken right after a commit |
 
 Where the database did not open, the index was not examined. The sequence
 ended with one more commit, so that the trim would reach the disk. Wherever
@@ -262,7 +264,7 @@ the partition's first, the partition is not marked saved, so it starts from an
 empty index and replays the log.
 
 **A device that loses a flushed write while keeping a later one can revert a
-publication after its trim.**
+publication after its trim, or publish an incomplete index.**
 
 - A partition whose index reverts to an earlier one keeps all its records, but
   search cannot find the records whose operations the trim removed until they
@@ -274,6 +276,11 @@ publication after its trim.**
   has pending operations, `startup` loads the index, and the error stops the
   whole store from starting. Otherwise, `get_partition`, which opens a
   partition, loads the index and raises the error.
+- A publication whose rename the device kept, while it lost index data
+  flushed before the rename, leaves an incomplete index at `path`. Loading it
+  raises `IndexLoadError` if the file is empty, cut short, or all zeros;
+  hnswlib and USearch each loaded a file with zeros in the middle without an
+  error. The vectors trimmed from the log are stored nowhere else.
 
 Nothing detects an index that reverted to an earlier one. SQLite has the same
 exposure: its documentation lists, as a cause of database corruption, a drive
@@ -282,10 +289,11 @@ it.
 
 **On FAT32 and exFAT, which the contract does not cover, a power failure can
 lose a partition's whole index.** [FAT32 and exFAT](#fat32-and-exfat) gives
-the test results. If the partition was already marked saved, loading an
-unusable index raises `IndexLoadError`, in `startup` or in `get_partition`, so
-the partition cannot be opened. The vectors trimmed from the log are stored
-nowhere else.
+the test results. If the partition was already marked saved, loading an index
+that is empty or holds only zeros raises `IndexLoadError`, in `startup` or in
+`get_partition`, so the partition cannot be opened. No test loaded an
+unreadable index through an engine. The vectors trimmed from the log are
+stored nowhere else.
 
 **A temp file left by an interrupted save** stays on disk if the partition is
 dropped before its next load or save.
