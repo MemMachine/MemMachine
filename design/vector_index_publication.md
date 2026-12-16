@@ -134,10 +134,11 @@ volume. A save renames within one volume. The flush of the renamed file was
 therefore tested by simulating power loss ([the script and its
 workflow](https://github.com/MemMachine/MemMachine/pull/1460#issuecomment-7717704726)):
 
-- A file system was created on a virtual disk and a sequence of file
-  operations ran on it. Every block of the disk was then copied through the
-  raw disk device, which sits below the file system and its cache, so the copy
-  held what the file system had written to the disk, not what it still cached.
+- A file system was created on a virtual disk, and the sequences of file
+  operations ran on it one after another. After each sequence, every block of
+  the disk was copied through the raw disk device, which sits below the file
+  system and its cache, so the copy held what the file system had written to
+  the disk, not what it still cached.
 - Each copy was later attached as a disk of its own, which Windows mounted the
   same way it mounts a disk after a power failure, and its files were compared
   with what the sequence wrote.
@@ -176,10 +177,10 @@ wrote the rename on all three file systems. The helper flushes the renamed
 file because that needs no call beyond those it already makes.
 
 A write issued while a copy runs can be in the copy, so a copy can hold a
-change that a power failure at the end of the sequence would lose. Every
-control sequence's change was absent from every copy, so no such write carried
-one. A copy does not show that a physical drive completes a flush, and the
-results apply to the two Windows builds above.
+change that a power failure at the end of the sequence would lose. No control
+sequence's change was in its copy, so no such write carried a control
+sequence's change. A copy does not show that a physical drive completes a
+flush, and the results apply to the two Windows builds above.
 
 ## Save, trim, and directory creation
 
@@ -195,7 +196,7 @@ index directory. A directory's entry is held by its parent, so on Linux and
 macOS `prepare` flushes each directory it creates and the existing directory
 that holds the topmost of them. Without that, a power failure before the file
 system writes the directories' creation could remove them together with the
-indexes saved into them. On Windows `prepare` flushes nothing, because
+indexes saved into them. On Windows `prepare` flushes no directory, because
 flushing a file also wrote the new directories that hold it: in the simulated
 power loss above, a new file written and flushed inside two new nested
 directories was complete in every trial on NTFS, exFAT, and FAT32, and the
@@ -300,7 +301,7 @@ exposes `save(path)`, so the store cannot put a commit point inside an index
 file.
 
 For index files, the equivalent would be two index files, called slots here,
-plus a generation record in a third file that already exists. A save would
+plus a generation record in a third file created in advance. A save would
 write the inactive slot and flush it, then write the slot's generation and its
 bitwise complement into the record and flush that. A load would take the
 highest generation whose complement matches. This would need no rename after
