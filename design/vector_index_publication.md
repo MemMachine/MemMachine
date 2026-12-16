@@ -309,8 +309,8 @@ highest generation whose complement matches. This would need no rename after
 the slots exist. It would cost twice the index on disk at all times and, like
 numbered index files, a whole-index write on every save, and creating the slot
 files is itself a directory change. On a file system that renames atomically,
-the flushed rename gives the same guarantee and keeps a second copy only while
-a save runs, and the contract still lets an engine save incrementally into one
+the flushed rename gives the same guarantee and needs a second copy while a
+save runs, and the contract still lets an engine save incrementally into one
 file.
 
 ### Vectors in the records table
