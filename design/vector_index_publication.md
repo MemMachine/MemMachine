@@ -197,11 +197,11 @@ found:
 | FAT32 on Linux and Windows | unreadable or empty | did not open in many trials |
 
 On FAT32 on Windows, a publication without a commit before it left the new
-index; after a commit, no copy had both an index and a database that could be
-used. Where the database did not open, the index was not examined. The macOS
-failures come from SQLite's default there, a plain `fsync`: with SQLite's
-`fullfsync` on, the database opened in every trial
-([#2066](https://github.com/MemMachine/MemMachine/issues/2066)).
+index; with a commit before it, no copy taken when the save returned had both
+an index and a database that could be used. Where the database did not open,
+the index was not examined. The macOS failures come from SQLite's default
+there, a plain `fsync`: with SQLite's `fullfsync` on, the database opened in
+every trial ([#2066](https://github.com/MemMachine/MemMachine/issues/2066)).
 
 ## Save, trim, and directory creation
 
