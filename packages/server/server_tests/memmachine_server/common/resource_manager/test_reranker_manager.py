@@ -89,7 +89,7 @@ class FakeEmbedder(Embedder):
 
 
 class FakeEmbedderFactory:
-    async def get_embedder(self, name: str) -> Embedder:
+    async def get_embedder(self, _: str) -> Embedder:
         return FakeEmbedder()
 
 
@@ -232,7 +232,7 @@ async def test_build_cohere_reranker_passes_key_from_environment(monkeypatch):
     )
     reranker_manager = RerankerManager(
         conf=conf,
-        embedder_factory=FakeEmbedderFactory(),
+        embedder_factory=cast(EmbedderFactory, FakeEmbedderFactory()),
     )
 
     reranker = await reranker_manager.get_reranker("cohere_reranker_id")
@@ -526,7 +526,7 @@ async def test_build_amazon_bedrock_reranker_passes_credentials_from_environment
     )
     reranker_manager = RerankerManager(
         conf=conf,
-        embedder_factory=FakeEmbedderFactory(),
+        embedder_factory=cast(EmbedderFactory, FakeEmbedderFactory()),
     )
 
     await reranker_manager.get_reranker("aws_reranker_id")
