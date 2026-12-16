@@ -208,7 +208,6 @@ leave an unusable index or a database that does not open:
 | FAT32 on Windows | unreadable, new index after the trim committed | did not open in many trials |
 | exFAT on Linux | new index | had lost its tables at one point |
 | exFAT on Windows | new index | did not open in a few trials |
-| FAT32 and exFAT on macOS | new index | opened in every trial |
 
 - **The rename is not atomic on Windows.** The temp file was flushed and
   renamed over the index, and another file was flushed before the flush of
@@ -273,10 +272,7 @@ publication after its trim, or publish an incomplete index.**
   every match resolves through it, so the cost is recall: fewer results, never
   a wrong or stale one.
 - A partition whose first publication reverts has no index file while it is
-  marked saved, so loading its index raises `IndexLoadError`. If the partition
-  has pending operations, `startup` loads the index, and the error stops the
-  whole store from starting. Otherwise, `get_partition`, which opens a
-  partition, loads the index and raises the error.
+  marked saved, so loading its index raises `IndexLoadError`.
 - A publication whose rename the device kept, while it lost index data
   flushed before the rename, leaves an incomplete index at `path`. Loading it
   raises `IndexLoadError` if the file is empty, cut short, or all zeros;
@@ -291,13 +287,10 @@ it.
 **On FAT32 and exFAT, which the contract does not cover, a power failure can
 lose a partition's whole index.** [FAT32 and exFAT](#fat32-and-exfat) gives
 the test results. If the partition was already marked saved, loading an index
-that is unreadable, empty, or all zeros raises `IndexLoadError`, in `startup`
-or in `get_partition`, so the partition cannot be opened. On FAT32 on Linux,
-hnswlib and USearch each raised an error for an unreadable index. The vectors
-trimmed from the log are stored nowhere else.
-
-**A temp file left by an interrupted save** stays on disk if the partition is
-dropped before its next load or save.
+that is unreadable, empty, or all zeros raises `IndexLoadError`, so the
+partition cannot be opened. On FAT32 on Linux, hnswlib and USearch each raised
+an error for an unreadable index. The vectors trimmed from the log are stored
+nowhere else.
 
 ## Alternatives considered
 

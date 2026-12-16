@@ -1678,7 +1678,7 @@ class TestIndexFileDurability:
     async def test_a_reverted_publication_costs_search_not_the_record_row(
         self, tmp_path
     ):
-        """After a device reverts the publication that added a record, the record keeps its row, and search omits it.
+        """After a device reverts every publication that held a record, the record keeps its row, and search omits it.
 
         A device that loses a flushed write while keeping a later one can
         revert a publication after the store has deleted the pending
