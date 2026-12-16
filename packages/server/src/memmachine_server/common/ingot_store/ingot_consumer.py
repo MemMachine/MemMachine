@@ -5,7 +5,7 @@ Imports nothing from this package but its data types.
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from uuid import UUID
 
 from .data_types import DeleteJob, IngotRecord
@@ -23,12 +23,9 @@ class IngotConsumer(ABC):
     job's partition may have been deleted, since a partition's jobs run until
     its purge deletes them.
 
-    A method names, in what it returns, each job whose failure it knows to
-    be the job's own, and raises for any other failure. A named job is
-    retried apart from its partition's other jobs, which go on. The jobs of
-    a call that raises are run again later, one at a time at first, before
-    any later job of their partition, so the partition waits until a call
-    returns or the job run alone has had the store's maximum of attempts.
+    A method returns once it is done with every job it was given, and raises
+    otherwise. Each job of a call that raises is run again by itself, apart
+    from its partition's other jobs, which go on.
     """
 
     @abstractmethod
@@ -37,7 +34,7 @@ class IngotConsumer(ABC):
         partition_uuid: UUID,
         records: Sequence[IngotRecord],
         renew: Callable[[], Awaitable[set[UUID]]],
-    ) -> Mapping[UUID, Exception]:
+    ) -> None:
         """
         Process accepted ingots' records into the consumer's own data.
 
@@ -55,23 +52,14 @@ class IngotConsumer(ABC):
                 Renews the batch's claim, and returns the incarnations whose
                 jobs it still holds.
 
-        Returns:
-            Mapping[UUID, Exception]:
-                What processing raised, by incarnation, for each record whose
-                failure is its own; empty when the consumer processed every
-                one.
-
         Raises:
             Exception:
-                If processing failed for a reason that is not one record's
-                own.
+                If the consumer could not process every record.
         """
         raise NotImplementedError
 
     @abstractmethod
-    async def delete(
-        self, partition_uuid: UUID, jobs: Sequence[DeleteJob]
-    ) -> Mapping[UUID, Exception]:
+    async def delete(self, partition_uuid: UUID, jobs: Sequence[DeleteJob]) -> None:
         """
         Remove what the consumer keeps for deleted incarnations, as its own policy decides.
 
@@ -86,13 +74,8 @@ class IngotConsumer(ABC):
                 The delete jobs, each naming a deleted incarnation and its
                 pass.
 
-        Returns:
-            Mapping[UUID, Exception]:
-                What the pass raised, by incarnation, for each job whose
-                failure is its own; empty when the consumer ran every one.
-
         Raises:
             Exception:
-                If the pass failed for a reason that is not one job's own.
+                If the consumer could not run every job.
         """
         raise NotImplementedError

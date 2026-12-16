@@ -99,8 +99,7 @@ class DeleteJob:
             first otherwise.
         attempt (int):
             The claim's attempt number on the job since its last pass, from
-            1: one more than the claims on it since, each of which failed or
-            was abandoned.
+            1: one more than the claims on it since, each of which failed.
     """
 
     incarnation_uuid: UUID
@@ -174,6 +173,6 @@ class JobClaimStaleError(Exception):
         super().__init__(
             f"The claim of consumer {consumer_name!r} no longer holds the jobs of "
             f"{len(self.incarnation_uuids)} incarnations in partition "
-            f"{partition_uuid}: another claim took them after the lease and "
-            "backoff, the claim ended them already, or a deletion deleted them"
+            f"{partition_uuid}: another claim took their partition after the "
+            "lease, the claim ended them already, or a deletion deleted them"
         )
