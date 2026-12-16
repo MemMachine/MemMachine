@@ -1011,8 +1011,8 @@ class SQLAlchemySegmentStore(SegmentStore):
         # commits, or a raise rolls the whole call back, cursor included, so
         # a call that fails on contention is safe to repeat. Purgers of one
         # partition serialize on the partition row's lock, so each reads the
-        # cursor its predecessor committed; on SQLite, which drops locking
-        # clauses, the call holds the write lock from BEGIN.
+        # cursor its predecessor committed; on SQLite, for which SQLAlchemy
+        # omits locking clauses, the call holds the write lock from BEGIN.
         async with (
             self._tracker("purge_partition"),
             write_connection(self._engine) as connection,

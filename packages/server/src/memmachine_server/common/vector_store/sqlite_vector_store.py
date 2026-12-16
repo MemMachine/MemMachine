@@ -637,6 +637,8 @@ class SQLiteVectorStore(VectorStore):
     declared property is a typed, indexed column of the records table. The
     engine and its index file live in the process that got the partition's
     handle, so one process at a time may use a partition.
+
+    A query reflects every write that returned before the query began.
     """
 
     def __init__(self, params: SQLiteVectorStoreParams) -> None:
