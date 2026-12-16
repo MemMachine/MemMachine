@@ -142,15 +142,16 @@ throughput unchanged.
 
 ## The composite key
 
-The partition UUID is in the primary key because Milvus's upsert deletes by
-primary key in every partition (`AllPartitionsID`) before inserting: with the
-bare record UUID as the key, one partition's upsert would delete another
-partition's record of the same UUID. With the composite key, two partitions'
-records of one UUID are two entities, and a reused UUID's record is stored,
-which meets the [isolation](vector_store_isolation.md) guarantee. The
+The partition UUID is in the primary key because Milvus's upsert inserts an
+entity and deletes every entity that the native collection already holds under
+the same primary key, whatever its partition key (`AllPartitionsID`): with the
+bare record UUID as the primary key, one partition's upsert would delete
+another partition's record of the same UUID. With the composite key, two
+partitions' records of one UUID are two entities, and a reused UUID's record is
+stored, which meets the [isolation](vector_store_isolation.md) guarantee. The
 record UUID is also kept in its own field, which a search returns. Measured
-against bare keys (Milvus 2.6.24, 4 CPUs / 5 GB; 1.3M rows: 1,000 tenants
-of 1,000 and 3 dead tenants of 100,000; one run):
+against bare keys (Milvus 2.6.24, 4 CPUs / 5 GB; 1.3M rows: 1,000 tenants of
+1,000 and 3 dead tenants of 100,000; one run):
 
 | p50 | Composite key | Bare key | Bare, filtered on partition UUID |
 |---|---|---|---|
