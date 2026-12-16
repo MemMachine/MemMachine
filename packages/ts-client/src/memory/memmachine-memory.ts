@@ -32,6 +32,7 @@ import type {
  *
  * async function run() {
  *   const client = new MemMachineClient({ api_key: 'your_api_key' })
+ *   // The project must exist before memories are added to it: project.create() creates it
  *   const project = client.project({ org_id: 'your_org_id', project_id: 'your_project_id' })
  *   const memory = project.memory()
  *

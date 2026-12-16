@@ -47,7 +47,7 @@ class MemMachineClient:
             base_url="http://localhost:8080"
         )
 
-        # Create a project (optional, project is auto-created on first use)
+        # Create a project; it must exist before memories are added to it
         project = client.create_project(
             org_id="my_org",
             project_id="my_project",
@@ -571,9 +571,10 @@ class MemMachineClient:
 
         Requests `/api/v2/ready`, which checks the databases the server's
         memory configuration uses. A required database is one that creating a
-        project, or a default add or search on it, reaches; the server answers
-        503 only when one of those fails, and 200 with status `degraded` when only an
-        optional one does.
+        project uses, or that an add or search uses when it names no memory
+        types and its project has the default configuration. The server answers
+        503 only when a required database fails, and 200 with status `degraded`
+        when only an optional one does.
 
         The URL is fixed when the client is created: setting `base_url`
         afterwards does not move the health check to the new server.

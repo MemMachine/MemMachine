@@ -17,15 +17,16 @@ export async function basic() {
   const project = client.project({ org_id: 'my_org', project_id: 'my_project' })
   const memory = project.memory()
 
-  // Create the project before the first write, and accept that it already
-  // exists: the example never relies on a write creating it.
+  // The project must exist before memories are added to it. A 409 means it
+  // exists with another configuration, or another request is creating or
+  // deleting it.
   console.log('Creating project...')
   try {
     await project.create()
     console.log('Project created.')
   } catch (error) {
     if (error instanceof MemMachineAPIError && error.message.includes('status code 409')) {
-      console.log('Project already exists.')
+      console.log(error.message)
     } else {
       handleError(error, 'Creating project')
       return

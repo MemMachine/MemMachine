@@ -275,7 +275,7 @@ async def test_list_target_memories_other_fields_still_passed():
 
 
 @pytest.mark.asyncio
-async def test_the_default_project_is_the_one_a_request_naming_none_goes_to():
+async def test_the_default_project_is_the_project_a_request_without_ids_uses():
     spec = SearchMemoriesSpec.model_validate({"query": "anything"})
     memmachine = AsyncMock()
 
@@ -287,8 +287,7 @@ async def test_the_default_project_is_the_one_a_request_naming_none_goes_to():
 
 
 @pytest.mark.asyncio
-async def test_a_failure_to_create_the_default_project_is_logged(caplog):
-    """The server starts and serves its other projects."""
+async def test_a_failure_to_create_the_default_project_is_logged_and_not_raised(caplog):
     memmachine = AsyncMock()
     memmachine.ensure_session.side_effect = ConnectionError("store unreachable")
 

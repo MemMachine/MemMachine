@@ -305,9 +305,8 @@ def main() -> None:
                 """Initialize resources and run MCP server in the same event loop."""
                 install_sigusr1_handler()
                 try:
-                    # The same startup as the HTTP servers: the tools read the
-                    # module-level MemMachine, which only this call sets and
-                    # starts, and the default project is created here too.
+                    # The MCP tools use the module-level MemMachine, which this
+                    # call sets and starts.
                     await init_global_memory()
                     await mcp.run_stdio_async()
                 finally:

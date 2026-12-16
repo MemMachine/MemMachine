@@ -623,8 +623,8 @@ class MigrationHack:
         """Load conversations and add them to MemMachine"""
         org = self.org_id or "universal"
         proj = self.project_id or "universal"
-        # Adding memories to a project does not create it. A dry run needs the
-        # project only to configure its short-term memory.
+        # The project must exist before memories are added to it or its
+        # short-term memory is configured. A dry run adds no memories.
         if self.disable_stm_summary or not self.dry_run:
             self.rest_client.ensure_project(org, proj)
 

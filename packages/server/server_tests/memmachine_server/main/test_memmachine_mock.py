@@ -865,7 +865,6 @@ async def test_add_episodes_dispatches_same_id_to_all_backends(
     episodic_session = AsyncMock()
     episodic_manager = MagicMock()
     episodic_manager.open_episodic_memory.return_value = _async_cm(episodic_session)
-    episodic_manager.open_episodic_memory.return_value = _async_cm(episodic_session)
     patched_resource_manager.get_episodic_memory_manager = AsyncMock(
         return_value=episodic_manager
     )
@@ -1722,7 +1721,6 @@ async def test_a_store_failure_while_creating_a_session_raises_the_stores_error(
 async def test_a_deployment_without_episodic_memory_refuses_episodic_requests(
     minimal_conf, patched_resource_manager, partition_registry
 ):
-    """The deployment's setting wins over the one stored with the session."""
     minimal_conf.episodic_memory.enabled = False
     machine, _, episodic_manager = _add_episodes_machine(
         minimal_conf, patched_resource_manager
@@ -2131,10 +2129,10 @@ async def test_an_add_writes_under_the_partition_key(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("session_key", ["alpha", "x" * 256])
 @pytest.mark.parametrize("memory_type", list(MemoryType))
-async def test_an_add_to_a_missing_session_writes_and_creates_nothing(
+async def test_an_add_to_a_missing_session_is_refused_before_any_write(
     minimal_conf, patched_resource_manager, partitioned_store, session_key, memory_type
 ):
-    """Whichever memory the add names, and whether or not the registry accepts the session key as a partition name."""
+    """The add is refused for each memory type, and for a session key the registry refuses as a partition name."""
     machine, episode_storage, episodic_manager = _add_episodes_machine(
         minimal_conf, patched_resource_manager
     )
@@ -2179,7 +2177,7 @@ async def test_an_add_to_a_session_deleted_meanwhile_is_not_acknowledged(
 async def test_a_search_of_a_missing_or_pending_session_is_refused(
     minimal_conf, patched_resource_manager, partition_registry, memory_type
 ):
-    """Whichever memory the search names, including semantic memory alone, which holds nothing under the partition key."""
+    """The search is refused for each memory type."""
     semantic_manager = MagicMock()
     patched_resource_manager.get_semantic_session_manager = AsyncMock(
         return_value=semantic_manager
@@ -2222,7 +2220,7 @@ async def test_an_add_to_a_pending_session_raises_partition_pending(
 
 
 @pytest.mark.asyncio
-async def test_ensuring_a_session_that_loses_a_creation_race_returns_at_once(
+async def test_ensuring_a_session_returns_at_once_when_another_creation_wins(
     minimal_conf, patched_resource_manager, partition_registry, monkeypatch
 ):
     monkeypatch.setattr(memmachine_module, "_GET_OR_CREATE_RETRY_DELAY_SECONDS", 3600)
@@ -2356,7 +2354,6 @@ async def test_add_episodes_skips_semantic_memory_when_disabled(
 
     episodic_session = AsyncMock()
     episodic_manager = MagicMock()
-    episodic_manager.open_episodic_memory.return_value = _async_cm(episodic_session)
     episodic_manager.open_episodic_memory.return_value = _async_cm(episodic_session)
     patched_resource_manager.get_episodic_memory_manager = AsyncMock(
         return_value=episodic_manager
