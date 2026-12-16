@@ -74,12 +74,12 @@ disk before the data, and a power failure then leaves `path` naming a file
 whose data never arrived. With the data flushed first, an atomic rename
 leaves `path` naming complete data.
 
-[Simulated power loss](#simulated-power-loss) shows the failure. On Windows, a
-temp file was renamed over an index without this flush, and an unrelated file
-on the volume was then rewritten and flushed. On NTFS the index read back as a
-file of the right length holding only zeros, in every trial. On Linux, the
-same sequence left an empty index file on XFS, while ext4 held the new index
-and btrfs the old one.
+A [simulated power loss](#simulated-power-loss) showed the failure. On
+Windows, a temp file was renamed over an index without this flush, and an
+unrelated file on the volume was then rewritten and flushed. On NTFS the index
+read back as a file of the right length holding only zeros, in every trial. On
+Linux, the same sequence left an empty index file on XFS, while ext4 held the
+new index and btrfs the old one.
 
 With the temp file flushed before the rename, the sequence left the new index
 on NTFS in every trial.
@@ -113,8 +113,8 @@ documents that flushing a file does not ensure its directory entry has reached
 the disk, and that the directory must be flushed for that. On Linux and macOS
 the helper therefore flushes the parent directory, with `fsync` on Linux and
 `F_FULLFSYNC` on macOS, and with the same rule as for the temp file: any error
-fails the save. In the simulated power loss, leaving out this flush lost the
-rename every time on ext4, XFS, and btrfs on Linux, and on APFS and HFS+ on
+fails the save. In the simulated power loss, a rename with no flush after it
+was lost every time on ext4, XFS, and btrfs on Linux, and on APFS and HFS+ on
 macOS. With the flush, all five held the new index every time once the save
 had returned.
 
@@ -218,7 +218,7 @@ leave an unusable index or a database that does not open:
   The flush reported success, and the index was unreadable after it. Repairing
   the file system left the index file empty.
 
-On macOS, as on Windows, the disk was copied only between the steps of a save.
+On macOS, as on Windows, no copy was taken while a step ran.
 
 ## Save, trim, and directory creation
 
@@ -347,7 +347,7 @@ bitwise complement into the record and flush that. A load would take the
 highest generation whose complement matches. This would need no rename after
 the slots exist. It would cost twice the index on disk at all times and, like
 numbered index files, a whole-index write on every save, and creating the slot
-files is itself a directory change. On a file system that renames atomically,
+files is itself a directory change. On a file system the save contract covers,
 the flushed rename gives the same guarantee and needs a second copy while a
 save runs, and the contract still lets an engine save incrementally into one
 file.
