@@ -285,8 +285,9 @@ Measured 2026-10-06 on AC power, against PostgreSQL in a container capped at
   up is a log entry saying that a round never ended.
 - **Batched deletes on Qdrant; one filter-delete on Milvus.** Measured worse;
   see the per-backend documents.
-- **Listing Milvus keys by primary-key range.** Measured no faster, at more
-  server CPU; see the [Milvus](milvus_vector_store.md#purge) document.
+- **Listing Milvus keys by primary-key range.** Measured with no consistent
+  difference in time, at more server CPU; see the
+  [Milvus](milvus_vector_store.md#purge) document.
 - **Hold the claim's transaction across the round**: a row lock on
   PostgreSQL, SQLite's write lock on SQLite. Rejected: SQLite's lock covers the
   whole database file, so every writer to the database would wait out the
@@ -312,8 +313,8 @@ Measured 2026-10-06 on AC power, against PostgreSQL in a container capped at
   partition UUID field, and its rounds stayed flat to the end of a 1M purge,
   where the segment store's batches needed the cursor to avoid stepping over
   every row already purged; listing Milvus keys by primary-key range, which
-  a cursor needs, measured no faster.
-  A cursor would also make the round carry a backend-specific position.
+  a cursor needs, measured with no consistent difference in time. A cursor
+  would also make the round carry a backend-specific position.
 - **A lock service keyed by name.** It locks a key the caller already knows,
   while the claim picks the oldest due tombstone no claim holds, in one
   statement. With the lease in another table, picking and locking become
