@@ -125,20 +125,25 @@ free, too few to hold an arbitrary record UUID's 122 random bits and 4 version
 bits reversibly.
 
 **Why not a conditional upsert.** Qdrant 1.16 added `update_filter`
-(qdrant/qdrant#7006): an upsert filtered on the writer's partition UUID
-leaves another partition's point as it is and skips the writer's point without
-an error. It keeps bare ids, but a reused UUID's record is dropped without an
+(qdrant/qdrant#7006): an upsert filtered on the writer's partition UUID leaves
+another partition's point as it is and skips the writer's point without an
+error. It keeps bare ids, but a reused UUID's record is dropped without an
 error, callers still need a uniqueness rule, and the writer bears its cost
-(measured on Qdrant 1.19.1, same setup):
+(measured on Qdrant 1.19.1 in two runs, same setup; the second run applied the
+filter to derived ids):
 
-| Request | p50 plain -> scoped | Server CPU per point |
-|---|---|---|
-| 1 new point | 1.53 -> 2.23 ms (+46%) | x1.85 |
-| 1 point overwritten | 1.90 -> 2.00 ms (+6%) | x1.23 |
-| 10 points | +12-14% | x1.10-1.20 |
-| 100 points | +4% new, +39% overwrite (noisy) | x1.08 / x1.60 |
-| 1,000 points | +1% new, +12% overwrite | x1.23-1.28 |
-| 8 clients, 1 new point each | 4,384-4,684 -> 3,440-3,554 requests/s (-24%) | x1.10 per request |
+| Request | p50 plain -> scoped, first run | Second run, each round | Server CPU per point, both runs |
+|---|---|---|---|
+| 1 new point | 1.53 -> 2.23 ms (+46%) | +10%, +5% | x0.75-1.85 |
+| 1 point overwritten | 1.90 -> 2.00 ms (+6%) | -14%, +4% | x0.97-1.23 |
+| 10 points | +12-14% | -16%, +4% new; +71%, +7% overwrite | x0.95-1.20 |
+| 100 points | +4% new, +39% overwrite | -4%, +4% new; +8%, +50% overwrite | x0.99-1.08 new, x1.36-1.60 overwrite |
+| 1,000 points | +1% new, +12% overwrite | -2%, +3% new; +16%, +12% overwrite | x0.96-1.53 |
+| 8 clients, 1 new point each | 4,384-4,684 -> 3,440-3,554 requests/s (-24%, over gRPC) | 2,441-2,549 -> 1,553-1,981 requests/s (-27%, over REST) | x1.03-1.21 per request |
+
+Both runs show the cost under concurrent clients and in overwrites of 100
+points or more. For one client, new points and smaller overwrites ranged from
+16% faster to 71% slower from round to round.
 
 ## Filtered-search correctness
 
@@ -178,30 +183,36 @@ Milvus at Bounded gives no more, so a caller relies on neither store to see
 its own writes at once.
 
 **Why the writes wait.** Without `wait`, Qdrant replies once a write is in its
-write-ahead log and applies it from a queue. Measured (Qdrant 1.19.1, 4 CPUs /
-4 GB; each phase on a fresh collection of 100 tenants x 1,000 points of 768
-dimensions in the store's per-tenant layout; two rounds):
+write-ahead log and applies it from a queue. Measured over gRPC with one writer
+process (Qdrant 1.19.1, 4 CPUs / 4 GB; each phase on a fresh collection of 100
+tenants x 1,000 points of 768 dimensions in the store's per-tenant layout; two
+rounds):
 
 | | `wait=True` | `wait=False` |
 |---|---|---|
-| One writer, 1 point: p50 | 1.5-1.7 ms | 0.6 ms |
-| One writer, 10 points: p50 / p99 | 3.4-3.5 / 16-25 ms | 2.6-2.7 / 7-9 ms |
-| One writer, 100 points: p50 / p99 | 23-24 / 88-181 ms | 21-22 / 33-76 ms |
-| 800 points/s in batches of 10 beside 4 searchers: write p50 / p99 | 4.9-5.0 / 119-170 ms | 3.6 / 7-10 ms |
-| The same: search p50 / p99 | 1.6 / 5 ms | 1.7 / 4 ms |
-| 2,400 points/s: write p50 / p99 | 3.7-4.1 / 712-835 ms | 3.5-3.6 / 17 ms, and 3,969 ms in a round with a 4.4 s stall |
-| The same: search p50 / p99 | 4.2 / 17-21 ms | 4.2 / 19-24 ms |
-| Delay until a retrieve sees a write: p99 / max | none | 5-8 / 71-145 ms at 800 points/s; 137-362 / 226-4,847 ms at 2,400 |
+| One writer, 1 point: p50 | 1.4-1.9 ms | 0.7 ms |
+| One writer, 10 points: p50 / p99 | 3.5-4.3 / 17-18 ms | 2.7-3.1 / 7-10 ms |
+| One writer, 100 points: p50 / p99 | 24-26 / 112-154 ms | 22-23 / 58-68 ms |
+| 800 points/s in batches of 10 beside 4 searchers: write p50 / p99 | 4.6-4.8 / 133-191 ms | 3.3-3.4 / 11-14 ms |
+| The same: search p50 / p99 | 1.4-1.5 / 3-5 ms | 1.5 / 4-5 ms |
+| 2,400 points/s: write p50 / p99 | 6.9-10.9 / 760-1,115 ms | 3.4 / 36-54 ms |
+| The same: search p50 / p99 | 2.1-2.2 / 11-13 ms | 2.0 / 8-9 ms |
+| Delay until a retrieve sees a write: p99 / max | none | 8-9 / 14-154 ms at 800 points/s; 126-210 / 280-388 ms at 2,400 |
 
 Not waiting saves a writer about a millisecond at the median and much of its
-tail at load. It changes neither the searches nor the CPU, nor what Qdrant
-sustains: at 2,400 points/s writers stalled with either setting, for up to
-1.3 s with `wait=True` and, in one round, for 4.4 s with `wait=False`. A
-tenant's writes, a few small batches at a time, are well served either way,
-so the store waits. Then the writes Qdrant has accepted but not applied are at
-most the store's writes in flight, each one's wait visible to its caller as
-latency, where without waiting they would build up unseen; and a failure to
-apply reaches the caller.
+tail at load. At 800 points/s it changes neither the searches nor the CPU. At
+2,400 points/s, writers that wait stall. In eight rounds, over gRPC and REST,
+with one writer process and with three, the p99 of a waiting write was 0.5 to
+13.6 s, and waiting writers sent as little as 1,957 of the 2,400 points/s.
+Writers that did not wait kept the rate, and their writes returned within 1.3
+s, except 2 of 115,200 that failed when the server closed the connection.
+Beside waiting writers, 4 searchers completed 5-46% fewer searches than beside
+writers that did not wait. In a separate run, one round without waiting stalled
+for 4.4 s as well. A tenant's writes, a few small batches at a time, are well
+served either way, so the store waits. Then the writes Qdrant has accepted but
+not applied are at most the store's writes in flight, each one's wait visible
+to its caller as latency, where without waiting they would build up unseen; and
+a failure to apply reaches the caller.
 
 **Replicated.** Qdrant's consistency documentation: a write succeeds once
 `write_consistency_factor` replicas (1 by default) apply it; a query reads one

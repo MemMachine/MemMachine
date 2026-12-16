@@ -283,8 +283,10 @@ Measured 2026-10-06 on AC power, against PostgreSQL in a container capped at
   report would also describe, at the later claim's time, an attempt made
   minutes earlier. Counting in the claim needs none of that, and what it gives
   up is a log entry saying that a round never ended.
-- **Batched deletes on Qdrant; one filter-delete on Milvus; listing Milvus
-  keys by primary-key range.** Measured worse; see the per-backend documents.
+- **Batched deletes on Qdrant; one filter-delete on Milvus.** Measured worse;
+  see the per-backend documents.
+- **Listing Milvus keys by primary-key range.** Measured no faster, at more
+  server CPU; see the [Milvus](milvus_vector_store.md#purge) document.
 - **Hold the claim's transaction across the round**: a row lock on
   PostgreSQL, SQLite's write lock on SQLite. Rejected: SQLite's lock covers the
   whole database file, so every writer to the database would wait out the
