@@ -169,10 +169,10 @@ async def _save_partition_index(
     path: Path,
 ) -> None:
     """
-    Save a partition's index to `path` and delete its applied pending operations.
+    Save a partition's index to `path`, mark it saved, and delete its applied pending operations.
 
     If a drop of the partition committed first, this deletes the saved file
-    instead of the pending operations.
+    instead.
     """
     await search_engine.save(path)
 
