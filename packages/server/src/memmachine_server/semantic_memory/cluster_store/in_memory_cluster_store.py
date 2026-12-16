@@ -22,7 +22,7 @@ class InMemoryClusterStateStorage(ClusterStateStorage):
     async def prepare(self) -> None:
         return None
 
-    async def check_schema(self) -> None:
+    async def validate_prepared(self) -> None:
         return None
 
     async def startup(self) -> None:

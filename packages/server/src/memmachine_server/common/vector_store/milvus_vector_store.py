@@ -17,7 +17,7 @@ from memmachine_server.common.data_types import (
     PropertyValue,
     SimilarityMetric,
 )
-from memmachine_server.common.errors import SchemaMismatchError
+from memmachine_server.common.errors import NotPreparedError
 from memmachine_server.common.filter.filter_parser import (
     And as FilterAnd,
 )
@@ -609,18 +609,18 @@ class MilvusVectorStore(VectorStore):
                     timeout=self._request_timeout_seconds,
                 )
         # A collection that was already there can have another schema.
-        await self.check_schema()
+        await self.validate_prepared()
 
     @override
-    async def check_schema(self) -> None:
-        async with self._tracker("check_schema"):
+    async def validate_prepared(self) -> None:
+        async with self._tracker("validate_prepared"):
             timeout = self._request_timeout_seconds
             if not await self._client.has_collection(
                 self._collection_name, timeout=timeout
             ) or _VECTOR_FIELD not in await self._client.list_indexes(
                 self._collection_name, timeout=timeout
             ):
-                raise SchemaMismatchError(
+                raise NotPreparedError(
                     f"The Milvus collection {self._collection_name!r} is missing or "
                     "not fully prepared. Run `memmachine-server prepare`."
                 )
@@ -645,7 +645,7 @@ class MilvusVectorStore(VectorStore):
                 dimensions != self._store_schema.vector_dimensions
                 or index.get("metric_type") != metric
             ):
-                raise SchemaMismatchError(
+                raise NotPreparedError(
                     f"The Milvus collection {self._collection_name!r} holds vectors "
                     f"other than this store's: {self._store_schema.vector_dimensions} dimensions "
                     f"by {metric}."
@@ -660,14 +660,14 @@ class MilvusVectorStore(VectorStore):
                 for key, property_type in self._store_schema.indexed_properties.items()
             }
             if declared_fields != declared:
-                raise SchemaMismatchError(
+                raise NotPreparedError(
                     f"The Milvus collection {self._collection_name!r} holds other "
                     "declared properties than this store's."
                 )
 
     @override
     async def startup(self) -> None:
-        await self.check_schema()
+        await self.validate_prepared()
         async with self._tracker("startup"):
             # Searches need the collection in memory; loading one already
             # loaded does nothing.

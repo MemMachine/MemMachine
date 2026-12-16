@@ -1,4 +1,4 @@
-"""Tests for SqlAlchemyEpisodeStore.prepare() and check_schema().
+"""Tests for SqlAlchemyEpisodeStore.prepare() and validate_prepared().
 
 Covers:
 - Connection-failure wrapping (OperationalError, socket.gaierror → ConfigurationError)
@@ -135,11 +135,11 @@ async def test_prepare_wraps_socket_gaierror():
     ],
     ids=["operational-error", "dns-failure"],
 )
-async def test_check_schema_wraps_a_connection_failure(error):
+async def test_validate_prepared_wraps_a_connection_failure(error):
     store = SqlAlchemyEpisodeStore(_FakeAsyncEngine(error))  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
 
     with pytest.raises(ConfigurationError) as exc_info:
-        await store.check_schema()
+        await store.validate_prepared()
 
     assert exc_info.value.__cause__ is error
 

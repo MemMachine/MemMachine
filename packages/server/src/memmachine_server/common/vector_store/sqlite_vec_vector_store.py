@@ -44,8 +44,8 @@ from memmachine_server.common.data_types import (
 )
 from memmachine_server.common.filter.filter_parser import FilterExpr
 from memmachine_server.common.sql import (
-    check_tables,
     validate_engine_connections,
+    validate_tables,
     write_connection,
     write_session,
 )
@@ -57,9 +57,9 @@ from .data_types import (
     VectorStoreSchema,
 )
 from .sql_store_schema import (
-    check_store_schema,
     record_store_schema,
     store_schema_tables,
+    validate_store_schema,
 )
 from .sqlite_properties import (
     compile_property_filter,
@@ -454,12 +454,12 @@ class SQLiteVecVectorStore(VectorStore):
                 self._store_schema,
             )
         # The recorded schema is an earlier preparation's, if there was one.
-        await self.check_schema()
+        await self.validate_prepared()
 
     @override
-    async def check_schema(self) -> None:
-        await check_tables(self._engine, _CATALOG_METADATA)
-        await check_store_schema(
+    async def validate_prepared(self) -> None:
+        await validate_tables(self._engine, _CATALOG_METADATA)
+        await validate_store_schema(
             self._engine,
             _STORE_SCHEMA_TABLES,
             self._vector_store_name,
@@ -468,7 +468,7 @@ class SQLiteVecVectorStore(VectorStore):
 
     @override
     async def startup(self) -> None:
-        await self.check_schema()
+        await self.validate_prepared()
 
     @override
     async def shutdown(self) -> None:

@@ -49,8 +49,8 @@ from server_tests.memmachine_server.common.vector_store.declared_schema_contract
 from server_tests.memmachine_server.common.vector_store.partition_lifecycle_contract import (
     PartitionLifecycleContract,
 )
-from server_tests.memmachine_server.common.vector_store.store_schema_check_contract import (
-    StoreSchemaCheckContract,
+from server_tests.memmachine_server.common.vector_store.validate_prepared_contract import (
+    ValidatePreparedContract,
 )
 
 VECTOR_STORE_NAME = "test_vector_store"
@@ -1795,8 +1795,8 @@ class TestLifecycleContract(PartitionLifecycleContract):
         pass
 
 
-class TestStoreSchemaCheck(StoreSchemaCheckContract):
-    """The schema check, against this store."""
+class TestValidatePrepared(ValidatePreparedContract):
+    """Validation of what `prepare` created, against this store."""
 
     vector_store_name = VECTOR_STORE_NAME
 

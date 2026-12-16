@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import Engine, event
 
 from memmachine_server.common.configuration.log_conf import LogConf
-from memmachine_server.common.errors import SchemaMismatchError
+from memmachine_server.common.errors import NotPreparedError
 from memmachine_server.common.resource_manager.resource_manager import (
     ResourceManagerImpl,
 )
@@ -168,7 +168,7 @@ async def test_stores_refuse_to_start_before_prepare(configuration_path):
             lambda: resource_manager.get_segment_store("local_sql"),
         ]
         for start in starts:
-            with pytest.raises(SchemaMismatchError, match="memmachine-server prepare"):
+            with pytest.raises(NotPreparedError, match="memmachine-server prepare"):
                 await start()
     finally:
         await resource_manager.close()

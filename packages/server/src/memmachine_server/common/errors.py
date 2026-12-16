@@ -54,8 +54,8 @@ class ConfigurationError(MemMachineError):
     """Error related to system configuration."""
 
 
-class SchemaMismatchError(ConfigurationError):
-    """Error when a store's durable resources are missing or not of the schema its code expects."""
+class NotPreparedError(ConfigurationError):
+    """Error when a durable resource `prepare` creates is missing, or is not what its store needs."""
 
 
 class DefaultRerankerNotConfiguredError(ConfigurationError):

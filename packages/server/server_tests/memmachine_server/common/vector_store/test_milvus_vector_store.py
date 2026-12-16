@@ -20,8 +20,8 @@ from server_tests.memmachine_server.common.vector_store.in_memory_vector_store_p
 from server_tests.memmachine_server.common.vector_store.partition_lifecycle_contract import (
     PartitionLifecycleContract,
 )
-from server_tests.memmachine_server.common.vector_store.store_schema_check_contract import (
-    StoreSchemaCheckContract,
+from server_tests.memmachine_server.common.vector_store.validate_prepared_contract import (
+    ValidatePreparedContract,
 )
 
 pymilvus = pytest.importorskip("pymilvus")
@@ -1891,8 +1891,8 @@ class TestLifecycleContract(PartitionLifecycleContract):
         return {UUID(row["record_uuid"]) for row in rows}
 
 
-class TestStoreSchemaCheck(StoreSchemaCheckContract):
-    """The schema check, against this store."""
+class TestValidatePrepared(ValidatePreparedContract):
+    """Validation of what `prepare` created, against this store."""
 
     vector_store_name = VECTOR_STORE_NAME
 

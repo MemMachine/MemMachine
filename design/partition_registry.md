@@ -99,7 +99,7 @@ starts empty in every store.
   may partition stores or any other resource by its partitions' UUIDs.
   `PartitionRegistry` (`common/partition_registry/`) is the ABC: its methods
   that take a name or a listing's arguments validate them. `prepare`,
-  `check_schema`, `startup`, and `claim_tombstone` are an implementation's
+  `validate_prepared`, `startup`, and `claim_tombstone` are an implementation's
   own, and every other public method calls a step an implementation supplies.
   `SQLAlchemyPartitionRegistry` is its one implementation. It supports
   PostgreSQL and SQLite 3.35 or newer (for `RETURNING`), and its params
@@ -166,7 +166,7 @@ own, apart from the namespace.
 ```python
 class PartitionRegistry(ABC):
     async def prepare(self) -> None: ...
-    async def check_schema(self) -> None: ...
+    async def validate_prepared(self) -> None: ...
     async def startup(self) -> None: ...
     async def reserve(self, partition_name: str) -> Reservation: ...
     async def resolve(self, partition_name: str) -> Registration | None: ...
@@ -179,7 +179,7 @@ class PartitionRegistry(ABC):
     async def unregister_uuid(self, partition_uuid: UUID) -> None: ...
     async def claim_tombstone(self) -> TombstoneClaim | None: ...
 
-    # Supplied by an implementation, with prepare, check_schema,
+    # Supplied by an implementation, with prepare, validate_prepared,
     # startup, and claim_tombstone.
     async def _reserve(self, partition_name: str) -> Reservation: ...
     async def _resolve(self, partition_name: str) -> UUID | None: ...
@@ -722,7 +722,7 @@ let an earlier claim's end take effect after it.
   `PartitionManager` over that call's stores, in a background task, until
   the resource manager closes. Later calls return objects that are not
   started; each is the same registry as the first, and the SQL registry's
-  `startup` only checks its tables.
+  `startup` only validates its tables.
 - The service locator builds event memory over the deployment's two stores,
   gives the resource manager the same two stores for the namespace's purge
   rounds, and gets a session's partition by get-or-create (see
@@ -932,7 +932,7 @@ differs where a store is remote:
   and no third value is needed for one.
 - **`prepare` creates the registry's tables when missing**, as a store's
   `prepare` creates its own durable resources idempotently; `startup`
-  checks the tables and creates nothing.
+  validates the tables and creates nothing.
 
 ## Alternatives considered
 

@@ -47,7 +47,7 @@ from memmachine_server.common.metrics_factory import (
 from memmachine_server.common.session_manager.session_data_manager import (
     SessionDataManager,
 )
-from memmachine_server.common.sql import check_tables, write_session
+from memmachine_server.common.sql import validate_tables, write_session
 
 # Base class for declarative class definitions
 
@@ -161,13 +161,13 @@ class SessionDataManagerSQL(SessionDataManager):
         async with self._engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
 
-    async def check_schema(self) -> None:
-        """Check that the session tables exist."""
-        await check_tables(self._engine, Base.metadata)
+    async def validate_prepared(self) -> None:
+        """Validate that the session tables exist."""
+        await validate_tables(self._engine, Base.metadata)
 
     async def startup(self) -> None:
         """Start the manager on the session tables `prepare` created."""
-        await self.check_schema()
+        await self.validate_prepared()
 
     async def drop_tables(self) -> None:
         """Drop all tables from the database."""

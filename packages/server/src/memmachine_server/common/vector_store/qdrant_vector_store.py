@@ -19,7 +19,7 @@ from memmachine_server.common.data_types import (
     PropertyValue,
     SimilarityMetric,
 )
-from memmachine_server.common.errors import SchemaMismatchError
+from memmachine_server.common.errors import NotPreparedError
 from memmachine_server.common.filter.filter_parser import (
     And as FilterAnd,
 )
@@ -578,13 +578,13 @@ class QdrantVectorStore(VectorStore):
                     if not QdrantVectorStore._is_already_exists_error(e):
                         raise
         # A collection that was already there can have another schema.
-        await self.check_schema()
+        await self.validate_prepared()
 
     @override
-    async def check_schema(self) -> None:
-        async with self._tracker("check_schema"):
+    async def validate_prepared(self) -> None:
+        async with self._tracker("validate_prepared"):
             if not await self._client.collection_exists(self._vector_store_name):
-                raise SchemaMismatchError(
+                raise NotPreparedError(
                     f"The Qdrant collection {self._vector_store_name!r} is missing. "
                     "Run `memmachine-server prepare`."
                 )
@@ -598,7 +598,7 @@ class QdrantVectorStore(VectorStore):
                 or vectors.size != self._store_schema.vector_dimensions
                 or vectors.distance != distance
             ):
-                raise SchemaMismatchError(
+                raise NotPreparedError(
                     f"The Qdrant collection {self._vector_store_name!r} holds vectors "
                     f"other than this store's: {self._store_schema.vector_dimensions} dimensions "
                     f"by {distance.value}."
@@ -613,14 +613,14 @@ class QdrantVectorStore(VectorStore):
                 for key, property_type in self._store_schema.indexed_properties.items()
             }
             if indexed != declared:
-                raise SchemaMismatchError(
+                raise NotPreparedError(
                     f"The Qdrant collection {self._vector_store_name!r} indexes other "
                     "properties than this store declares."
                 )
 
     @override
     async def startup(self) -> None:
-        await self.check_schema()
+        await self.validate_prepared()
 
     @staticmethod
     def _is_already_exists_error(error: Exception) -> bool:

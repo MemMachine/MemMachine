@@ -28,7 +28,7 @@ from sqlalchemy.orm import (
 from sqlalchemy.sql.sqltypes import Boolean, String
 
 from memmachine_server.common.errors import ResourceNotFoundError
-from memmachine_server.common.sql import check_tables, write_session
+from memmachine_server.common.sql import validate_tables, write_session
 from memmachine_server.semantic_memory.config_store.config_store import (
     SemanticConfigStorage,
 )
@@ -238,11 +238,11 @@ class SemanticConfigStorageSqlAlchemy(SemanticConfigStorage):
         async with self._engine.begin() as conn:
             await conn.run_sync(BaseSemanticConfigStore.metadata.create_all)
 
-    async def check_schema(self) -> None:
-        await check_tables(self._engine, BaseSemanticConfigStore.metadata)
+    async def validate_prepared(self) -> None:
+        await validate_tables(self._engine, BaseSemanticConfigStore.metadata)
 
     async def startup(self) -> None:
-        await self.check_schema()
+        await self.validate_prepared()
 
     async def delete_all(self) -> None:
         async with write_session(self._session_factory) as session:

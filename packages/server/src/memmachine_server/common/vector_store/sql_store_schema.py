@@ -1,5 +1,5 @@
 """
-A SQLite-backed store's schema, recorded by `prepare` for the store to check.
+A SQLite-backed store's schema, recorded by `prepare` for the store to validate.
 
 The SQLite-backed stores keep vectors and properties per partition, so
 nothing they share says what dimensions, metric, and declared properties a
@@ -20,7 +20,7 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from memmachine_server.common.data_types import PROPERTY_TYPE_TO_PROPERTY_TYPE_NAME
-from memmachine_server.common.errors import SchemaMismatchError
+from memmachine_server.common.errors import NotPreparedError
 
 from .data_types import _IDENTIFIER_MAX_BYTES, VectorStoreSchema
 
@@ -88,17 +88,17 @@ async def record_store_schema(
         )
 
 
-async def check_store_schema(
+async def validate_store_schema(
     engine: AsyncEngine,
     tables: tuple[Table, Table],
     vector_store_name: str,
     store_schema: VectorStoreSchema,
 ) -> None:
     """
-    Check that the schema recorded in `tables` for a store is the store's own.
+    Validate that the schema recorded in `tables` for a store is the store's own.
 
     Raises:
-        SchemaMismatchError:
+        NotPreparedError:
             If no schema is recorded for the store, or the recorded one has
             other dimensions, another metric, or other declared properties.
     """
@@ -127,7 +127,7 @@ async def check_store_schema(
         )
 
     if recorded is None:
-        raise SchemaMismatchError(
+        raise NotPreparedError(
             f"The schema of the vector store {vector_store_name!r} in {engine.url.database!r} "
             "is missing. Run `memmachine-server prepare`."
         )
@@ -135,7 +135,7 @@ async def check_store_schema(
         store_schema.vector_dimensions,
         store_schema.similarity_metric.value,
     ):
-        raise SchemaMismatchError(
+        raise NotPreparedError(
             f"The vector store {vector_store_name!r} in {engine.url.database!r} holds vectors "
             f"other than this store's: {store_schema.vector_dimensions} dimensions "
             f"by {store_schema.similarity_metric.value}."
@@ -145,7 +145,7 @@ async def check_store_schema(
         for key, property_type in store_schema.indexed_properties.items()
     }
     if recorded_properties != declared_properties:
-        raise SchemaMismatchError(
+        raise NotPreparedError(
             f"The vector store {vector_store_name!r} in {engine.url.database!r} declares other "
             "properties than this store."
         )

@@ -54,9 +54,9 @@ registry](partition_registry.md),
   bytes, under `_p_`, within `proxy.maxNameLength` (255 unless configured).
 - **Preparation converges:** `prepare` creates the collection and its indexes
   (named by their fields) only when missing.
-- **The schema check** requires the collection and its vector index, with the
+- **Validation** requires the collection and its vector index, with the
   store's dimensions and metric, and `_p_` fields that are exactly the
-  declared properties, by type. `startup` makes it, then loads the
+  declared properties, by type. `startup` validates, then loads the
   collection, a no-op when it is loaded already.
 - **A delete raises unless Milvus accepted every key sent.** Milvus counts the
   primary keys a delete accepts, present or not (milvus-io/milvus#51566), and

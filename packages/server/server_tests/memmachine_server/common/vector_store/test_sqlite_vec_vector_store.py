@@ -44,8 +44,8 @@ from memmachine_server.common.vector_store.sqlite_vec_vector_store import (
 from server_tests.memmachine_server.common.vector_store.declared_schema_contract import (
     DeclaredSchemaContract,
 )
-from server_tests.memmachine_server.common.vector_store.store_schema_check_contract import (
-    StoreSchemaCheckContract,
+from server_tests.memmachine_server.common.vector_store.validate_prepared_contract import (
+    ValidatePreparedContract,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -1294,8 +1294,8 @@ class TestMoreRecordsThanOneStatementCanBind:
         assert await _vector_count(limited_partition) == 0
 
 
-class TestStoreSchemaCheck(StoreSchemaCheckContract):
-    """The schema check, against this store."""
+class TestValidatePrepared(ValidatePreparedContract):
+    """Validation of what `prepare` created, against this store."""
 
     vector_store_name = VECTOR_STORE_NAME
 

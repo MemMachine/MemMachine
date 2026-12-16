@@ -42,7 +42,7 @@ from memmachine_server.common.filter.sql_filter_util import (
     FieldEncoding,
     compile_sql_filter,
 )
-from memmachine_server.common.sql import check_tables, write_session
+from memmachine_server.common.sql import validate_tables, write_session
 from memmachine_server.common.utils import ensure_tz_aware
 from memmachine_server.common.vector_store import Record, VectorStorePartition
 from memmachine_server.semantic_memory.semantic_model import SemanticFeature, SetIdT
@@ -202,11 +202,11 @@ class VectorStoreSemanticStorage(SemanticStorage):
         async with self._engine.begin() as conn:
             await conn.run_sync(BaseVectorSemanticStorage.metadata.create_all)
 
-    async def check_schema(self) -> None:
-        await check_tables(self._engine, BaseVectorSemanticStorage.metadata)
+    async def validate_prepared(self) -> None:
+        await validate_tables(self._engine, BaseVectorSemanticStorage.metadata)
 
     async def startup(self) -> None:
-        await self.check_schema()
+        await self.validate_prepared()
 
     async def cleanup(self) -> None:
         await self._engine.dispose()

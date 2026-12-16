@@ -33,7 +33,7 @@ class MockSemanticStorage(SemanticStorage):
     async def prepare(self):
         raise NotImplementedError
 
-    async def check_schema(self):
+    async def validate_prepared(self):
         raise NotImplementedError
 
     async def startup(self):

@@ -7,13 +7,13 @@ import pytest_asyncio
 from sqlalchemy import MetaData, select
 
 from memmachine_server.common.data_types import SimilarityMetric
-from memmachine_server.common.errors import SchemaMismatchError
+from memmachine_server.common.errors import NotPreparedError
 from memmachine_server.common.sql import write_connection
 from memmachine_server.common.vector_store import VectorStoreSchema
 from memmachine_server.common.vector_store.sql_store_schema import (
-    check_store_schema,
     record_store_schema,
     store_schema_tables,
+    validate_store_schema,
 )
 
 _SCHEMA = VectorStoreSchema(
@@ -77,21 +77,21 @@ async def test_a_recorded_schema_is_kept(sqlalchemy_sqlite_engine, tables):
 
 
 @pytest.mark.asyncio
-async def test_the_store_s_own_recorded_schema_passes_the_check(
+async def test_the_store_s_own_recorded_schema_is_accepted(
     sqlalchemy_sqlite_engine, tables
 ):
     async with write_connection(sqlalchemy_sqlite_engine) as connection:
         await record_store_schema(connection, tables, "events", _SCHEMA)
 
-    await check_store_schema(sqlalchemy_sqlite_engine, tables, "events", _SCHEMA)
+    await validate_store_schema(sqlalchemy_sqlite_engine, tables, "events", _SCHEMA)
 
 
 @pytest.mark.asyncio
-async def test_the_check_refuses_a_store_with_no_recorded_schema(
+async def test_a_store_with_no_recorded_schema_is_refused(
     sqlalchemy_sqlite_engine, tables
 ):
-    with pytest.raises(SchemaMismatchError, match="memmachine-server prepare"):
-        await check_store_schema(sqlalchemy_sqlite_engine, tables, "events", _SCHEMA)
+    with pytest.raises(NotPreparedError, match="memmachine-server prepare"):
+        await validate_store_schema(sqlalchemy_sqlite_engine, tables, "events", _SCHEMA)
 
 
 @pytest.mark.asyncio
@@ -107,14 +107,14 @@ async def test_the_check_refuses_a_store_with_no_recorded_schema(
         ),
     ],
 )
-async def test_the_check_refuses_a_schema_recorded_otherwise(
+async def test_a_schema_recorded_otherwise_is_refused(
     sqlalchemy_sqlite_engine, tables, changes, match
 ):
     async with write_connection(sqlalchemy_sqlite_engine) as connection:
         await record_store_schema(connection, tables, "events", _SCHEMA)
 
-    with pytest.raises(SchemaMismatchError, match=match):
-        await check_store_schema(
+    with pytest.raises(NotPreparedError, match=match):
+        await validate_store_schema(
             sqlalchemy_sqlite_engine,
             tables,
             "events",

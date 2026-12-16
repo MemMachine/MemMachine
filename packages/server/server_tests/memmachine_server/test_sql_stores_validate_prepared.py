@@ -7,7 +7,7 @@ import pytest
 from memmachine_server.common.episode_store.episode_sqlalchemy_store import (
     SqlAlchemyEpisodeStore,
 )
-from memmachine_server.common.errors import SchemaMismatchError
+from memmachine_server.common.errors import NotPreparedError
 from memmachine_server.common.partition_registry.sqlalchemy_partition_registry import (
     SQLAlchemyPartitionRegistry,
     SQLAlchemyPartitionRegistryParams,
@@ -55,12 +55,12 @@ def store(request, sqlalchemy_engine):
 
 @pytest.mark.asyncio
 async def test_a_store_is_refused_until_it_is_prepared(store):
-    with pytest.raises(SchemaMismatchError, match="memmachine-server prepare"):
-        await store.check_schema()
-    with pytest.raises(SchemaMismatchError, match="memmachine-server prepare"):
+    with pytest.raises(NotPreparedError, match="memmachine-server prepare"):
+        await store.validate_prepared()
+    with pytest.raises(NotPreparedError, match="memmachine-server prepare"):
         await store.startup()
 
     await store.prepare()
 
-    await store.check_schema()
+    await store.validate_prepared()
     await store.startup()

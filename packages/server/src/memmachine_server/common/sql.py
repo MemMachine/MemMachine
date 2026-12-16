@@ -1,4 +1,4 @@
-"""SQL engine setup, write transactions, and table checks."""
+"""SQL engine setup, write transactions, and table validation."""
 
 import contextlib
 from collections.abc import AsyncGenerator
@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.pool import ConnectionPoolEntry, StaticPool
 
-from memmachine_server.common.errors import SchemaMismatchError
+from memmachine_server.common.errors import NotPreparedError
 
 _BEGIN_IMMEDIATE_OPTION = "memmachine_sqlite_begin_immediate"
 """Execution option asking the begin hook for `BEGIN IMMEDIATE`."""
@@ -128,15 +128,15 @@ async def write_connection(
             yield connection
 
 
-async def check_tables(engine: AsyncEngine, metadata: MetaData) -> None:
+async def validate_tables(engine: AsyncEngine, metadata: MetaData) -> None:
     """
-    Check that the engine's database has every table and column the metadata declares.
+    Validate that the engine's database has every table and column the metadata declares.
 
     Tables and columns are compared by name, and ones the metadata does not
     declare are accepted.
 
     Raises:
-        SchemaMismatchError:
+        NotPreparedError:
             If a table or a column is missing.
     """
     async with engine.connect() as connection:
@@ -144,7 +144,7 @@ async def check_tables(engine: AsyncEngine, metadata: MetaData) -> None:
 
     missing_tables = sorted(set(metadata.tables) - set(existing))
     if missing_tables:
-        raise SchemaMismatchError(
+        raise NotPreparedError(
             f"The database {engine.url.database!r} is missing the tables "
             f"{', '.join(missing_tables)}. Run `memmachine-server prepare`."
         )
@@ -155,7 +155,7 @@ async def check_tables(engine: AsyncEngine, metadata: MetaData) -> None:
         if column.name not in existing[table_name]
     )
     if missing_columns:
-        raise SchemaMismatchError(
+        raise NotPreparedError(
             f"The database {engine.url.database!r} is missing the columns "
             f"{', '.join(missing_columns)}: another version of MemMachine created "
             "its tables. If `memmachine-server prepare` does not add them, start "

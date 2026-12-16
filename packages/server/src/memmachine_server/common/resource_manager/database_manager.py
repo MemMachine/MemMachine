@@ -32,8 +32,8 @@ from memmachine_server.common.data_types import SimilarityMetric
 from memmachine_server.common.errors import (
     MilvusConfigurationError,
     Neo4JConfigurationError,
+    NotPreparedError,
     QdrantConfigurationError,
-    SchemaMismatchError,
     SQLConfigurationError,
     VectorStoreConfigurationError,
 )
@@ -1074,7 +1074,7 @@ class DatabaseManager:
                 vector_store_id, conf, vector_store_name, store_schema
             )
             await store.startup()
-        except SchemaMismatchError:
+        except NotPreparedError:
             raise
         except Exception as e:
             raise VectorStoreConfigurationError(

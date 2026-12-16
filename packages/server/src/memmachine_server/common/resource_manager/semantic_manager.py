@@ -15,8 +15,8 @@ from memmachine_server.common.embedder import Embedder
 from memmachine_server.common.episode_store import EpisodeStorage
 from memmachine_server.common.errors import (
     ConfigurationError,
+    NotPreparedError,
     ResourceNotReadyError,
-    SchemaMismatchError,
 )
 from memmachine_server.common.language_model import LanguageModel
 from memmachine_server.common.metrics_factory import OperationTracker
@@ -294,7 +294,7 @@ class SemanticResourceManager:
             else await vector_store.get_partition(registration.partition_uuid)
         )
         if partition is None:
-            raise SchemaMismatchError(
+            raise NotPreparedError(
                 f"Semantic memory's vector store partition on '{vector_store_id}' "
                 "is missing. Run `memmachine-server prepare`."
             )

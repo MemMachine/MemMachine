@@ -19,7 +19,7 @@ from memmachine_server.common.configuration import (
     SemanticMemoryStorageBackend,
 )
 from memmachine_server.common.data_types import SimilarityMetric
-from memmachine_server.common.errors import SchemaMismatchError
+from memmachine_server.common.errors import NotPreparedError
 from memmachine_server.common.metrics_factory import MetricsFactory, OperationTracker
 from memmachine_server.common.partition_registry import PartitionManager
 from memmachine_server.common.partition_registry.sqlalchemy_partition_registry import (
@@ -254,5 +254,5 @@ async def test_semantic_storage_refuses_a_missing_partition(sqlalchemy_sqlite_en
         episode_storage=MagicMock(),
     )
 
-    with pytest.raises(SchemaMismatchError, match="memmachine-server prepare"):
+    with pytest.raises(NotPreparedError, match="memmachine-server prepare"):
         await manager.get_semantic_storage()

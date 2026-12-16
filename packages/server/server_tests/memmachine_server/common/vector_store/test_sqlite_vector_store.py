@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from memmachine_server.common.data_types import PropertyType, SimilarityMetric
+from memmachine_server.common.errors import NotPreparedError
 from memmachine_server.common.filter.filter_parser import (
     And,
     Comparison,
@@ -53,8 +54,8 @@ from memmachine_server.common.vector_store.vector_search_engine.usearch_engine i
 from server_tests.memmachine_server.common.vector_store.declared_schema_contract import (
     DeclaredSchemaContract,
 )
-from server_tests.memmachine_server.common.vector_store.store_schema_check_contract import (
-    StoreSchemaCheckContract,
+from server_tests.memmachine_server.common.vector_store.validate_prepared_contract import (
+    ValidatePreparedContract,
 )
 
 VECTOR_STORE_NAME = "test_vector_store"
@@ -1969,8 +1970,8 @@ class TestMoreRecordsThanOneStatementCanBind:
         assert await _unapplied_pending_count(engine) == 0
 
 
-class TestStoreSchemaCheck(StoreSchemaCheckContract):
-    """The schema check, against this store."""
+class TestValidatePrepared(ValidatePreparedContract):
+    """Validation of what `prepare` created, against this store."""
 
     vector_store_name = VECTOR_STORE_NAME
 
@@ -1983,3 +1984,20 @@ class TestStoreSchemaCheck(StoreSchemaCheckContract):
                 store_schema=_schema(**schema_changes),
             )
         )
+
+    @pytest.mark.asyncio
+    async def test_a_store_whose_index_directory_is_missing_is_refused(
+        self, store, tmp_path
+    ):
+        index_directory = tmp_path / "indexes"
+        saving = SQLiteVectorStore(
+            _params(store._sqlalchemy_engine, index_directory=str(index_directory))
+        )
+        await saving.prepare()
+        await saving.validate_prepared()
+        index_directory.rmdir()
+
+        with pytest.raises(NotPreparedError, match="index directory"):
+            await saving.validate_prepared()
+        with pytest.raises(NotPreparedError, match="index directory"):
+            await saving.startup()
