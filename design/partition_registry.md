@@ -722,7 +722,7 @@ let an earlier claim's end take effect after it.
   `PartitionManager` over that call's stores, in a background task, until
   the resource manager closes. Later calls return objects that are not
   started; each is the same registry as the first, and the SQL registry's
-  `startup` only validates its tables.
+  `startup` only validates its lineage.
 - The service locator builds event memory over the deployment's two stores,
   gives the resource manager the same two stores for the namespace's purge
   rounds, and gets a session's partition by get-or-create (see
@@ -915,8 +915,8 @@ differs where a store is remote:
   range of the primary key, and `list_partitions` returns wrong results.
   Measured on PostgreSQL 18 with the column in the database's collation,
   `en_US.utf8`, one call returned none of the names with its prefix, and
-  another returned a name without its prefix. `prepare` leaves a table that
-  exists as it is.
+  another returned a name without its prefix. The registry's first revision
+  creates the column with that collation.
 - **A `ListedPartition` is data, not a handle.** It reports whether the
   partition was live at the moment of the read that listed it, and it has no
   operations. Acting on a listed partition starts from its UUID, which the
@@ -930,9 +930,9 @@ differs where a store is remote:
   the confirmation and live after it. Unregistering a partition is one
   transaction, so no read sees a partition partway through its deletion,
   and no third value is needed for one.
-- **`prepare` creates the registry's tables when missing**, as a store's
-  `prepare` creates its own durable resources idempotently; `startup`
-  validates the tables and creates nothing.
+- **`prepare` upgrades the registry's lineage**, which creates its tables or
+  brings them up to date (see [Storage preparation](storage_preparation.md));
+  `startup` validates that they are and creates nothing.
 
 ## Alternatives considered
 
