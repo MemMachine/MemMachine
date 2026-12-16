@@ -345,9 +345,10 @@ index ranges, which do not suffer from tenants interleaving in a shared
 heap. Batched deletion measured faster on the shared layout (147k vs 93k
 rows/s). Per-tenant tables win only small-tenant removal latency (9 ms drop
 vs 58 ms row delete), which does not justify their catalog cost at the
-required tenant counts. Both per-tenant options also keep the RI-trigger
-lock fan-out of a parent-level foreign key, or need dialect-conditional
-constraints on the shared models to avoid doubled foreign keys.
+required tenant counts. Both per-tenant options also keep the lock spike
+that the integrity triggers of a parent-level foreign key cause, or need
+dialect-conditional constraints on the shared models to avoid doubled
+foreign keys.
 
 This is the industry's pool model: O(1) logical deletion via a registry
 plus asynchronous batched reclamation. O(1) physical drops exist only in

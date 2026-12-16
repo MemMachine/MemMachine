@@ -80,9 +80,9 @@ behind its choices.
    afterward raises, in every process.
 5. **Purge.** Once the retention (a day by default) has passed, sweepers in
    every process claim tombstones oldest first and purge each partition's
-   records from the owner's stores, a round at a time; once no store finds
-   any, the round drops the partition from the stores, and the registry
-   deletes its tombstone.
+   records from the owner's stores, a round at a time. The round that finds
+   the purge finished in every store drops the partition from the stores, and
+   the registry deletes its tombstone.
 
 ## Guarantees by store
 

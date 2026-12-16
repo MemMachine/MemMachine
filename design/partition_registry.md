@@ -27,7 +27,8 @@ when each store keeps its own catalog of partitions and mints, in a retry loop
 of its own, an identifier for each partition created under a name, a memory
 system whose tenants span several stores composes the stores' partitions by
 name. Event memory, for example, keeps the segments of its events and the
-segments' derivative links in a segment store, and the derivatives' vectors in
+segments' derivative links in a [segment
+store](segment_store_shared_tables.md#design), and the derivatives' vectors in
 a vector store, and further derived indexes (text, a graph) would add more
 stores. Composing the stores' partitions by name has these consequences:
 
@@ -110,12 +111,13 @@ starts empty in every store.
   partitions in every store that holds them. It creates partitions, resolves and
   deletes them by name or by UUID, lists them by name prefix, and runs purge
   rounds (see [Creation](#creation) and [Deletion and
-  purge](#deletion-and-purge)). Each step runs on every store at once:
-  every store finishes, each error is logged, and the first failing store's
-  error is raised, so the stores that succeed keep their progress while
-  another is down. The owner's manager creates, resolves, and deletes the
-  owner's partitions; the namespace's purge rounds run on another manager
-  over the same stores, run by the registry's builder.
+  purge](#deletion-and-purge)). Each step runs on every store at once, and
+  the manager waits for every store, so the stores that succeed keep their
+  progress while another is down. The manager logs each error and raises
+  one: the error of the failing store that comes first in the order the
+  manager was given its stores. The owner's manager creates, resolves, and
+  deletes the owner's partitions; the namespace's purge rounds run on another
+  manager over the same stores, run by the registry's builder.
 - **The owner** is the memory system. It holds its stores and the
   namespace's registry, builds its partition manager over them, creates,
   gets, and deletes partitions through the manager, builds its handle on a
@@ -743,13 +745,13 @@ let an earlier claim's end take effect after it.
   not started and runs no purge rounds.
 - Event memory's deployment configuration
   (`episodic_memory.long_term_memory`) names the registry's database
-  (`partition_registry`, required for the event backend) and the retention
-  (`tombstone_retention_seconds`), one of each for every session's
-  partition. When the deployment's vector store is Qdrant or Milvus, the
-  configuration refuses a retention below a floor computed from that store's
-  request timeout (see [purge](vector_store_purge.md#tombstones)). It checks
-  no other part of how long a write can be in flight (see
-  [Fencing](#fencing)).
+  (`partition_registry`, required for the event backend) and sets the
+  retention (`tombstone_retention_seconds`). Every session's partition is
+  registered in that database and has that retention. When the deployment's
+  vector store is Qdrant or Milvus, the configuration refuses a retention
+  below a floor computed from that store's request timeout (see
+  [purge](vector_store_purge.md#tombstones)). It checks no other part of how
+  long a write can be in flight (see [Fencing](#fencing)).
 - A further derived index is a further store in event memory's manager and
   handle, with no schema change and no change to the registry.
 
@@ -785,8 +787,9 @@ idempotent deletion that queues a tombstone, and a purge claim under `FOR
 UPDATE SKIP LOCKED` on PostgreSQL, and so does the registry. The registry
 differs where a store is remote:
 
-- Deletion is `DELETE ... RETURNING` followed by the queue insert: no write
-  holds the row, so the deletion has nothing to wait for.
+- Deletion is `DELETE ... RETURNING` followed by the queue insert. No write
+  to a remote store holds the partition's row, so the deletion does not wait
+  for such writes.
 - A write is fenced by a registry read before and after it (a read by one
   before, a delete by one after), since the write is not in the registry's
   database and no lock can span it.
@@ -1029,9 +1032,10 @@ differs where a store is remote:
   database](#comparison-with-a-catalog-in-the-stores-database)).
 - **Namespaces fixed by each memory system.** A library user could then run
   no more than one owner of each memory system per registry database.
-- **The owner checking its registry's namespace.** It cannot see other
-  processes, where pairing goes wrong, and a namespace kept apart on purpose
-  looks the same as a misconfigured one.
+- **The owner checking its registry's namespace.** The mistake to catch is
+  that two processes meant to share partitions use different namespaces, and
+  an owner cannot see the namespace that another process uses. A namespace
+  kept apart on purpose also looks the same as a misconfigured one.
 
 ### Handles and lookups
 
