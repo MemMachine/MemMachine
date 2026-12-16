@@ -114,9 +114,9 @@ the disk, and that the directory must be flushed for that. On Linux and macOS
 the helper therefore flushes the parent directory, with `fsync` on Linux and
 `F_FULLFSYNC` on macOS, and with the same rule as for the temp file: any error
 fails the save. In the simulated power loss, leaving out this flush lost the
-rename in every trial on ext4, XFS, and btrfs on Linux, and on APFS and HFS+
-on macOS. With the flush, all five held the new index in every trial once the
-save had returned.
+rename every time on ext4, XFS, and btrfs on Linux, and on APFS and HFS+ on
+macOS. With the flush, all five held the new index every time once the save
+had returned.
 
 On Windows the helper flushes the renamed file. Python's `os.open` cannot open
 a directory there, and Microsoft's documentation does not settle which call
@@ -172,9 +172,10 @@ workflow](https://github.com/MemMachine/MemMachine/pull/1460#issuecomment-771770
 
 On Windows, the sequences that end without a flush or a write-through lost
 their change in every trial. On macOS, a rename with no flush after it was
-lost in every trial. A write issued while a copy runs can be in the copy, so a
-copy can hold a change that a power failure at the end of the sequence would
-lose. No test shows that a physical drive completes a flush.
+lost in every trial on APFS and HFS+. A write issued while a copy runs can be
+in the copy, so a copy can hold a change that a power failure at the end of
+the sequence would lose. No test shows that a physical drive completes a
+flush.
 
 The helper was also run in the store's own sequence: a commit to SQLite, the
 publication, and the commit that trims the log. The table gives what a restart
@@ -182,14 +183,16 @@ found:
 
 | File system | Index once the save returned | SQLite database |
 |---|---|---|
-| ext4, XFS, and btrfs on Linux | new index | opened in every trial |
+| ext4, XFS, and btrfs on Linux | new index | opened at every point |
 | NTFS on Windows | new index | opened in every trial |
 | APFS and HFS+ on macOS | new index | did not open in nearly every copy taken right after a commit |
 
-Where the database did not open, the index was not examined. On Linux, the
-index was the new one at every point where the trim was on the disk. The macOS
-failures come from SQLite's default there, a plain `fsync`: with SQLite's
-`fullfsync` on, the database opened in every trial
+Where the database did not open, the index was not examined. On Linux the
+sequence ended with one more commit, after which the trim was on the disk: on
+ext4, XFS, and btrfs, the index was the new one at every point where the trim
+was on the disk. No copy on NTFS, APFS, or HFS+ had the trim on the disk. The
+macOS failures come from SQLite's default there, a plain `fsync`: with
+SQLite's `fullfsync` on, the database opened in every trial
 ([#2066](https://github.com/MemMachine/MemMachine/issues/2066)).
 
 ### FAT32 and exFAT
@@ -201,15 +204,16 @@ leave an unusable index or a database that does not open:
 |---|---|---|
 | FAT32 on Linux | unreadable, also where the trim was on the disk | did not open at many points |
 | FAT32 on Windows | unreadable, new index after the trim committed | did not open in many trials |
-| exFAT on Linux | new index | did not open at a few points |
+| exFAT on Linux | new index | did not open at one point |
 | exFAT on Windows | new index | did not open in a few trials |
 | FAT32 and exFAT on macOS | new index | opened in every trial |
 
 - **The rename is not atomic on Windows.** The temp file was flushed and
-  renamed over the index, and another file was flushed before the renamed file
-  was. On FAT32 the index was then unreadable in every trial in which the
-  database opened. On exFAT, with SQLite in `WAL` mode, the index held only
-  zeros in more than half of the trials and was the old index in the others.
+  renamed over the index, and another file was flushed before the flush of
+  the renamed file. On FAT32 the index was then unreadable in every trial in
+  which the database opened. On exFAT, with SQLite in `WAL` mode, the index
+  held only zeros in more than half of the trials and was the old index in the
+  others.
 - **The flush of the directory does not write the rename on FAT32 on Linux.**
   The flush reported success, and the index was unreadable after it. Repairing
   the file system left the index file empty.
