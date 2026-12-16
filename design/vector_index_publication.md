@@ -17,7 +17,7 @@ deletes the operations the saved index holds.
 
 An engine that writes its index straight to `path` leaves a truncated file if
 the process dies partway through. Once a partition's index has been saved, the
-store requires the file: loading a missing or unreadable index raises
+store requires the file: loading a missing or truncated index raises
 `IndexLoadError`. Starting from an empty index instead would silently lose
 every vector trimmed from the log. After that first save, an interrupted save
 would therefore leave a partition whose index cannot be loaded.
@@ -120,7 +120,7 @@ the helper therefore flushes the parent directory, with `fsync` on Linux and
 `F_FULLFSYNC` on macOS, and with the same rule as for the temp file: any error
 fails the save. macOS (Darwin 25.5) accepted `F_FULLFSYNC` on a directory on
 APFS, HFS+, exFAT, FAT16, and FAT32. The directory flush was not tested by
-simulated power loss on either system: on Linux it follows the documented
+simulated power loss on Linux or macOS: on Linux it follows the documented
 rule, and the helper makes the same flush on macOS.
 
 On Windows the helper flushes the renamed file. Python's `os.open` cannot open
@@ -168,13 +168,14 @@ with the renamed file flushed it held the new index.
 The last row matters because the helper's descriptor on the temp file is not
 the one the engine writes through.
 
-The test flushed the directory through a handle opened with the Windows API.
-That wrote the rename on NTFS only. On exFAT and FAT32 the call succeeded and
-the rename was absent from the copy. For FAT32 that matches Microsoft's
-published FAT driver, whose flush routine notes that flushing a directory
-does nothing. `MOVEFILE_WRITE_THROUGH` and the flush of the renamed file each
-wrote the rename on all three file systems. The helper flushes the renamed
-file because that needs no call beyond those it already makes.
+The test flushed the directory, which was not the volume's root, through a
+handle opened with the Windows API. That wrote the rename on NTFS only. On
+exFAT and FAT32 the call succeeded and the rename was absent from the copy.
+For FAT32 that matches Microsoft's published FAT driver, whose flush routine
+does nothing for a directory other than the root. `MOVEFILE_WRITE_THROUGH` and
+the flush of the renamed file each wrote the rename on all three file systems.
+The helper flushes the renamed file because that needs no call beyond those it
+already makes.
 
 A write issued while a copy runs can be in the copy, so a copy can hold a
 change that a power failure at the end of the sequence would lose. No control
