@@ -255,9 +255,9 @@ orderings rotated:
 | single node, 1 point: per second (p50) | 5,570-5,727 (1.2 ms) | 3,533-4,425 (1.7-1.9 ms) | 3,684-4,321 (1.7-1.9 ms) |
 | single node, 10 points: per second (p50) | 1,968-2,103 (1.9 ms) | 1,988-2,096 (2.6-2.8 ms) | 1,918-2,126 (2.5-2.7 ms) |
 
-The store passes no ordering: the contract does not promise convergence, and
-nothing in MemMachine writes one point from two places at once and depends on
-the outcome (see [consistency](vector_store_consistency.md)).
+The store passes no ordering: the contract promises nothing about overlapping
+writes to one record, so no caller may depend on their outcome (see
+[consistency](vector_store_consistency.md)).
 
 ## Consequences
 

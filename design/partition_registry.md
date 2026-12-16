@@ -810,10 +810,11 @@ differs where a store is remote:
   Creation and the purge round are written once, in the manager, for every
   owner, so owners do not repeat them or their task-cancellation handling, and
   an owner that creates and purges through its manager cannot miss or reorder a
-  step. The registry holds names, UUIDs, and tombstones and calls no owner code,
-  so it serves any owner whose resources are partitioned by UUID, stores or not.
-  A round completes a partition's purge if it finds the purge finished in every
-  store, so the registry tracks no per-store progress.
+  step. The registry holds names, UUIDs, and tombstones and calls no owner
+  code, so it serves any owner whose resources are partitioned by UUID, stores
+  or not. By the stores' contract, a round that finds the purge finished in
+  every store proves the partition's records gone from shared storage, so the
+  registry tracks no per-store progress.
 - **The manager takes the owner's stores as one iterable.** Each step runs
   on every store in it, so an owner cannot leave a store out of one step,
   and the rule for running a step on several stores is written once. The
@@ -1202,12 +1203,13 @@ differs where a store is remote:
   group's prefix by replacing its final delimiter with the character whose
   code point is one higher, so one read on the primary key that begins at
   that string returns the first name of the next group.
-- **Returning each listed partition's registration time.** The time is the
-  database clock's. A caller that subtracts it from its own clock's time
-  gets a duration that includes the difference between the two clocks. A
-  pending duration computed in the call's read, from the database's clock
-  alone, would avoid that; `list_partitions` returns neither the time nor
-  the duration, and an operator reads `registered_at` from the table.
+- **Returning each listed partition's registration time, or how long it has
+  been pending.** The table holds the time, `registered_at`, set when the name
+  is reserved, and `PartitionPendingError` carries it. No caller needs either
+  from a listing, so `list_partitions` returns neither. If one did, the
+  listing's own read would compute the duration from the database's clock: a
+  caller that subtracts `registered_at` from its own clock's time gets a
+  duration that includes the difference between the two clocks.
 
 ## Consequences
 

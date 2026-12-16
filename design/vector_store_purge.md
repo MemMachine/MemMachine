@@ -40,18 +40,17 @@ A tombstone becomes *due* once the partition namespace's
   [fencing](partition_registry.md#fencing)), and `request_timeout_seconds` (30
   by default) bounds one of them, the time the client allows the write. Every
   such write has landed once that longest time has passed since the deletion.
-- **What a round sees.** A round lists the partition's records with the
-  store's own reads, which may lag writes by a delay the store states (see
-  [consistency](vector_store_consistency.md)): at most `common.gracefulTime`
-  (5 s by default) on Milvus at Bounded. The retention exceeds that delay too,
-  and a round runs after the retention, so a round that finds nothing proves the
-  partition empty on every store except a replicated Qdrant. On replicated
-  Qdrant the store states no delay, so a round that finds nothing there proves
-  only the replica it read empty, and completes the purge while another replica
-  can keep records of the partition: they stay in a deleted partition no handle
-  reads, leaked storage, never a wrong result. A round that lists records an
-  earlier round deleted, before the deletion is reflected, deletes them again: a
-  repeated round, never a wrong result.
+- **What a round sees.** A round lists the partition's records with the store's
+  own reads, which may lag writes by a delay the store states (see
+  [consistency](vector_store_consistency.md)): at most `common.gracefulTime` (5
+  s by default) on Milvus at Bounded. The retention has to exceed that delay
+  too. A round runs after the retention, so a round that finds nothing proves
+  the partition empty. Qdrant documents no limit on the delay for a replicated
+  collection, so no retention is known to exceed it there: a round can find
+  nothing on the replica it reads while another replica still holds records,
+  which then stay in a deleted partition that no handle reads. A round that
+  lists records an earlier round deleted, before the deletion is reflected,
+  deletes them again: a repeated round, never a wrong result.
 - **The retention decides nothing about validity.** A stale write is
   reported by its owner's check after it; the retention only has to outlast
   any write in flight. A write that lands after its tombstone is gone stays

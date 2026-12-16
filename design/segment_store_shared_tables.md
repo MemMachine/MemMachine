@@ -152,16 +152,16 @@ reclaimed by the purge, which starts only after the retention.
 ### Locking model
 
 Row locks only. `add_segments` locks nothing beyond the rows it writes.
-`delete_segments` takes `FOR KEY SHARE` on its partition's row and then
-deletes its segments one statement each in key order, so every deletion
-takes its segment locks in that order. The purge takes `FOR UPDATE` on its
-partition's row, which the purgers, the drop, and the deletions of the same
-partition contend for. No operation on a partition locks a table explicitly,
-runs DDL, or upgrades a lock, which removes the measured deadlock classes at
-the root. On SQLite, for which SQLAlchemy omits locking clauses, every
-transaction that writes a partition's rows takes the database's write lock at
-BEGIN (`BEGIN IMMEDIATE`, through the `enable_sqlite_explicit_begin` setup the
-store requires of its engine), which stands in for the row locks.
+`delete_segments` takes `FOR KEY SHARE` on its partition's row and then deletes
+its segments one statement each in key order, so every deletion takes its
+segment locks in that order. The purge takes `FOR UPDATE` on its partition's
+row, which the purgers, the drop, and the deletions of the same partition
+contend for. No operation on a partition locks a table explicitly, runs DDL, or
+upgrades a lock, which removes the measured deadlock classes at the root. On
+SQLite, for which SQLAlchemy omits locking clauses, every write transaction of
+the store takes the database's write lock at BEGIN (`BEGIN IMMEDIATE`, through
+the `enable_sqlite_explicit_begin` setup the store requires of its engine),
+which stands in for the row locks.
 
 A deletion and a purge of one partition lock its segments in different
 orders: the purge deletes a key range in one statement, and PostgreSQL
@@ -383,14 +383,14 @@ requirement excludes.
   instants at construction (`FilterExpr`'s contract), so every consumer
   sees instants. The filter compiler of semantic memory's Neo4j storage
   parses an ISO string that a filter compares with a creation or update
-  time, and applies the naive-means-UTC rule the rest of the codebase uses.
-  The in-memory short-term evaluator tags a naive stored metadata datetime
-  the same way at comparison time, since stored user data is not rewritten.
-  Storage write paths tag a naive value with `ensure_tz_aware` at each
-  site, and those that store UTC convert it with `.astimezone(UTC)` as a
-  second, explicit step. A composed `to_utc` helper was rejected: its name
-  pins only the conversion, not the naive-means-UTC decision, and it could
-  not prevent half-applied normalization anyway, because read paths need
-  the tagging step alone (segment reads reapply the stored offset; cluster
-  and episode reads only tag naive database values). The per-site
-  repetition is deliberate.
+  time, and applies the naive-means-UTC rule the rest of the codebase
+  uses. The in-memory short-term evaluator tags a naive stored metadata
+  datetime the same way at comparison time, since stored user data is not
+  rewritten. Storage write paths store a datetime's UTC instant, and spell
+  `ensure_tz_aware(...).astimezone(UTC)` as two explicit steps at each
+  site. A composed `to_utc` helper was rejected: its name pins only the
+  conversion, not the naive-means-UTC decision, and it could not prevent
+  half-applied normalization anyway, because read paths need the tagging
+  step alone (segment reads reapply the stored offset; cluster and episode
+  reads only tag naive database values). The per-site repetition is
+  deliberate.
