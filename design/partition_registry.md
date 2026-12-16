@@ -727,14 +727,14 @@ let an earlier claim's end take effect after it.
   stores and one store's drop may land before the other's. Event memory's
   handle on the partition pairs the two stores' handles with the
   registration that fences it.
-- Event memory's manager runs no purge rounds. The resource manager's
-  `get_partition_registry` builds a registry object on each call. On the
-  first call for a namespace in a database, it starts that object and runs
-  the namespace's purge rounds (`_run_purge_rounds_forever`) on a separate
-  `PartitionManager` over that call's stores, in a background task, until
-  the resource manager closes. Later calls return objects that are not
-  started; each is the same registry as the first, and the SQL registry's
-  `startup` does nothing.
+- Event memory's partition manager runs no purge rounds. The server's resource
+  manager builds a registry object on each call of its
+  `get_partition_registry`. On the first call for a namespace in a database,
+  it starts that object and runs the namespace's purge rounds
+  (`_run_purge_rounds_forever`) on a separate `PartitionManager` over that
+  call's stores, in a background task, until the resource manager closes.
+  Later calls return objects that are not started; each is the same registry
+  as the first, and the SQL registry's `startup` does nothing.
 - The service locator builds event memory over the deployment's two stores,
   gives the resource manager the same two stores for the namespace's purge
   rounds, and gets a session's partition by get-or-create (see
@@ -760,8 +760,8 @@ not delete. It gets the partition named `semantic_memory` in the namespace
 `semantic_memory` through a manager over its vector store, by get-or-create
 (see [Creation](#creation)), and builds its storage on the vector store's
 handle on the registration's UUID. Semantic memory's resource manager gets
-the registry from the resource manager, which runs the namespace's purge
-rounds over the same store. When semantic memory's resource manager
+the registry from the server's resource manager, which runs the namespace's
+purge rounds over the same store. When semantic memory's resource manager
 prepares storage, it creates the partition through a manager over the
 registry it prepared, which is not started and runs no purge rounds. The
 registry is in the SQL database that semantic memory's vector backend uses,
@@ -836,7 +836,7 @@ differs where a store is remote:
   so the drop removes the last of the partition from every store.
 - **The owner fences each operation by its registration.** One liveness and
   late-write mechanism serves every store, the registry can live in a
-  database apart from the stores', and an operation pays one check before
+  database apart from the stores', and an operation makes one check before
   and one after its writes, whatever number of stores it calls.
 - **Lookup and deletion each take a name or a UUID** (see [Names and
   UUIDs](#names-and-uuids)).
@@ -1097,9 +1097,9 @@ differs where a store is remote:
   - Confirming is correct after every store has created the partition, so
     the reservation could be returned only inside the partition manager, by
     an operation that runs every store's `create_partition` again before
-    confirming. Stores already accept a repeated `create_partition` on
-    several processes at once; the manager would no longer call it once per
-    partition.
+    confirming. A store's contract already requires `create_partition` to be
+    safe to repeat and to run on several processes at once; the manager would
+    no longer call it once per partition.
   - A lookup would return a reservation or a registration, or a separate
     method would return the reservation alone, for a capability that
     deletion and creation already give.

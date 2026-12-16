@@ -208,8 +208,8 @@ finds nothing there.
 
 ### The sweeper
 
-The store never schedules its own purge. The resource manager starts one
-sweeper task for each partition namespace in a database, on the first call
+The store never schedules its own purge. The server's resource manager starts
+one sweeper task for each partition namespace in a database, on the first call
 of its `get_partition_registry` for that namespace. The sweeper runs a
 partition manager over the stores passed to that call, and the resource
 manager's `close()` cancels the sweepers. A sweeper calls `run_purge_round`
