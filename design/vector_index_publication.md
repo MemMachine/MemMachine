@@ -292,9 +292,9 @@ it.
 lose a partition's whole index.** [FAT32 and exFAT](#fat32-and-exfat) gives
 the test results. If the partition was already marked saved, loading an index
 that is unreadable, empty, or all zeros raises `IndexLoadError`, in `startup`
-or in `get_partition`, so the partition cannot be opened. For an unreadable
-index, this was tested on FAT32 on Linux, with hnswlib and USearch. The
-vectors trimmed from the log are stored nowhere else.
+or in `get_partition`, so the partition cannot be opened. On FAT32 on Linux,
+hnswlib and USearch each raised an error for an unreadable index. The vectors
+trimmed from the log are stored nowhere else.
 
 **A temp file left by an interrupted save** stays on disk if the partition is
 dropped before its next load or save.
