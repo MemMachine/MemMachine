@@ -148,9 +148,9 @@ of 100k points, `m=0, payload_m=16`, a boolean set on half the points; top 10
 filtered on the tenant and the boolean, against the same query run exactly):
 26 of 60 searches correct with the boolean indexed; 30 returned nothing while
 the exact search returned 10; 4 returned 10 points sharing nothing with the
-exact top 10; none violated the filter. It first appears in 1.15.0 (0 of 60
-returned nothing on 1.14.1, 15 on 1.15.0, and 30-45 on 1.15.5, 1.17.0, and
-1.19.1) and is reachable for tenants of a few thousand points and up at
+exact top 10; none violated the filter. These failures first appear in 1.15.0
+(0 of 60 returned nothing on 1.14.1, 15 on 1.15.0, and 30-45 on 1.15.5, 1.17.0,
+and 1.19.1) and are reachable for tenants of a few thousand points and up at
 default settings. The store is written as if Qdrant answered these searches
 correctly: it has no graphless layout or exact-search workaround.
 [#1742](https://github.com/MemMachine/MemMachine/issues/1742) tracks the bug.
@@ -214,8 +214,8 @@ replication factor. It states no replicated read delay, which is unbounded.
 Measured on a three-node Qdrant 1.19.1 cluster in Docker (1.5 CPUs / 1.5 GB
 per node; one shard replicated on all three nodes; write consistency factor 1;
 each node's reads served by its local replica, so reading from each node
-compares the replicas; 10 ms +- 10 ms of network jitter on every node for the
-hazards; 8 threads, 400 points per case):
+compares the replicas; for the cases below, 10 ms +- 10 ms of network jitter on
+every node, 8 threads, and 400 points per case):
 
 | Case | `weak` | `medium` | `strong` |
 |---|---|---|---|
@@ -228,8 +228,9 @@ writes to one point left replicas disagreeing (compared 5 s after the writes).
 Qdrant's consistency documentation says that concurrent updates of one point
 can leave its replicas in different states, and the contract says nothing about
 overlapping writes. The cost of the stricter orderings falls on writes, so the
-next table measures writes alone, no reads running: each phase on a fresh
-collection, 8 gRPC clients for 10 s, three rounds with the orderings rotated:
+next table measures writes alone, with no reads running and no network jitter:
+each phase on a fresh collection, 8 gRPC clients for 10 s, three rounds with the
+orderings rotated:
 
 | Upserts | `weak` | `medium` | `strong` |
 |---|---|---|---|

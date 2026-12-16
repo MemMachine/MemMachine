@@ -88,10 +88,10 @@ behind its choices.
 
 | Store | Processes that may serve a partition | Queries reflect a write | Deletion reclaims |
 |---|---|---|---|
-| SQLite (engine-backed) | one | as soon as it returns | by purge, after the retention |
-| sqlite-vec | any on one node | as soon as it returns | by purge, after the retention |
-| Qdrant | any, sharing the owner's registry | not stated; on one node as soon as it returns, since the store waits for each write; replicated, after an unbounded delay | by purge, after the retention |
-| Milvus | any, sharing the owner's registry | within the server's `common.gracefulTime` (5 s by default) at Bounded | by purge, after the retention |
+| SQLite (engine-backed) | one | as soon as it returns | by purge rounds, after the retention |
+| sqlite-vec | any on one node | as soon as it returns | by purge rounds, after the retention |
+| Qdrant | any, sharing the owner's registry | not stated; on one node as soon as it returns, since the store waits for each write; replicated, after an unbounded delay | by purge rounds, after the retention |
+| Milvus | any, sharing the owner's registry | within the server's `common.gracefulTime` (5 s by default) at Bounded | by purge rounds, after the retention |
 
 ## Configuration
 
