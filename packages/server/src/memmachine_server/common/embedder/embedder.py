@@ -2,9 +2,31 @@
 
 import asyncio
 from abc import ABC, abstractmethod
+from collections.abc import Coroutine
 from typing import Any
 
 from memmachine_server.common.data_types import SimilarityMetric
+
+
+async def gather_or_cancel[T](*aws: Coroutine[Any, Any, T]) -> list[T]:
+    """
+    Run `aws` concurrently and return their results in order, as asyncio.gather does.
+
+    If one fails, or the caller is cancelled, cancel the rest and wait for
+    them to end before raising, so a failed call leaves no work running.
+    """
+    tasks = [asyncio.create_task(aw) for aw in aws]
+    try:
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            # gather() has already cancelled them all if the caller was
+            # cancelled, and raises once the first ends: another cancel()
+            # would interrupt the cleanup of those still ending.
+            if not task.cancelling():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
 
 class Embedder(ABC):
@@ -28,7 +50,7 @@ class Embedder(ABC):
                 self._ingest_embed(inputs[i : i + self.batch_size], max_attempts)
                 for i in range(0, len(inputs), self.batch_size)
             ]
-            batch_results = await asyncio.gather(*tasks)
+            batch_results = await gather_or_cancel(*tasks)
             results = []
             for batch in batch_results:
                 results.extend(batch)
@@ -50,7 +72,7 @@ class Embedder(ABC):
                 self._search_embed(queries[i : i + self.batch_size], max_attempts)
                 for i in range(0, len(queries), self.batch_size)
             ]
-            batch_results = await asyncio.gather(*tasks)
+            batch_results = await gather_or_cancel(*tasks)
             results = []
             for batch in batch_results:
                 results.extend(batch)
