@@ -35,8 +35,9 @@ may also hold tens of thousands to tens of millions of rows.
 ## Design
 
 The store supports PostgreSQL and SQLite, and refuses an engine of any other
-dialect. It has one physical schema on both, since a layout that differs
-between dialects is harder to maintain; the ORM models are the tables.
+dialect. It has the same tables, columns, keys, and indexes on both, since a
+layout that differs between dialects is harder to maintain; the ORM models are
+the tables.
 
 Event memory divides each event into *segments*, and its *deriver* derives
 from each segment the *derivatives*, texts whose vectors a search compares
@@ -58,12 +59,10 @@ created again; the store addresses everything by partition UUID.
 - `segment_store_sg` and `segment_store_dv_ln`, the segment and
   derivative-link tables, shared by all tenants and not partitioned. Rows
   carry no tenant name; they are keyed by the partition's UUID alone, so a
-  query cannot name the wrong tenant, and a handle reaches only the partition
-  whose UUID it holds, even after the partition's name belongs to a newer
-  one. Random UUIDs are unique across nodes without coordination, so a
-  tenant's rows move between databases verbatim, and on PostgreSQL a
-  16-byte UUID also keeps index entries narrower than a composite string key
-  of more than 15 bytes.
+  query cannot name the wrong tenant. Random UUIDs are unique across nodes
+  without coordination, so a tenant's rows move between databases verbatim,
+  and on PostgreSQL a 16-byte UUID also keeps index entries narrower than a
+  composite string key of more than 15 bytes.
 
 The link table keeps its foreign key to the segment table (`ON DELETE
 CASCADE`), both sides keyed by partition UUID. The segment table has no

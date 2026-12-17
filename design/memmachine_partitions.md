@@ -445,8 +445,8 @@ That data is therefore deleted after the two retentions, one after the other.
 - **Passing the key to semantic memory as the project.** The project's sets
   would then be named for the key. The API returns set ids, and they would
   change every time a partition is created again under the same name. A purge
-  round could not find a partition's sets even then, because nothing records
-  which sets a project owns.
+  round could not find a partition's sets even then, because a set id embeds the
+  organization as well, and a purge round knows only the partition's UUID.
 - **Keeping the name held through a delete request's semantic step**, so that no
   later partition exists while the step deletes features by name. Each way of
   holding it was weighed against the loss it prevents, which needs concurrent

@@ -146,8 +146,8 @@ starts empty in every store.
   is not started. It hands the registry to the owner, or to whoever builds
   the owner. In the server, the builder is the resource manager, and it also
   runs the namespace's purge rounds on a partition manager of its own over
-  the owner's stores. The owner does not start or stop the registry it is
-  given, since the builder controls that lifecycle.
+  the owner's stores. The owner does not start the registry it is
+  given.
 
 A registry is given its namespace when it is built, and an owner takes a
 registry that is already built, so a library user may give several owners
@@ -302,7 +302,7 @@ partition it found deletes it with `unregister_uuid`, by the UUID it found:
 `ListedPartition.partition_uuid` from a listing, or
 `PartitionPendingError.partition_uuid` from a lookup of a pending partition.
 
-No operation renames a partition; one may be added when an owner needs it.
+No operation renames a partition; one may be added when an owner wants it.
 A reservation or a registration holds the partition's name as of the call
 that returned it, and `confirm` and `require_current` match on the name as
 well as the UUID, so adding a rename would mean matching them on the UUID
@@ -839,8 +839,8 @@ differs where a store is remote:
   are registry methods and take a name, a UUID, or a prefix. The reasons are
   in [Handles](#handles).
 - **The registry is given its namespace, and the owner is given its registry.**
-  A memory system takes its registry already bound to a namespace, so a library
-  user can run several owners side by side.
+  Event memory takes its registry already bound to a namespace, so a library
+  user can run several event memories side by side.
 - **Purge and drop are separate steps.** A purge deletes records from
   storage the partition shares with other partitions, over one call or many,
   until the purge is finished; a drop removes the storage the partition keeps
@@ -960,9 +960,9 @@ differs where a store is remote:
 
 ### Catalog placement
 
-- **Keep the catalog in the backend.** Neither Qdrant nor Milvus can
-  arbitrate a creation between processes: two processes that create the
-  same name both succeed (see [Problem](#problem)).
+- **Keep the catalog in the backend.** Neither Qdrant nor Milvus has a
+  transaction, so neither can delete a partition's entry and queue its
+  tombstone in one step.
 - **Process-local locks.** They serialize within one process, and any
   process may serve any partition.
 - **Each store keeps its own catalog.** Each store is safe on its own, and a
@@ -974,12 +974,12 @@ differs where a store is remote:
   peers' deletion; the remote-safe purge (leases, retention, backoff), which
   the segment store's single-transaction purge lacks, would be built again
   there; and a memory system without a segment store could not use it.
-- **Keeping a partition's name beside its UUID in each store's records**, as
-  a Kubernetes owner reference keeps an owner's name and UID, and the
-  garbage collector reads the owner by name and compares UIDs. Every store
-  would then hold names for this check alone, and every caller would have to
-  compare the UUIDs after the lookup: one that did not would act on a later
-  partition registered under the same name.
+- **Keeping a partition's name beside its UUID in each store's records**, as a
+  Kubernetes owner reference keeps an owner's name and UID, and the garbage
+  collector reads the owner by name and compares UIDs. Every store would then
+  hold names, and every caller would have to compare the UUIDs after the
+  lookup: one that did not would act on a later partition registered under the
+  same name.
 - **The UUID as the only identifier**, with names resolved elsewhere. Every
   caller would then keep a mapping of its own from names to UUIDs and keep
   its names unique, or a layer above would keep the mapping and need pending
@@ -1208,10 +1208,11 @@ differs where a store is remote:
   code point is one higher, so one read on the primary key that begins at
   that string returns the first name of the next group.
 - **Returning each listed partition's registration time, or how long it has
-  been pending.** It is left until a caller needs it, since it can be added
-  without a change to the tables: they hold the time, `registered_at`, set
-  when the name is reserved. The listing's own read would compute the duration
-  from the database's clock: a caller that subtracts `registered_at` from its
+  been pending.** It is left until a caller needs it; the error for a
+  pending partition already gives the time it has been pending since. A
+  listing that returned the duration would compute it in its own read, from
+  the database's clock: the tables hold the time, `registered_at`, set when
+  the name is reserved, and a caller that subtracts `registered_at` from its
   own clock's time gets a duration that includes the difference between the
   two clocks.
 

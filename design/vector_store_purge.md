@@ -10,13 +10,16 @@ issued when the partition is deleted, has three defects:
 
 - A write in flight during the deletion, from a handle in another process,
   lands after it and outlives it.
-- - One filter-delete of a large partition cannot promise to return in
-  reasonable time (measured in the [Qdrant](qdrant_vector_store.md#purge)
-  document). - Nothing records the intent to delete, so a deletion that
-  fails or stops part way leaves records that nothing deletes. However it
-  runs, the deletion of a large partition must not significantly slow the
-  backend's other operations; each store's way of deleting is chosen by that
-  measure (see [Per-backend rounds](#per-backend-rounds)).
+- The time one filter-delete takes grows with the partition's size
+  (measured in the [Qdrant](qdrant_vector_store.md#purge) document), so a
+  deletion of a large partition in one request cannot promise to return in
+  reasonable time.
+- Nothing records the intent to delete, so a deletion that fails or stops
+  part way leaves records that nothing deletes.
+
+However it runs, the deletion of a large partition must not significantly slow
+the backend's other operations; each store's way of deleting is chosen by that
+measure (see [Per-backend rounds](#per-backend-rounds)).
 
 ## Design
 

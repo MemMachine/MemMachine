@@ -42,8 +42,8 @@ registry](partition_registry.md),
   a 413. An upsert refused with either is halved until its halves fit or a
   single point is refused. A malformed batch is halved too, since only the
   message, which the store does not parse, tells the two 400s apart. Sizing
-  requests beforehand would rely on how qdrant-client encodes a request, which
-  it does not document and could change. gRPC has no such limit: Qdrant's server
+  requests beforehand would mean repeating the encoding qdrant-client does
+  inside its generated API code. gRPC has no such limit: Qdrant's server
   and qdrant-client set none, and an upsert of 144 MB as REST JSON, a 52 MB gRPC
   message, went through. Any other error raises at once: a timed-out request may
   still be applied, and sending it again adds load to a server already too slow.
@@ -184,11 +184,9 @@ longer than 25 s and a 32 s stall.
 **One node.** Upserts and deletes pass `wait=True` and return once Qdrant has
 applied them, so a later query reflects them; writes to a point apply in one
 order. The store does not state this: Milvus does not give it at the level its
-store reads at, and the two stores are to give similar guarantees by default; it
-also holds on one node alone, so a caller that relied on it would break on a
-replicated collection. The write is durable once it returns, as the contract
-promises, because Qdrant syncs its write-ahead log before it applies a write
-whose caller waits.
+store reads at, and the two stores are to give similar guarantees by default.
+The write is durable once it returns, as the contract promises, because Qdrant
+syncs its write-ahead log before it applies a write whose caller waits.
 
 **Why the writes wait.** Without `wait`, Qdrant replies once it has appended a
 write to its write-ahead log, which it syncs to disk every 5 s by default
