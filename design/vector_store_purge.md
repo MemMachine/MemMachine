@@ -37,10 +37,9 @@ A tombstone becomes *due* once the partition namespace's
   committed can land after it, and the backend cannot refuse it. The longest
   time a write can be in flight after that check has three parts (see
   [fencing](partition_registry.md#fencing)), and one of them is the time the
-  client allows the write. `request_timeout_seconds` (30 by default) limits
-  each request of the write on Milvus, and each wait within a request on
-  Qdrant over REST. Every such write has landed once that longest time has
-  passed since the deletion.
+  client allows the write, which `request_timeout_seconds` (30 by default)
+  sets for each of its requests. Every such write has landed once that
+  longest time has passed since the deletion.
 - **What a round sees.** A round lists the partition's records with the store's
   own reads, which may lag writes by a delay the store states (see
   [consistency](vector_store_consistency.md)): at most `common.gracefulTime` (5

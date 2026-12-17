@@ -195,12 +195,11 @@ parameter sets in key order, SQLAlchemy hands them to the driver, and both
 keep the list's order, which neither documents. A client that sent them in
 another order would let two deletions of overlapping segments deadlock,
 which PostgreSQL ends by failing one of them, and the store's
-test of concurrent overlapping deletions is there to catch such a client,
-though a run in which the deletions do not overlap passes. Sending each
-statement in its own round trip would rest on documented behavior alone, and
-was not chosen for its cost: 19 ms against 2.5 for 100 segments and 166
-against 10 for 1,000, measured on a local PostgreSQL 18.6 with a 0.34 ms
-round trip.
+test of concurrent overlapping deletions is there to catch such a client.
+Sending each statement in its own round trip would rest on documented
+behavior alone, and was not chosen for its cost: 19 ms against 2.5 for 100
+segments and 166 against 10 for 1,000, measured on a local PostgreSQL 18.6
+with a 0.34 ms round trip.
 
 ### SQLite connections
 
@@ -282,11 +281,9 @@ partition UUID is then priced about the same as the lookup. The planner may
 choose the scan, which reads the partition's whole range for each key,
 where the `IN` list reads it once. A statement that names one key outright
 is priced the same way, and each `DELETE` of `delete_segments` is such a
-statement. One large partition among many of one row can raise the estimate
-above that, as in the first distribution above. Measured on PostgreSQL 18.6
-under generic plans, with one 10,000-segment partition among 1,000,000
-partitions of one segment each (an estimate of 1.3 to 1.4 rows per
-partition):
+statement. Measured on PostgreSQL 18.6 under generic plans, with one
+10,000-segment partition among 1,000,000 partitions of one segment each (an
+estimate of 1.3 to 1.4 rows per partition):
 
 - The seed read of 20 segments read 202,060 blocks against 10,103 for the
   `IN` list, the link read for 20 derivative UUIDs 199,720 against 9,986,
