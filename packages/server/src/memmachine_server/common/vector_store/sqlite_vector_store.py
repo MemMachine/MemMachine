@@ -865,7 +865,7 @@ class SQLiteVectorStore(VectorStore):
         self._sa_metadata.remove(records_table)
         self._search_engines.pop(partition_uuid, None)
 
-        # A save whose transaction runs after this drop unlinks its own file.
+        # A save that starts after this commit unlinks its own file.
         index_path = self._index_path(partition_uuid)
         if index_path is not None:
             await asyncio.to_thread(index_path.unlink, missing_ok=True)

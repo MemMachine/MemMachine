@@ -178,8 +178,9 @@ rename](#the-flush-after-the-rename), the sequences that end without a flush
 or a write-through lost their change in every trial. On macOS, a rename with
 no flush after it was lost in every trial on APFS and HFS+. A write issued
 while a copy runs can be in the copy, so a copy can hold a change that a power
-failure at the end of the sequence would lose. No test shows that a physical
-drive completes a flush.
+failure at the end of the sequence would lose. On Windows and macOS no copy
+was taken while a step ran, so the tests there saw fewer states of the disk
+than on Linux. No test shows that a physical drive completes a flush.
 
 The helper was also run between SQLite commits in the store's order: a commit,
 the publication, and the commit that trims the log. A script stood in for the
@@ -223,16 +224,13 @@ leave an unusable index or a database that does not open:
   The flush reported success, and the index was unreadable after it. Repairing
   the file system left the index file empty.
 
-On Windows and macOS no copy was taken while a step ran, so the tests there
-saw fewer states of the disk than on Linux.
-
 ## Save, trim, and directory creation
 
 The store keeps one row per partition in a partitions table. The store saves
 first. Then, in one transaction, it marks the partition's index saved in that
 row and deletes from the log the operations the saved index holds. Dropping a
-partition deletes its row. If that row is gone, the partition was dropped, and
-the store removes the file the save published.
+partition deletes its row. If that row is gone, the partition was dropped
+before the save, and the store removes the file the save published.
 
 `prepare`, the store's setup step, runs before a server starts and creates the
 index directory. A directory's entry is held by its parent, so on Linux and
