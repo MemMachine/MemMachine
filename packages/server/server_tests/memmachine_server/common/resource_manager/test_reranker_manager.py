@@ -1,7 +1,6 @@
 import copy
 import importlib
 from types import SimpleNamespace
-from typing import cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -19,10 +18,7 @@ from memmachine_server.common.configuration.reranker_conf import (
 from memmachine_server.common.data_types import SimilarityMetric
 from memmachine_server.common.embedder import Embedder
 from memmachine_server.common.errors import InvalidRerankerError
-from memmachine_server.common.resource_manager.reranker_manager import (
-    EmbedderFactory,
-    RerankerManager,
-)
+from memmachine_server.common.resource_manager.reranker_manager import RerankerManager
 from server_tests.memmachine_server.conftest import requires_sentence_transformers
 
 
@@ -89,7 +85,7 @@ class FakeEmbedder(Embedder):
 
 
 class FakeEmbedderFactory:
-    async def get_embedder(self, _: str) -> Embedder:
+    async def get_embedder(self, name: str) -> Embedder:
         return FakeEmbedder()
 
 
@@ -97,7 +93,7 @@ class FakeEmbedderFactory:
 def reranker_manager(mock_conf):
     return RerankerManager(
         conf=mock_conf,
-        embedder_factory=cast(EmbedderFactory, FakeEmbedderFactory()),
+        embedder_factory=FakeEmbedderFactory(),
     )
 
 
@@ -163,7 +159,7 @@ async def test_build_cohere_reranker_passes_base_url(monkeypatch):
     )
     reranker_manager = RerankerManager(
         conf=conf,
-        embedder_factory=cast(EmbedderFactory, FakeEmbedderFactory()),
+        embedder_factory=FakeEmbedderFactory(),
     )
 
     reranker = await reranker_manager.get_reranker("cohere_reranker_id")
@@ -199,7 +195,7 @@ async def test_build_cohere_reranker_omits_base_url_when_not_configured(monkeypa
     )
     reranker_manager = RerankerManager(
         conf=conf,
-        embedder_factory=cast(EmbedderFactory, FakeEmbedderFactory()),
+        embedder_factory=FakeEmbedderFactory(),
     )
 
     reranker = await reranker_manager.get_reranker("cohere_reranker_id")
@@ -232,7 +228,7 @@ async def test_build_cohere_reranker_passes_key_from_environment(monkeypatch):
     )
     reranker_manager = RerankerManager(
         conf=conf,
-        embedder_factory=cast(EmbedderFactory, FakeEmbedderFactory()),
+        embedder_factory=FakeEmbedderFactory(),
     )
 
     reranker = await reranker_manager.get_reranker("cohere_reranker_id")
@@ -265,7 +261,7 @@ async def test_build_cohere_reranker_passes_prompt(monkeypatch):
     )
     reranker_manager = RerankerManager(
         conf=conf,
-        embedder_factory=cast(EmbedderFactory, FakeEmbedderFactory()),
+        embedder_factory=FakeEmbedderFactory(),
     )
 
     reranker = await reranker_manager.get_reranker("cohere_reranker_id")
@@ -343,7 +339,7 @@ def _cross_encoder_reranker_manager(
     )
     reranker_manager = RerankerManager(
         conf=conf,
-        embedder_factory=cast(EmbedderFactory, FakeEmbedderFactory()),
+        embedder_factory=FakeEmbedderFactory(),
     )
     return conf, reranker_manager
 
@@ -463,7 +459,7 @@ async def test_cross_encoder_reranker_puts_prompt_before_query():
                 ),
             },
         ),
-        embedder_factory=cast(EmbedderFactory, FakeEmbedderFactory()),
+        embedder_factory=FakeEmbedderFactory(),
     )
     plain = await reranker_manager.get_reranker("plain")
     prompted = await reranker_manager.get_reranker("prompted")
@@ -526,7 +522,7 @@ async def test_build_amazon_bedrock_reranker_passes_credentials_from_environment
     )
     reranker_manager = RerankerManager(
         conf=conf,
-        embedder_factory=cast(EmbedderFactory, FakeEmbedderFactory()),
+        embedder_factory=FakeEmbedderFactory(),
     )
 
     await reranker_manager.get_reranker("aws_reranker_id")

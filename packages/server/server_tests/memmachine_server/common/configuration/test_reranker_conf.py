@@ -275,6 +275,7 @@ def test_reranker_keys_reject_non_string(conf_class, config):
         (f"${SECRET_VARIABLE}", "secret-from-env"),
         (f"${{{SECRET_VARIABLE}}}", "secret-from-env"),
         ("plain-secret", "plain-secret"),
+        (f"${{{EMPTY_VARIABLE}}}", ""),
         (f"${UNSET_VARIABLE}", f"${UNSET_VARIABLE}"),
     ],
 )

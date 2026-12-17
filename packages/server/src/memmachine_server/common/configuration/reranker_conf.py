@@ -128,10 +128,7 @@ class AmazonBedrockRerankerConf(
         cls, v: SecretStr | str | None
     ) -> SecretStr | str | None:
         """Resolve environment variable references in the AWS credentials."""
-        if v is None:
-            return None
-        resolved = cls._resolve_env(v)
-        return SecretStr(resolved) if isinstance(resolved, str) else resolved
+        return cls._resolve_env_secret(v)
 
 
 class CohereRerankerConf(YamlSerializableMixin, WithValueFromEnv):
@@ -181,10 +178,7 @@ class CohereRerankerConf(YamlSerializableMixin, WithValueFromEnv):
     @classmethod
     def resolve_cohere_key(cls, v: SecretStr | str | None) -> SecretStr | str | None:
         """Resolve environment variable references in the Cohere API key."""
-        if v is None:
-            return None
-        resolved = cls._resolve_env(v)
-        return SecretStr(resolved) if isinstance(resolved, str) else resolved
+        return cls._resolve_env_secret(v)
 
     @field_validator("base_url")
     @classmethod

@@ -43,8 +43,10 @@ For the `declarative` backend, start from `sample_configs/episodic_memory_config
 - Under the Neo4j store, set `user` to your `NEO4J_USER` (default `neo4j`) and
   `password` to `$NEO4J_PASSWORD`
 
-Only `password` and `api_key` read `$ENV_NAME` values from `.env`; `user` and
-`db_name` must be written out literally.
+`password`, `api_key` and the other secret settings read `$ENV_NAME` values;
+`user` and `db_name` don't, so write them out literally. The server sees only
+the variables listed in the `memmachine` service's `environment` in
+`docker-compose.yml`, so to use another variable from `.env`, add it there too.
 
 ### 3. Start Services
 

@@ -324,8 +324,7 @@ class MilvusConf(MetricsFactoryIdMixin, YamlSerializableMixin, WithValueFromEnv)
     @classmethod
     def resolve_token(cls, v: SecretStr | str) -> SecretStr | str | None:
         """Resolve environment variable references in the token."""
-        resolved = cls._resolve_env(v)
-        return SecretStr(resolved) if isinstance(resolved, str) else resolved
+        return cls._resolve_env_secret(v)
 
     @field_validator("db_name", mode="before")
     @classmethod
