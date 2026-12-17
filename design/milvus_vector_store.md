@@ -33,13 +33,14 @@ registry](partition_registry.md),
   resolves by type (on 2.6.24, BITMAP for BOOL, STL_SORT for TIMESTAMPTZ,
   HYBRID otherwise: BITMAP under 100 distinct values, STL_SORT above). A
   datetime is a TIMESTAMPTZ field holding its instant, written in UTC: a
-  filter compares only instants, a search returns record UUIDs and scores, and
-  Milvus refuses an offset with a seconds component. Milvus caps a collection at
-  `proxy.maxFieldNum` fields (64 on 2.6, 256 on 3.0), so a store declares at
-  most 60 properties on 2.6. A condition whose value is of another type than
-  its key declares matches nothing. Negation is the complement, as on Qdrant:
-  a negated condition holds where the property has no value, which Milvus's
-  SQL-style null evaluation does not give on its own.
+  filter compares only instants, a search returns only record UUIDs and
+  scores, and the SQL store that is the source of truth keeps the offset.
+  Milvus caps a collection at `proxy.maxFieldNum` fields (64 on 2.6, 256 on
+  3.0), so a store declares at most 60 properties on 2.6. A condition whose
+  value is of another type than its key declares matches nothing. Negation is
+  the complement, as on Qdrant: a negated condition holds where the property
+  has no value, which Milvus's SQL-style null evaluation does not give on its
+  own.
 - **Scores** are the server's (cosine similarity, inner product, and the
   square root of Milvus's squared Euclidean distance).
 - **Server-configured limits stay the server's.** A search `limit` reaches the
@@ -70,10 +71,12 @@ registry](partition_registry.md),
   request failed with a gRPC status such as UNAVAILABLE, it sends the request
   again until the store's `request_timeout_seconds` has passed
   (`retry_on_rpc_failure`).
-- **Milvus Lite is not supported.** It is a separate embedded engine that
-  indexes and enforces collection properties differently; a URI ending in `.db`,
-  which pymilvus serves with Lite, is refused. Every call the store makes exists
-  in Milvus 2.6.8 and later; CI tests against 2.6.24.
+- **Milvus Lite is not supported.** It is not a realistic production
+  deployment, and it is a separate embedded engine that indexes and enforces
+  collection properties differently, so tests on it say little about a Milvus
+  server; a URI ending in `.db`, which pymilvus serves with Lite, is refused.
+  Every call the store makes exists in Milvus 2.6.8 and later; CI tests
+  against 2.6.24.
 
 ### Why a shared collection
 
@@ -262,9 +265,8 @@ from 2.6.16).
 
 **The store reads at Bounded**: it creates its native collection at Bounded
 by name, rather than at whatever level pymilvus defaults to, and names no
-level on a read, so every read runs at the collection's level. The level is not configurable:
-the stated delay of at most `common.gracefulTime` and the tombstone retention
-depend on it.
+level on a read, so every read runs at the collection's level. The level is
+not configurable, like the index and the search parameters.
 
 Measured on Milvus 2.6.24 (4 CPUs / 5 GB; one native collection in this
 layout, 300 tenants x 1,000 rows of 128 dimensions; 8 tasks searching tenants

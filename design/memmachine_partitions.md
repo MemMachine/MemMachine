@@ -24,12 +24,13 @@ afterward, in one transaction.
 
 The components are the session data manager, the episode store, the episodic
 memory manager with its instance cache, short-term memory, long-term memory, and
-semantic memory. They keep their schemas, since this aim needs no change to
-them. The design relies on one property of a component: it stores a partition's
-data under a single string, and treats that string as opaque. Semantic memory
-lacks that property, and [Semantic memory](#semantic-memory) describes what
-follows. [What this design leaves open](#what-this-design-leaves-open) lists
-what this design does not decide.
+semantic memory. They keep their schemas: the design meets this aim with the
+fewest changes, and does not settle how a component should store its data. The
+design relies on one property of a component: it stores a partition's data under
+a single string, and treats that string as opaque. Semantic memory lacks that
+property, and [Semantic memory](#semantic-memory) describes what follows. [What
+this design leaves open](#what-this-design-leaves-open) lists what this design
+does not decide.
 
 ## Problem
 
@@ -138,8 +139,7 @@ memory's own retention. No two MemMachine partitions have the same key, so the
 event memory partition named for a key belongs to one MemMachine partition.
 
 The stores work on every memory that the deployment configures, including a
-memory whose `enabled` setting is off. A disabled memory can have data that was
-written while it was enabled, and the purge rounds delete that data too.
+memory whose `enabled` setting is off.
 
 ### Creation
 
@@ -223,9 +223,7 @@ it was deleted in the meantime. When such a request reports success, the
 partition was therefore live after the writes. What the failed request wrote
 under the key stays there, out of reach of every later request, until the
 partition's purge rounds delete it. A request that only reads makes no second
-check: the data under a deleted partition's key stays in place until its purge
-rounds, so a read that is running when the unregistration commits returns what
-it would have returned had the partition not been unregistered.
+check.
 
 ### Deletion and purge
 
@@ -363,11 +361,12 @@ That data is therefore deleted after the two retentions, one after the other.
   pending ones included, and the name of every partition of an organization
   starts with the organization's id. MemMachine therefore keeps no table of its
   own for listing.
-- **The components keep their schemas.** The key is passed in each component's
-  own parameter for it, and each store calls a component's operations. Long-term
-  memory's wiring has two functions that create and delete the event memory
-  partition for a key, and semantic memory's `start` takes the check that
-  ingestion uses to tell whether an episode is live.
+- **The components keep their schemas.** The design meets its aim with the
+  fewest changes. The key is passed in each component's own parameter for it,
+  and each store calls a component's operations. Long-term memory's wiring has
+  two functions that create and delete the event memory partition for a key, and
+  semantic memory's `start` takes the check that ingestion uses to tell whether
+  an episode is live.
 - **Event memory manages its own partitions.** When the deployment configures
   event memory, MemMachine creates one event memory partition for each
   MemMachine partition and deletes it by name. Event memory's own registry and
@@ -410,8 +409,6 @@ That data is therefore deleted after the two retentions, one after the other.
   created with the status `CREATING`. A successful get therefore does not mean
   the project is usable: a caller reads `live`.
 - **The stores work on every configured memory, whether or not it is enabled.**
-  A disabled memory can have data that was written while it was enabled, and the
-  purge rounds delete that data.
 
 ## Alternatives considered
 
@@ -433,8 +430,8 @@ That data is therefore deleted after the two retentions, one after the other.
   tombstone spreads purge rounds across processes, and a round is safe to repeat
   or to run beside another round on the same tombstone.
 - **Deleting the record in the delete request**, so that the records alone could
-  serve as the list of partitions. The records would then be a second source,
-  beside the registry, for which partitions exist.
+  serve as the list of partitions. The registry decides every request, listing
+  included, so a record that stays until the purge is never visible.
 - **Listing from the records and checking each against the registry.** Every
   record would store its partition's name and organization. Listing would read
   the registry once for each record. A partition whose creation stopped before
@@ -448,8 +445,8 @@ That data is therefore deleted after the two retentions, one after the other.
 - **Passing the key to semantic memory as the project.** The project's sets
   would then be named for the key. The API returns set ids, and they would
   change every time a partition is created again under the same name. A purge
-  round could not find a partition's sets even then, because semantic memory has
-  no operation that returns the sets of a project.
+  round could not find a partition's sets even then, because nothing records
+  which sets a project owns.
 - **Keeping the name held through a delete request's semantic step**, so that no
   later partition exists while the step deletes features by name. Each way of
   holding it was weighed against the loss it prevents, which needs concurrent
@@ -469,8 +466,8 @@ That data is therefore deleted after the two retentions, one after the other.
   that cite the deleted partition's episodes instead of the two default sets'
   features. It changes what a deletion removes: a feature that a caller adds
   through the API without citations cites no episode, and a feature in the
-  organization's default set can cite several projects' episodes. Semantic
-  storage has no operation for it.
+  organization's default set can cite several projects' episodes. It would be
+  redesign work: semantic storage has no operation for it.
 
 ## What this design leaves open
 
@@ -495,16 +492,11 @@ That data is therefore deleted after the two retentions, one after the other.
   cache is shared across processes, and whether MemMachine stops writing an
   episode to each memory itself.
 - **Whether the requests that treat a pending partition as absent (see
-  [Creation](#creation)) report it as pending.** Also whether the server deletes
-  a pending partition that no caller deletes.
+  [Creation](#creation)) report it as pending.**
 - **Renaming a partition.** The registry has no rename operation, and semantic
   sets are named by organization and project.
 - **Paging the API's list of partitions, or limiting how many one request
   returns.** A request returns all of an organization's partitions.
-- **Creating all of a partition's storage before the partition is confirmed.**
-  Declarative memory creates a partition's collections at the partition's first
-  write, and their indexes once a collection grows past a size threshold.
-  Semantic memory creates a set at the set's first write.
 - **Which word the server's code, configuration, and documentation use for a
   project** ([#1812](https://github.com/MemMachine/MemMachine/issues/1812)).
 

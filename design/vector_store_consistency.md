@@ -67,14 +67,16 @@ read can miss a write another replica has (see
 ## Decisions
 
 **The contract has no `get`.** An `upsert` replaces a whole record, so a caller
-that changes part of a record needs the rest of it. Semantic memory's
-`update_feature` changes part of a feature and needs nothing from the vector
-store. A feature's vector record holds the embedding alone, and the feature's
-row in semantic memory's SQL database is the authority for everything else. An
-update that is given a new embedding writes the row and the whole vector
-record, and any other update writes the row alone. The alternative, an update
-that reads the stored embedding back with a `get` and writes it again with the
-feature's changed properties, was rejected:
+that changes part of a record needs the rest of it. A vector store is an index
+derived from records that its callers hold, so a caller takes the rest from its
+own store. Semantic memory's `update_feature`, for example, changes part of a
+feature and needs nothing from the vector store. A feature's vector record
+holds the embedding alone, and the feature's row in semantic memory's SQL
+database is the authority for everything else. An update that is given a new
+embedding writes the row and the whole vector record, and any other update
+writes the row alone. The alternative, an update that reads the stored
+embedding back with a `get` and writes it again with the feature's changed
+properties, was rejected:
 
 - A read that feeds a write turns a stale read into a lasting wrong write.
   Concurrent updates could write an old embedding back over a new one on every
@@ -88,12 +90,11 @@ feature's changed properties, was rejected:
 
 **A query returns UUIDs and scores.** Returned properties would be copies
 of what the callers' own stores hold, only as fresh as the store's reads,
-and an invitation to treat them as the record; no caller needs them. Each
-caller resolves a hit through the store that owns the mapping: event
-memory through the derivative link rows of the [segment
-store](segment_store_shared_tables.md#design), semantic memory through the
-feature row's `vector_uuid` column. Properties are still stored and filtered
-on.
+and an invitation to treat them as the record. Each caller resolves a hit
+through the store that owns the mapping: event memory through the derivative
+link rows of the [segment store](segment_store_shared_tables.md#design),
+semantic memory through the feature row's `vector_uuid` column. Properties
+are still stored and filtered on.
 
 **Every read of a store runs at one level.** On Milvus that is Milvus's
 default, Bounded, for searches and for the purge's listing alike; the purge is
@@ -139,7 +140,7 @@ but makes writes unavailable while a shard's permanent leader is down.
   only at Strong's cost.
 - **Carry write timestamps across processes**, in the registry (a SQL write
   per upsert) or as session tokens returned to API clients (an API change),
-  for read-your-writes. No caller needs read-your-writes on search.
+  for read-your-writes.
 - **Per-handle guarantee timestamps on Milvus**, so a tenant waits only for
   its own writes: pymilvus does not return a write's timestamp from its client
   API and documents a caller's guarantee timestamp as valid only at the

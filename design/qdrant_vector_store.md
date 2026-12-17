@@ -42,12 +42,11 @@ registry](partition_registry.md),
   a 413. An upsert refused with either is halved until its halves fit or a
   single point is refused. A malformed batch is halved too, since only the
   message, which the store does not parse, tells the two 400s apart. Sizing
-  requests beforehand would mean repeating the encoding qdrant-client does
-  inside its generated API code. gRPC has no such limit: Qdrant's server and
-  qdrant-client set none, and an upsert of 144 MB as REST JSON, a 52 MB gRPC
-  message, went through. Any other error raises at once: a timed-out request
-  may still be applied, and sending it again adds load to a server already too
-  slow.
+  requests beforehand would rely on how qdrant-client encodes a request, which
+  it does not document and could change. gRPC has no such limit: Qdrant's server
+  and qdrant-client set none, and an upsert of 144 MB as REST JSON, a 52 MB gRPC
+  message, went through. Any other error raises at once: a timed-out request may
+  still be applied, and sending it again adds load to a server already too slow.
 
 ## Point ids
 
@@ -121,8 +120,7 @@ any backup, as record UUIDs are in any Qdrant snapshot. So a read-level leak
 plus an ordinary tenant account would become targeted deletion of other
 tenants' records, where UUIDv5 needs write access to a database. Any mapping
 that the partition UUID alone can reverse, encryption included, has the same
-property; encryption under a separate secret does not, but adds a secret to
-keep and never change. A reversible id is also not a proper UUID: an XOR of
+property. A reversible id is also not a proper UUID: an XOR of
 two version-4 UUIDs has version 0 and variant 0, and a UUIDv8 fixes 6 of its
 128 bits, leaving 122 free, too few to hold an arbitrary record UUID's 122
 random bits and 4 version bits reversibly.
@@ -185,20 +183,19 @@ longer than 25 s and a 32 s stall.
 
 **One node.** Upserts and deletes pass `wait=True` and return once Qdrant has
 applied them, so a later query reflects them; writes to a point apply in one
-order. The store does not state this: the contract needs only a write durable
-on return. Qdrant gives that to a write whose caller waits, since it syncs
-its write-ahead log before it applies the write. The contract promises no
-read-your-writes, and on Milvus a query can lag a write by up to
-`common.gracefulTime`, so no caller relies on a store to see its own writes
-at once.
+order. The store does not state this: Milvus does not give it at the level its
+store reads at, and the two stores are to give similar guarantees by default; it
+also holds on one node alone, so a caller that relied on it would break on a
+replicated collection. The write is durable once it returns, as the contract
+promises, because Qdrant syncs its write-ahead log before it applies a write
+whose caller waits.
 
 **Why the writes wait.** Without `wait`, Qdrant replies once it has appended a
 write to its write-ahead log, which it syncs to disk every 5 s by default
 (`flush_interval_sec`), and applies the write from a queue. So a power loss can
-lose a write that returned, where the contract promises one durable on return.
-Measured over gRPC with one writer process (Qdrant 1.19.1, 4 CPUs / 4 GB; each
-phase on a fresh collection of 100 tenants x 1,000 points of 768 dimensions in
-the store's per-tenant layout; two rounds):
+lose a write that returned. Measured over gRPC with one writer process (Qdrant
+1.19.1, 4 CPUs / 4 GB; each phase on a fresh collection of 100 tenants x 1,000
+points of 768 dimensions in the store's per-tenant layout; two rounds):
 
 | | `wait=True` | `wait=False` |
 |---|---|---|
@@ -222,11 +219,12 @@ Writers that did not wait kept the rate, and their writes returned within 1.3
 s, except 2 of 115,200 that failed when the server closed the connection.
 Beside waiting writers, the 4 searchers completed 5-46% fewer searches than
 beside writers that did not wait. In a separate run, one round without waiting
-stalled for 4.4 s as well. The store waits because the contract requires it:
-only then is a write durable once it returns. For a few small batches at a
-time, the wait costs little. It also keeps writes from building up unseen:
-those Qdrant has accepted but not applied are at most the store's writes in
-flight, whose callers see the wait as latency, and those whose callers timed
+stalled for 4.4 s as well. The store waits so that a write is visible once it
+returns, which lets a test read right after it writes: Qdrant has no read that
+waits for earlier writes, as a Strong read on Milvus does. For a few small
+batches at a time, the wait costs little. It also keeps writes from building up
+unseen: those Qdrant has accepted but not applied are at most the store's writes
+in flight, whose callers see the wait as latency, and those whose callers timed
 out. And a failure to apply reaches the caller.
 
 **Replicated.** Qdrant's consistency documentation: a write succeeds once

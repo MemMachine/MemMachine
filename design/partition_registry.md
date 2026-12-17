@@ -117,8 +117,8 @@ starts empty in every store.
   progress while another is down. The manager logs each error and raises
   one: the error of the failing store that comes first in the order the
   manager was given its stores. The owner's manager creates, resolves, and
-  deletes the owner's partitions; the namespace's purge rounds run on another
-  manager over the same stores, run by the registry's builder.
+  deletes the owner's partitions; in the server, the namespace's purge rounds
+  run on another manager over the same stores, run by the registry's builder.
 - **The owner** is the memory system. It holds its stores and the
   namespace's registry, builds its partition manager over them, creates,
   gets, and deletes partitions through the manager, reaches a live partition's
@@ -143,11 +143,11 @@ starts empty in every store.
 - **The registry's builder** owns the registry's lifecycle. It calls the
   registry's `prepare` when it prepares storage, and the registry's
   `startup` before the registry serves; a registry built to prepare storage
-  is not started. It runs the namespace's purge rounds on a partition
-  manager of its own over the owner's stores, and hands the registry to the
-  owner, or to whoever builds the owner; the owner uses the same stores. The
-  owner does not start or stop the registry it is given, since the builder
-  controls that lifecycle.
+  is not started. It hands the registry to the owner, or to whoever builds
+  the owner. In the server, the builder is the resource manager, and it also
+  runs the namespace's purge rounds on a partition manager of its own over
+  the owner's stores. The owner does not start or stop the registry it is
+  given, since the builder controls that lifecycle.
 
 A registry is given its namespace when it is built, and an owner takes a
 registry that is already built, so a library user may give several owners
@@ -163,10 +163,10 @@ gives every manager of a namespace the same stores. Processes that share
 partitions use the same namespace: the same name in two namespaces is two
 separate partitions. The registry checks neither the managers' stores nor the
 processes' namespaces: a namespace kept apart on purpose looks the same as a
-misconfigured one, and checking the stores would mean recording configured
-resources in the registry. A store that names a native resource, such as a
-vector store's collection, names it with a store name of its own, apart from the
-namespace.
+misconfigured one, and checking the stores would mean keeping their
+configured ids in the registry, where an id from the configuration is not a
+stable id. A store that names a native resource, such as a vector store's
+collection, names it with a store name of its own, apart from the namespace.
 
 ### Interface
 
@@ -298,10 +298,11 @@ partition it found deletes it with `unregister_uuid`, by the UUID it found:
 `ListedPartition.partition_uuid` from a listing, or
 `PartitionPendingError.partition_uuid` from a lookup of a pending partition.
 
-No operation renames a partition. A reservation or a registration holds the
-partition's name as of the call that returned it, and `confirm` and
-`require_current` match on the name as well as the UUID, so adding a rename
-would mean matching them on the UUID alone.
+No operation renames a partition; one may be added when an owner needs it.
+A reservation or a registration holds the partition's name as of the call
+that returned it, and `confirm` and `require_current` match on the name as
+well as the UUID, so adding a rename would mean matching them on the UUID
+alone.
 
 Names are compared and sorted by their UTF-8 bytes, so the names that start
 with the same string are adjacent in that order. An owner can therefore
@@ -391,9 +392,9 @@ other than those two errors, since a caller whose task was canceled stops
 awaiting it.
 
 The table gives what a reservation's `confirm` and `cancel` do in each
-state of its partition. A repeated or late call changes nothing and
-raises, so its caller does not take it for the call that confirmed or
-canceled the reservation:
+state of its partition. Both follow one rule: each acts on a pending
+partition, and in any other state changes nothing and raises the error for
+that state:
 
 | Reservation's partition | `confirm` | `cancel` |
 |---|---|---|
@@ -734,8 +735,7 @@ let an earlier claim's end take effect after it.
   stores and one store's drop may land before the other's. Event memory's
   handle on the partition pairs the two stores' handles with the
   registration that fences it.
-- Event memory's partition manager runs no purge rounds. The server's resource
-  manager builds a registry object on each call of its
+- The server's resource manager builds a registry object on each call of its
   `get_partition_registry`. On the first call for a namespace in a database,
   it starts that object and runs the namespace's purge rounds
   (`_run_purge_rounds_forever`) on a separate `PartitionManager` over that
@@ -834,9 +834,9 @@ differs where a store is remote:
   wrong partition or registry. Standalone operations, deletion among them,
   are registry methods and take a name, a UUID, or a prefix. The reasons are
   in [Handles](#handles).
-- **The namespace is chosen by whoever builds the owner.** A memory system
-  takes its registry already bound to a namespace, so a library user can run
-  several owners side by side.
+- **The registry is given its namespace, and the owner is given its registry.**
+  A memory system takes its registry already bound to a namespace, so a library
+  user can run several owners side by side.
 - **Purge and drop are separate steps.** A purge deletes records from
   storage the partition shares with other partitions, over one call or many,
   until the purge is finished; a drop removes the storage the partition keeps
@@ -945,7 +945,9 @@ differs where a store is remote:
   reservation has been confirmed. A registered partition is pending before
   the confirmation and live after it. Unregistering a partition is one
   transaction, so no read sees a partition partway through its deletion,
-  and no third value is needed for one.
+  and no third value is needed for one. How to represent further states is
+  left until one is needed, since the boolean locks in nothing that would be
+  hard to change.
 - **`prepare` creates the registry's tables when missing**, as a store's
   `prepare` creates its own durable resources idempotently; `startup`
   creates nothing.
@@ -954,15 +956,11 @@ differs where a store is remote:
 
 ### Catalog placement
 
-- **Keep the catalog in the backend.** Neither Qdrant nor Milvus has a
-  transaction, so neither can delete a partition's entry and queue its
-  tombstone in one step.
+- **Keep the catalog in the backend.** Neither Qdrant nor Milvus can
+  arbitrate a creation between processes: two processes that create the
+  same name both succeed (see [Problem](#problem)).
 - **Process-local locks.** They serialize within one process, and any
   process may serve any partition.
-- **A lock or coordination service** (etcd, ZooKeeper). It would arbitrate,
-  but it would add a stateful dependency for a problem the deployment's
-  relational database, which every SQL-backed component already requires,
-  solves with a primary key and a transaction.
 - **Each store keeps its own catalog.** Each store is safe on its own, and a
   memory spanning several composes them by name, with the problems above.
 - **The segment store mints for the other stores.** It is the same design
@@ -975,12 +973,14 @@ differs where a store is remote:
 - **Keeping a partition's name beside its UUID in each store's records**, as
   a Kubernetes owner reference keeps an owner's name and UID, and the
   garbage collector reads the owner by name and compares UIDs. Every store
-  would then hold names, which no store holds in this design, for this check
-  alone.
-- **The UUID as the only identifier**, with names resolved elsewhere.
-  Callers choose partitions' names, so the name lookup has to be arbitrated
-  somewhere; the primary key on `(partition_namespace, partition_name)` is
-  that place.
+  would then hold names for this check alone, and every caller would have to
+  compare the UUIDs after the lookup: one that did not would act on a later
+  partition registered under the same name.
+- **The UUID as the only identifier**, with names resolved elsewhere. Every
+  caller would then keep a mapping of its own from names to UUIDs and keep
+  its names unique, or a layer above would keep the mapping and need pending
+  and deleting states and recovery of its own, repeating the registry's
+  lifecycle.
 
 ### Lifecycle
 
@@ -1007,25 +1007,26 @@ differs where a store is remote:
   fan-out again, and each of its methods can leave a store out, where the
   manager runs every step on every store it was given.
 - **Stores register handlers that the registry tracks per store.** The
-  registry would record each store's progress for each partition. A round in
-  which the purge is finished in every store already ends the partition, so
-  per-store progress adds state nothing reads.
+  registry would have to know the stores, and record each one's progress for
+  each partition. A purge is safe to repeat, so a round can ask every store
+  again, and the record would save only the calls to stores that have
+  finished.
 - **One purge step that also removes the partition's own storage.** Each
   store's purge would delete its records and then, once none remain, its
   own storage. One call then does two kinds of work, and one store's own
   storage is removed while another store's purge is not yet finished.
 - **A release for the claim of a round whose task is canceled**, taking its
-  attempt back and leaving the tombstone claimable at once, on the same
-  columns. Without it, such a round counts its attempt and delays its
-  tombstone like a round whose process died (see [Deletion and
-  purge](#deletion-and-purge)), so one rule covers every claim left
-  unended.
-- **Storage first, registry last**, with no pending state. Storage named by
-  a partition's UUID cannot be made before the registry mints the UUID, so a
-  partition's own storage is created after its reservation, and the storage
-  a store's partitions share is created by `prepare`. The cost of reserving
-  first is the pending row that a crash leaves, whose partition is deleted
-  like any other.
+  attempt back and leaving the tombstone claimable at once. Without it, such
+  a round counts its attempt and delays its tombstone like a round whose
+  process died (see [Deletion and purge](#deletion-and-purge)), so one rule
+  covers every claim left unended. Nothing important rests on the release,
+  since a round is safe to repeat, and it can be added later on the same
+  columns, with no schema change.
+- **Storage first, registry last**, with no pending state. A creation that
+  stops before it registers, or that loses the race for the name and stops
+  before it drops what it made, would leave storage that nothing records, so
+  nothing would purge it. The cost of reserving first is the pending row
+  that a crash leaves, whose partition is deleted like any other.
 - **An in-transaction fence in the SQL stores.** A SQL store would check
   liveness in the same statement as each read and hold the partition's
   catalog row under a shared lock while it writes, so a deletion would wait
@@ -1033,8 +1034,9 @@ differs where a store is remote:
   tables in the same database, the store would do so through a predicate the
   registry supplies. It would prevent late SQL writes and, for an owner
   whose stores are all in that database, save the check after a write, at
-  the cost of a second liveness mechanism and of placing the registry in
-  that database (see [Comparison with a catalog in the stores'
+  the cost of placing the registry in that database. It cannot cover a store
+  outside that database, so an owner with a vector store would need both
+  mechanisms (see [Comparison with a catalog in the stores'
   database](#comparison-with-a-catalog-in-the-stores-database)).
 - **Namespaces fixed by each memory system.** A library user could then run
   no more than one owner of each memory system per registry database.
@@ -1160,11 +1162,6 @@ differs where a store is remote:
   equality on it. This needs no prefix matching. It gives every owner
   exactly one level of grouping, whereas a prefix supports any number of
   levels without a column.
-- **A cursor that pins a snapshot**, so that every call of a listing sees
-  the registry as it was at the same moment. The registry would keep the old
-  version of every row that changes for as long as a listing can continue,
-  and a cursor would stop working when the registry discards those
-  versions.
 - **Matching the prefix with a pattern** (`LIKE`). PostgreSQL turns a prefix
   pattern into a range of the primary key, as `list_partitions` does itself,
   if the column has the `C` collation and the planner knows the pattern's
@@ -1182,14 +1179,14 @@ differs where a store is remote:
 - **An opaque continuation token in place of `after`.** A token could carry
   more than a name, for example a position after the last member of a
   group, or the snapshot to read, and the registry could change what a
-  token contains without a change to callers. `list_partitions` sorts one
-  way and reads no snapshot, so a token would carry a name alone. A name as
-  the cursor has no expiry, and a caller can begin a listing after any name.
+  token contains without a change to callers. The registry needs none of
+  these, so a token would carry a name alone. A name as the cursor has no
+  expiry, and a caller can begin a listing after any name.
 - **A cap on the limit, set where the registry is built.** Every call
   already passes a limit, so the caller bounds each call. How many
   partitions a call returns at once depends on what the caller does with
-  them. The registry has no maximum of its own, so a cap would be a second
-  bound, chosen by code that does not know the caller's use.
+  them. A cap would be a bound chosen by code that does not know the
+  caller's use.
 - **A default limit.** A service that enforces a maximum on its callers can
   use that maximum as the default. The registry enforces no maximum, so a
   default would be an arbitrary number. Passing the limit also tells the
@@ -1200,19 +1197,19 @@ differs where a store is remote:
   caller. An empty result would look like a prefix with no partitions, and
   the mistake would go unnoticed. Raising reports it.
 - **A delimiter argument that collapses names into groups**, so that a call
-  returns each group once in place of each of the group's members. No owner
-  in this design needs it, so `list_partitions` takes none. The tables would
-  support one: every member of a group sorts before the string made from the
+  returns each group once in place of each of the group's members. It is
+  left until an owner needs it, since it can be added without a change to
+  the tables: every member of a group sorts before the string made from the
   group's prefix by replacing its final delimiter with the character whose
   code point is one higher, so one read on the primary key that begins at
   that string returns the first name of the next group.
 - **Returning each listed partition's registration time, or how long it has
-  been pending.** The table holds the time, `registered_at`, set when the name
-  is reserved, and `PartitionPendingError` carries it. No caller needs either
-  from a listing, so `list_partitions` returns neither. If one did, the
-  listing's own read would compute the duration from the database's clock: a
-  caller that subtracts `registered_at` from its own clock's time gets a
-  duration that includes the difference between the two clocks.
+  been pending.** It is left until a caller needs it, since it can be added
+  without a change to the tables: they hold the time, `registered_at`, set
+  when the name is reserved. The listing's own read would compute the duration
+  from the database's clock: a caller that subtracts `registered_at` from its
+  own clock's time gets a duration that includes the difference between the
+  two clocks.
 
 ## Consequences
 

@@ -87,9 +87,6 @@ almost always by scoping the id.
   also differ by backend in form and in what a collision answers, and some
   backends, Milvus among them, have none, while scoping the id works on
   nearly every backend in the table above.
-- **Check before writing** (read the id, then write if it is absent or the
-  writer's). Not atomic: another partition's write can land between the read
-  and the write.
 - **Bare or reversible point ids on Qdrant.** A bare record UUID as the point
   id lets one partition's upsert replace another's point; a derivation that the
   partition UUID alone can reverse lets anyone who learns two partitions' UUIDs

@@ -47,22 +47,19 @@ A *round* checks each of these stores once
 (`packages/server/src/memmachine_server/server/api_v2/health.py`):
 
 - A held client is pinged. A named store the server has no client for yet is
-  connected through the database manager's getter, the one requests use, so
-  a server that starts during an outage reports it, and a connection that
-  succeeds is kept for the requests that follow.
+  connected through the database manager's getter, the one requests use,
+  and a connection that succeeds is kept for the requests that follow.
 - Stores are checked concurrently with a 5 second deadline. A ping still
   running at the deadline is canceled and reported as `timeout`. A
   connection attempt still running is reported as `timeout` too but left to
-  finish, since canceling it would leave a half-made client nothing closes;
-  later rounds wait on that attempt rather than starting another, so an
-  outage does not pile up attempts.
+  finish; later rounds wait on that attempt rather than starting another.
 - Concurrent callers share one round, and a finished round is reused for
   2 seconds, so polling does not multiply pings onto a store that may
   already be struggling.
-- The endpoint is unauthenticated, so the body carries no error text: for each
-  store, it has the name, the kind, the status (`ok`, `unreachable`,
-  `timeout`), and whether the store is required. The log carries the error, and
-  says whether the store is required.
+- The body carries no error text: for each store, it has the name, the kind,
+  the status (`ok`, `unreachable`, `timeout`), and whether the store is
+  required. The log carries the error, and says whether the store is
+  required.
 - A SQLite database, including one behind a SQLite vector store, is checked
   after the server has opened it, and not before, because connecting
   creates its file.
@@ -83,10 +80,8 @@ configuration API has made to it since, the required stores are:
 3. event memory's `vector_store`, `segment_store`, and `partition_registry`
    whenever the deployment configures event memory (sets those three and
    `embedder`), whatever the backend, and whether or not episodic memory and
-   long-term memory are enabled: a default add on a new project runs the
-   project's creation, even when the request is then refused, and creating a
-   project creates its event memory partition (see [MemMachine
-   partitions](memmachine_partitions.md#creation));
+   long-term memory are enabled (see [MemMachine
+   partitions](memmachine_partitions.md#decisions));
 4. semantic memory's storage (`database`, or `feature_store` and
    `vector_collection` when `storage_backend` is `vector_store`) and its
    `config_database`, while `semantic_memory.enabled` is true.
@@ -130,21 +125,15 @@ equal the required set.
 Every replica uses the same required stores, so when one fails, 503 takes
 every replica out of rotation together. It is still the answer:
 
-- In a deployment with several replicas and a rolling update, a single pod
-  that cannot reach a store, through its node's network or a connection pool
-  it exhausted, leaves rotation while the others serve, and a rollout holds
-  until the new pods' stores answer rather than replacing working pods with
-  ones that cannot serve.
-- The chart as shipped runs one replica with the `Recreate` strategy, so
-  neither of those applies to it. What it gets is a pod kept out of the
-  Service until its required stores answer. Its init containers wait only
-  until PostgreSQL and the long-term memory store accept TCP connections,
-  and `prepare` connects to most stores once. Readiness alone catches a store
-  that `prepare` does not connect to, such as the declarative backend's Neo4j,
-  if it accepts connections without answering, and any store that stops
-  answering while the server runs. While a required store fails, the Service
-  has no endpoint, so requests that would have worked are refused as well (see
-  Limits).
+- The chart as shipped runs one replica with the `Recreate` strategy. What
+  it gets is a pod kept out of the Service until its required stores answer.
+  Its init containers wait only until PostgreSQL and the long-term memory
+  store accept TCP connections, and `prepare` connects to most stores once.
+  Readiness alone catches a store that `prepare` does not connect to, such
+  as the declarative backend's Neo4j, if it accepts connections without
+  answering, and any store that stops answering while the server runs. While
+  a required store fails, the Service has no endpoint, so requests that would
+  have worked are refused as well (see Limits).
 - Compose healthchecks, `memmachine-compose.sh`, and any load balancer that
   probes `/api/v2/ready` get a true signal instead of a constant 200.
 

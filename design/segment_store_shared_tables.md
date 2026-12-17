@@ -34,7 +34,9 @@ may also hold tens of thousands to tens of millions of rows.
 
 ## Design
 
-One physical schema on every dialect; the ORM models are the tables.
+The store supports PostgreSQL and SQLite, and refuses an engine of any other
+dialect. It has one physical schema on both, since a layout that differs
+between dialects is harder to maintain; the ORM models are the tables.
 
 Event memory divides each event into *segments*, and its *deriver* derives
 from each segment the *derivatives*, texts whose vectors a search compares
@@ -56,17 +58,16 @@ created again; the store addresses everything by partition UUID.
 - `segment_store_sg` and `segment_store_dv_ln`, the segment and
   derivative-link tables, shared by all tenants and not partitioned. Rows
   carry no tenant name; they are keyed by the partition's UUID alone, so a
-  handle reaches only the partition whose UUID it holds, even after the
-  partition's name belongs to a newer one. Random UUIDs are unique across
-  nodes without coordination, so a tenant's rows move between databases
-  verbatim, and on PostgreSQL a 16-byte UUID also keeps index entries
-  narrower than a composite string key of more than 15 bytes.
+  query cannot name the wrong tenant, and a handle reaches only the partition
+  whose UUID it holds, even after the partition's name belongs to a newer
+  one. Random UUIDs are unique across nodes without coordination, so a
+  tenant's rows move between databases verbatim, and on PostgreSQL a
+  16-byte UUID also keeps index entries narrower than a composite string key
+  of more than 15 bytes.
 
 The link table keeps its foreign key to the segment table (`ON DELETE
 CASCADE`), both sides keyed by partition UUID. The segment table has no
-foreign key to the partition's row: the purge deletes a partition's
-segments in batches, and the drop deletes its row once the purge finds
-none.
+foreign key to the partition's row.
 
 A name with a UUID minted for each object created under it is the pattern
 of a Kubernetes object's name and UID, and of a Kafka topic's name and topic
@@ -131,9 +132,6 @@ with a new UUID.
     lock (`FOR UPDATE`) while the row exists, so each reads the cursor its
     predecessor committed. On SQLite, for which SQLAlchemy omits locking
     clauses, the call holds the database's write lock from BEGIN instead.
-    With a cursor read before the lock is taken, a second purger could plan
-    its batch from a cursor the first has since advanced and read again the
-    rows the first deleted.
   - The store never schedules purging; its owner's purge rounds call it,
     and the server's resource manager runs those rounds (see
     [the sweeper](vector_store_purge.md#the-sweeper)).
@@ -383,12 +381,8 @@ requirement excludes.
   parses an ISO string that a filter compares with a creation or update
   time, and applies the naive-means-UTC rule the rest of the codebase
   uses. The in-memory short-term evaluator tags a naive stored metadata
-  datetime the same way at comparison time, since stored user data is not
-  rewritten. Storage write paths store a datetime's UTC instant, and spell
-  `ensure_tz_aware(...).astimezone(UTC)` as two explicit steps at each
-  site. A composed `to_utc` helper was rejected: its name pins only the
-  conversion, not the naive-means-UTC decision, and it could not prevent
-  half-applied normalization anyway, because read paths need the tagging
-  step alone (segment reads reapply the stored offset; cluster and episode
-  reads only tag naive database values). The per-site repetition is
-  deliberate.
+  datetime the same way at comparison time. Storage write paths store a
+  datetime's UTC instant, and spell `ensure_tz_aware(...).astimezone(UTC)`
+  as two explicit steps at each site. A composed `to_utc` helper was
+  rejected: its name pins only the conversion, not the naive-means-UTC
+  decision. The per-site repetition is deliberate.
