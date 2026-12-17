@@ -129,18 +129,18 @@ Smaller tenants recall 0.99 or more in every HNSW_SQ row with `refine_k` of
 4 or more. The build is not deterministic: one float32 index scored 0.987 and
 0.998 at recall@10 in two runs, so a difference of 0.01 is noise.
 
-Recall is lost to the 4-bit codes and to keeping too few candidates during the
-walk, not to how the graph is built. Across 96 comparisons in two runs,
-MemMachine's own HNSW engines' parameters (hnswlib and usearch: M=16,
-efConstruction=128) recalled up to 0.03 less than AUTOINDEX's and at most
-0.002 more, and building took 1.3 to 1.7 times as long with AUTOINDEX's.
-Raising `ef` changed little once enough candidates were rescored; `refine_k`
-decided the recall (with `ef = max(k, 128)`: 0.80, 0.94, and 0.99 at recall@10
-for `refine_k` of 1, 2, and 4, one run). With the default `ef`, `refine_k = 8`
-is the smallest value measured that comes within about 0.01 of float32 HNSW
-searched with `ef = max(k, 128)` at k=10 and beats it at k=100, at a latency
-within noise of `refine_k = 4`; 16 recalls within noise of 8 and adds 1 ms at
-k=100.
+Recall is lost mainly to the 4-bit codes and to keeping too few candidates
+during the walk; how the graph is built changed it by at most 0.03. Across 96
+comparisons in two runs, MemMachine's own HNSW engines' parameters (hnswlib
+and usearch: M=16, efConstruction=128) recalled up to 0.03 less than
+AUTOINDEX's and at most 0.002 more, and building took 1.3 to 1.7 times as long
+with AUTOINDEX's. Raising `ef` changed little once enough candidates were
+rescored; `refine_k` decided the recall (with `ef = max(k, 128)`: 0.80, 0.94,
+and 0.99 at recall@10 for `refine_k` of 1, 2, and 4, one run). With the
+default `ef`, `refine_k = 8` is the smallest value measured that comes within
+about 0.01 of float32 HNSW searched with `ef = max(k, 128)` at k=10 and beats
+it at k=100, at a latency within noise of `refine_k = 4`; 16 recalls within
+noise of 8 and adds 1 ms at k=100.
 
 Memory, measured on Milvus 3.0.2 at 600k vectors of 768 dimensions (tenants
 of 200k, 50k, 5k, and 2,000 of 100; M=16, efConstruction=200, `ef = 64`,
@@ -169,10 +169,12 @@ against bare keys (Milvus 2.6.24, 4 CPUs / 5 GB; 1.3M rows: 1,000 tenants of
 | Upsert 5 | 1.72 ms | 1.46 ms | |
 | Search | 1.48 ms | 1.69 ms | |
 
-A separate sweep (300 tenants x 1,000 rows, read at Session; upsert by batch
-size, delete, 8 concurrent writers, and searches alone) put every difference
-but one within run-to-run variation: overwriting 100 points at a time was
-about 9% slower with the composite key.
+A separate sweep (300 tenants x 1,000 rows, read at Session) found
+overwrites slower with the composite key: 3-12% fewer points per second at 1
+point per request, 7-10% at 100, and 26-31% at 1,000, where each key also
+varied by 38-47% between rounds. New points, overwrites of 10, deletes, 8
+concurrent writers, and searches alone showed no cost in throughput or
+median latency above 6% that held in every round.
 
 ## Purge
 
@@ -180,18 +182,20 @@ Bounded batches. A round lists up to `purge_batch_size` of the partition's
 primary keys, by a query on the partition UUID field at the store's read level,
 and deletes them by key. Measured (Milvus 3.0.2; 2.11M points indexed with
 AUTOINDEX, without isolation, and read at Session; deleted partitions of 10k to
-1M among live tenants under search, upsert, and scroll traffic; 2 CPUs / 4 GB):
-rounds stayed flat at about 100 ms to the end of a 1M purge, with at most a 0.3
-s stall for other tenants; one filter-delete of 1M points instead stalled every
-tenant's reads for 3-4 s and writes for 2.5-9 s; it was not measured in the
-store's layout. In that layout, at Bounded, beside searches only (one run
-each), a 1M purge took 100 rounds and 123 s at 6 GB. At 4 GB, Milvus ran into
-its memory quota and refused deletes: one early on, and after 960,000 entities
-every one, until the run gave up after five minutes. In a separate measurement
-(Milvus 2.6.24, 4 CPUs / 5 GB, 1.4M rows, rounds 1 s apart), a round that
-listed and deleted 10,000 keys took a median of 88-106 ms when it listed by the
-partition UUID field and 91 ms when it listed by primary-key range, and listing
-by the field used 16-26% less server CPU.
+1M among live tenants under search, upsert, and scroll traffic, with a
+one-second pause after each round; 2 CPUs / 4 GB): rounds stayed flat to the
+end of a 1M purge, at a median of about 100 ms in one run and 200 ms in two,
+and no other tenant's request took more than 0.7 s; one filter-delete of 1M
+points instead stalled every tenant's reads for 3-4 s and writes for 2.5-9 s;
+it was not measured in the store's layout. In that layout, at Bounded, beside
+searches only, with a one-second pause after each round (one run each), a 1M
+purge took 100 rounds and 123 s at 6 GB. At 4 GB, Milvus ran into its memory
+quota and refused deletes: one early on, and after 960,000 entities every one,
+until the run gave up after five minutes. In a separate measurement (Milvus
+2.6.24, 4 CPUs / 5 GB, 1.4M rows, rounds 1 s apart), a round that listed and
+deleted 10,000 keys took a median of 88-106 ms when it listed by the partition
+UUID field and 91 ms when it listed by primary-key range, and listing by the
+field used 16-26% less server CPU.
 
 The listing reads at Bounded, like every other read, and is correct there: a
 Bounded read is at most `common.gracefulTime` (5 s by default) behind, far
@@ -220,12 +224,13 @@ tenants; two runs each):
 | Session | none | 20 | 0 | 4.2-4.5 s | 7.1-9.1 ms |
 | Strong | none | 20 | 0 | 2.1-2.5 s | 7.8-8.1 ms |
 
-At 1M the pattern held (Milvus 3.0.2, the collection and traffic of the first
-measurement above, with the listing and the other tenants' reads at the level
-named; one deleted partition of 1M, rounds of 10,000): at the one-second
-pause Bounded took 114.4 and 114.9 s over 101-102 rounds against Session's
-120.8 and 121.2 s over 101, every entity purged each time; with no pause
-Bounded took 118.9 s over 379 rounds against Session's 25.0 s over 101.
+At 1M (Milvus 3.0.2, the collection and traffic of the first measurement
+above, with the listing and the other tenants' reads at the level named; one
+deleted partition of 1M, rounds of 10,000): at the one-second pause Bounded
+took 114.4 and 114.9 s over 101-102 rounds and Session 111.4 to 121.2 s over
+101 (three runs), every entity purged each time. With no pause, Bounded took
+118.9 s over 379 rounds, and other tenants' requests took up to 52 s; Session
+took 12.7 and 25.0 s over 101 rounds, and no request took more than 0.8 s.
 
 ## Consistency
 

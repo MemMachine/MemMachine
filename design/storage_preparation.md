@@ -27,15 +27,16 @@ The setup step relies on assumptions a serving process cannot make:
 - **It may hold privileges servers do not need**, such as creating a
   PostgreSQL extension.
 
-The operator runs it before servers first start and after every configuration
-change that names a store no earlier run covered. A new embedder needs a
-vector store that holds nothing yet: a store keeps the dimensions it was
-created with, and vectors from two embedders cannot be compared. The store's
-collection has a fixed name, so that means another server or database, or
-dropping the collection, and not only a new id for the same one. Such changes
-are made in the configuration file with servers stopped, never through a
-running server's configuration API, and an embedder's model never changes
-under an existing name.
+The operator runs it before servers start on any store that it has not
+prepared: before they first start, after a configuration change that names
+another store, and after a store is dropped or recreated. A new embedder
+needs a vector store that holds nothing yet: a store keeps the dimensions it
+was created with, and vectors from two embedders cannot be compared. The
+store's collection has a fixed name, so that means another server or
+database, or dropping the collection, and not only a new id for the same one.
+A change of store or embedder is made in the configuration file with servers
+stopped, never through a running server's configuration API, and an
+embedder's model never changes under an existing name.
 
 ## The store contract
 

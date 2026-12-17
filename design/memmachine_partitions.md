@@ -210,9 +210,10 @@ search of semantic memory alone resolves no partition.
 
 ### Requests and the check after a write
 
-A request on an existing partition resolves the partition's name before it calls
-the components, and uses the key from that resolution until it ends. When no
-live partition has the name, a request that lists or counts episodes returns no
+A request that reads or writes an existing partition's episodic data or
+configuration resolves the partition's name before it calls any component with
+the key, and uses the key from that resolution until it ends. When no live
+partition has the name, a request that lists or counts episodes returns no
 episodes or a count of zero, and a request that updates a partition's
 configuration raises `SessionNotFoundError`.
 
@@ -509,10 +510,11 @@ That data is therefore deleted after the two retentions, one after the other.
 
 ## Consequences
 
-- A request that reads or writes a partition's episodic data resolves its name
-  in the registry before it calls the components. An add, an update of a
-  partition's configuration, and a creation read the registry again after their
-  writes. Semantic ingestion reads the registry once for each episode it loads.
+- A request that reads or writes a partition's episodic data or configuration
+  resolves its name in the registry before it calls any component with the
+  partition's key. An add, an update of a partition's configuration, and a
+  creation read the registry again after their writes. Semantic ingestion reads
+  the registry once for each episode it loads.
 - Listing an organization's partitions reads the registry and no component.
 - A list of partitions and a get request include pending partitions, marked as
   not live.

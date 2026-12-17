@@ -37,9 +37,9 @@ A tombstone becomes *due* once the partition namespace's
   committed can land after it, and the backend cannot refuse it. The longest
   time a write can be in flight after that check has three parts (see
   [fencing](partition_registry.md#fencing)), and one of them is the time the
-  client allows the write, which `request_timeout_seconds` (30 by default)
-  sets for each of its requests. Every such write has landed once that
-  longest time has passed since the deletion.
+  client allows the write: on Qdrant and Milvus, `request_timeout_seconds`
+  (30 by default) for each of its requests. Every such write has landed once
+  that longest time has passed since the deletion.
 - **What a round sees.** A round lists the partition's records with the store's
   own reads, which may lag writes by a delay the store states (see
   [consistency](vector_store_consistency.md)): at most `common.gracefulTime` (5
@@ -142,9 +142,9 @@ no session sits idle in a transaction, holding back vacuum or meeting
   round on the same tombstone, which is harmless but repeats work. When the
   earlier round ends, its end raises `TombstoneClaimStaleError`, which the
   partition manager logs as a warning naming the partition. The measured rounds
-  take about 100 ms per Milvus batch and, on Qdrant, whose single filter-delete
-  makes the longest round, 1.3 to 2.7 s per million points (see the per-backend
-  documents).
+  take a median of about 100 to 200 ms per Milvus batch and, on Qdrant 1.19.1,
+  whose single filter-delete makes the longest round, 1.3 to 2.7 s per million
+  points at 3 segments per shard (see the per-backend documents).
 - **The generation fences the claim's own writes.** A round ends its claim with
   one write, which completes the purge, records progress, or records a failure.
   If the tombstone's `claim_generation` is still the claim's, the write takes

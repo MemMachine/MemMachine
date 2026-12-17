@@ -69,7 +69,7 @@ almost always by scoping the id.
 | PostgreSQL + pgvector | table, or list partition (a few thousand partitions) | composite primary key | `ON CONFLICT ... DO UPDATE ... WHERE` (row count 0) |
 | Elasticsearch, OpenSearch | index (shard limits cap it) | composite `_id` (512 bytes); custom routing does not scope `_id` | `op_type=create` (409); scripted upsert (`noop`) |
 | Redis Query Engine | none: one keyspace | key prefix | `JSON.SET NX` (nil); Lua |
-| LanceDB | table | `merge_insert` on (tenant, id); ids are never enforced unique | `merge_insert ... where` (row count 0) |
+| LanceDB | table | `merge_insert` on (tenant, id); a write does not check that ids are unique | `merge_insert ... where` (row count 0) |
 | MongoDB Atlas | collection (not recommended) | composite `_id` or unique compound index | a filtered upsert on a raw id raises DuplicateKey |
 | Vespa | streaming-mode group (`g=` in the document id) | document id | test-and-set (412); a write with `create` ignores the condition while every replica of the document is unavailable |
 | Azure AI Search | index (at most 10,000 per service on Serverless, 3,000 on S3 HD) | composite key `{tenant}_{record}` (1,024 characters; no colon) | none |

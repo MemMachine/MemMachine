@@ -170,15 +170,16 @@ correctly: it has no graphless layout or exact-search workaround.
 
 One filter-delete of the whole partition per round: the round scrolls for
 one point of the partition and, when it finds one, deletes by filter.
-Measured (Qdrant 1.18.3, 1.19.0, and 1.19.1; 2.11M points in this layout, dead
-partitions of 10k to 1M among live tenants under search, upsert, and scroll
-traffic; 2 CPUs / 4 GB): the delete stalls writes and scrolls on the shard,
-never searches, for its duration, 1.3 to 2.7 s per 1M points on 1.19.1 at 3
-segments per shard (7.3 to 7.5 s at 101), with no errors. Deleting in batches
-instead collapsed once a vacuum rebuilt the partition's segments mid-purge:
-every batched 1M purge at 2 CPUs (7 of 7 runs, on all three versions) slowed
-to purge requests of 1 to 10 minutes and 60-120 s stalls for every tenant; at
-4 CPUs, one run had no delete longer than 25 s and a 32 s stall.
+Measured (Qdrant 1.18.3, 1.19.0, and 1.19.1; 2.11M points with this layout's
+graphs and tenant index, and random point ids; dead partitions of 10k to 1M
+among live tenants under search, upsert, and scroll traffic; 2 CPUs / 4 GB):
+the delete stalls writes and scrolls on the shard, never searches, for its
+duration, 1.3 to 2.7 s per 1M points on 1.19.1 at 3 segments per shard (7.3 to
+7.5 s at 101), with no errors. Deleting in batches instead collapsed once a
+vacuum rebuilt the partition's segments mid-purge: every batched 1M purge at 2
+CPUs (7 of 7 runs, on all three versions) slowed to purge requests of 1 to 10
+minutes and 60-120 s stalls for every tenant; at 4 CPUs, one run had no delete
+longer than 25 s and a 32 s stall.
 
 ## Consistency
 
@@ -186,8 +187,10 @@ to purge requests of 1 to 10 minutes and 60-120 s stalls for every tenant; at
 applied them, so a later query reflects them; writes to a point apply in one
 order. The store does not state this: the contract needs only a write durable
 on return. Qdrant gives that to a write whose caller waits, since it syncs
-its write-ahead log before it applies the write. Milvus at Bounded gives no
-more, so a caller relies on neither store to see its own writes at once.
+its write-ahead log before it applies the write. The contract promises no
+read-your-writes, and on Milvus a query can lag a write by up to
+`common.gracefulTime`, so no caller relies on a store to see its own writes
+at once.
 
 **Why the writes wait.** Without `wait`, Qdrant replies once it has appended a
 write to its write-ahead log, which it syncs to disk every 5 s by default

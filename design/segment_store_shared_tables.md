@@ -237,9 +237,9 @@ target), and for a partition outside those values it uses the average over
 all the partitions outside them. In the generic plan a prepared statement
 can switch to after five executions, it uses the average over all
 partitions. Where most tenants are small, it prices the scan below the
-lookups once the list holds enough keys (first seen at 5 to 500, of the
-counts 1, 2, 5, 20, 100, and 500), and on a large tenant the scan reads
-every row the tenant has.
+lookups once the list holds enough keys (for a large tenant, first seen at 5
+to 500, of the counts 1, 2, 5, 20, 100, and 500), and on a large tenant the
+scan reads every row the tenant has.
 
 Measured on PostgreSQL 18.6 (0.6 to 6 million rows, statistics from
 `ANALYZE`, data in memory; times are the server's mean execution time over
@@ -342,9 +342,9 @@ with a 500k-pair tenant among 50 small tenants; pgvector:pg16, 2 CPUs):
 
 | layout | ingest | seed read | tenant create | tenant delete |
 |---|---|---|---|---|
-| `PARTITION OF` children | 8.7-9.2k pairs/s | 0.43-0.46 ms | ~12 ms DDL | O(1) + detach |
-| standalone child tables | 8.0-8.4k pairs/s | 0.38-0.41 ms | ~6 ms DDL | O(1) |
-| shared tables | 15k pairs/s | 0.21 ms | 0.006 ms | O(1) logical |
+| `PARTITION OF` children | 8.7-9.2k pairs/s | 0.43-0.46 ms | ~12 ms DDL, deletion included | O(1) + detach |
+| standalone child tables | 8.0-8.4k pairs/s | 0.38-0.41 ms | ~6 ms DDL, deletion included | O(1) |
+| shared tables | 15k pairs/s | 0.21 ms | 0.006 ms a row, 2,000 rows in one transaction | O(1) logical |
 
 At scale (1M pairs, big-tenant reads): shared 0.41 ms seed / 0.23 ms window
 vs per-tenant 0.46 / 0.36. The serving path is point lookups and short
