@@ -4,7 +4,7 @@ import os
 import re
 from datetime import timedelta
 from enum import Enum
-from typing import ClassVar, Self, cast
+from typing import ClassVar, Self
 
 import yaml
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
@@ -191,49 +191,50 @@ class ApiKeyMixin(BaseModel, WithValueFromEnv):
         return SecretStr(v) if isinstance(v, str) else v
 
 
+def _empty_defaults(model: BaseModel) -> dict:
+    """Keep nonempty defaults visible in wizard output and omit only unset empty fields."""
+    exclude = {}
+    for name, field in type(model).model_fields.items():
+        value = getattr(model, name)
+        if isinstance(value, BaseModel):
+            exclude[name] = _empty_defaults(value)
+        elif (
+            name not in model.model_fields_set
+            and value in (None, "", SecretStr(""), [], {})
+            # Clearing a default list in place does not mark the field as set.
+            and value == field.get_default(call_default_factory=True)
+        ):
+            exclude[name] = True
+    return exclude
+
+
 class YamlSerializableMixin(BaseModel):
     """Mixin that adds YAML-safe serialization for Pydantic models."""
 
     def to_yaml_dict(self) -> dict:
-        raw = cast(YamlInputType, self.model_dump())
+        raw = self.model_dump(exclude=_empty_defaults(self))
 
         def unwrap(obj: YamlInputType) -> YamlObjType:
-            """Recursively unwrap Pydantic models, SecretStr, Enums, and drop empty values."""
+            """Unwrap YAML values without pruning entries from mappings or lists."""
             if isinstance(obj, YamlSerializableMixin):
-                obj = obj.to_yaml_dict()
+                return obj.to_yaml_dict()
 
-            # Unwrap SecretStr
             if isinstance(obj, SecretStr):
-                obj = obj.get_secret_value()
+                return obj.get_secret_value()
 
-            # Unwrap enums like SimilarityMetric
             if isinstance(obj, Enum):
-                obj = obj.value
+                return obj.value
 
             if isinstance(obj, timedelta):
-                obj = obj.total_seconds()
+                return obj.total_seconds()
 
-            # Dict — recurse & drop empty
             if isinstance(obj, dict):
-                obj_dict = cast(dict[str, YamlInputType], obj)
-                cleaned: dict[str, YamlObjType] = {
-                    k: unwrap(v) for k, v in obj_dict.items()
-                }
-                # drop keys whose values are None/empty
-                cleaned = {
-                    k: v for k, v in cleaned.items() if v not in (None, "", [], {})
-                }
-                return cast(YamlObjType, cleaned)
+                return {k: unwrap(v) for k, v in obj.items()}
 
-            # List — recurse & drop empty
             if isinstance(obj, list):
-                obj_list = cast(list[YamlInputType], obj)
-                cleaned: list[YamlObjType] = [unwrap(v) for v in obj_list]
-                cleaned = [v for v in cleaned if v not in (None, "", [], {})]
-                return cast(YamlObjType, cleaned)
+                return [unwrap(v) for v in obj]
 
-            # Base condition
-            return cast(YamlObjType, obj)
+            return obj
 
         ret = unwrap(raw)
         if not isinstance(ret, dict):

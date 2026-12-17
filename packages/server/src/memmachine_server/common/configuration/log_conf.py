@@ -88,6 +88,13 @@ class LogConf(YamlSerializableMixin):
             raise ValueError(f"Log directory is not writable: {dir_path}")
         return str(path)
 
+    def to_yaml_dict(self) -> dict:
+        """Use the empty string accepted by the loader for console-only logging."""
+        data = super().to_yaml_dict()
+        if self.path is None:
+            data["path"] = ""
+        return data
+
     def apply(self) -> None:
         """Apply the logging configuration, honoring env overrides."""
         # Override from environment variables if provided
@@ -102,8 +109,8 @@ class LogConf(YamlSerializableMixin):
         if env_path:
             self.path = env_path
 
-        # Re-validate after env overrides
-        LogConf.model_validate(self.model_dump())
+        # Revalidate overrides using the input spelling of a console-only path.
+        LogConf.model_validate(self.to_yaml_dict())
 
         logger.info(
             "applying log configuration: level=%s, format=%s, path=%s",
