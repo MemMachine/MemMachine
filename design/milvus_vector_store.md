@@ -184,11 +184,14 @@ AUTOINDEX, without isolation, and read at Session; deleted partitions of 10k to
 rounds stayed flat at about 100 ms to the end of a 1M purge, with at most a 0.3
 s stall for other tenants; one filter-delete of 1M points instead stalled every
 tenant's reads for 3-4 s and writes for 2.5-9 s; it was not measured in the
-store's layout. In a separate measurement (Milvus 2.6.24, 4 CPUs / 5 GB, 1.4M
-rows, rounds 1 s apart), a round that listed and deleted 10,000 keys took a
-median of 88-106 ms when it listed by the partition UUID field and 91 ms when
-it listed by primary-key range, and listing by the field used 16-26% less
-server CPU.
+store's layout. In that layout, at Bounded, beside searches only (one run
+each), a 1M purge took 100 rounds and 123 s at 6 GB. At 4 GB, Milvus ran into
+its memory quota and refused deletes: one early on, and after 960,000 entities
+every one, until the run gave up after five minutes. In a separate measurement
+(Milvus 2.6.24, 4 CPUs / 5 GB, 1.4M rows, rounds 1 s apart), a round that
+listed and deleted 10,000 keys took a median of 88-106 ms when it listed by the
+partition UUID field and 91 ms when it listed by primary-key range, and listing
+by the field used 16-26% less server CPU.
 
 The listing reads at Bounded, like every other read, and is correct there: a
 Bounded read is at most `common.gracefulTime` (5 s by default) behind, far
