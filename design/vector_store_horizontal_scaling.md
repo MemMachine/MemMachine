@@ -7,8 +7,8 @@ collection, with the consumer sharding names across processes, makes the
 stores' correctness depend on sharding that no consumer performs. Qdrant and
 Milvus stores built on that contract fail across processes:
 
-- a catalog inside the backend cannot arbitrate a create, a delete, or a
-  purge between processes;
+- a catalog kept inside the backend, read and then written, does not
+  arbitrate a create, a delete, or a purge between processes;
 - process-local locks serialize one process's operations only;
 - with a collection's name as the tenant discriminator on its records,
   deleting and re-creating a name does not end the old partition (#1563).
@@ -71,18 +71,19 @@ behind its choices.
 2. **Get.** The registry resolves the partition name to the live partition
    and returns its registration, and the owner gets each store's handle on
    the partition's UUID.
-3. **Use.** Every record a handle writes carries the partition's UUID, and
-   every read and delete is scoped to it. Before each of its writes and
-   reads, and after each of its writes and deletes, the owner checks that
-   the partition is still live.
+3. **Use.** Every record a handle writes is stored under the partition's
+   UUID, and every read and delete is scoped to it. Before each of its
+   writes and reads, and after each of its writes and deletes, the owner
+   checks that the partition is still live.
 4. **Delete.** One registry transaction removes the partition's row and
    queues a tombstone. Every operation the owner begins on that partition
    afterward raises, in every process.
 5. **Purge.** Once the retention (a day by default) has passed, sweepers in
-   every process claim tombstones oldest first and purge each partition's
-   records from the owner's stores, a round at a time. The round that finds
-   the purge finished in every store drops the partition from the stores, and
-   the registry deletes its tombstone.
+   every process that has used the memory since it started claim tombstones
+   oldest first and purge each partition's records from the owner's stores, a
+   round at a time. The round that finds the purge finished in every store
+   drops the partition from the stores, and the registry deletes its
+   tombstone.
 
 ## Guarantees by store
 
@@ -90,7 +91,7 @@ behind its choices.
 |---|---|---|---|
 | SQLite (engine-backed) | one | as soon as it returns | by purge rounds, after the retention |
 | sqlite-vec | any on one node | as soon as it returns | by purge rounds, after the retention |
-| Qdrant | any, sharing the owner's registry | not stated; on one node as soon as it returns, since the store waits for each write; replicated, after an unbounded delay | by purge rounds, after the retention |
+| Qdrant | any, sharing the owner's registry | not stated; on one node as soon as it returns, since the store waits for each write; replicated, with no bound that Qdrant documents | by purge rounds, after the retention |
 | Milvus | any, sharing the owner's registry | within the server's `common.gracefulTime` (5 s by default) at Bounded | by purge rounds, after the retention |
 
 ## Configuration
@@ -98,10 +99,12 @@ behind its choices.
 Event memory's long-term memory configuration names the relational database
 that holds its partition registry (`partition_registry`) and the retention
 before a deleted partition's purge starts (`tombstone_retention_seconds`, a
-day by default). `QdrantConf` and `MilvusConf` bound every request to the
-backend (`request_timeout_seconds`, 30 s by default). On a Qdrant or Milvus
-vector store, event memory's retention must be at least 300 seconds plus 10
-times the request timeout (see [purge](vector_store_purge.md)).
+day by default). `request_timeout_seconds` (30 s by default) in `QdrantConf`
+and `MilvusConf` bounds each request to Milvus, and to Qdrant over gRPC.
+Over REST, the default, it bounds each step of a Qdrant request: connecting,
+sending, and each wait for data. On a Qdrant or Milvus vector store, event
+memory's retention must be at least 300 seconds plus 10 times the request
+timeout (see [purge](vector_store_purge.md)).
 
 ## Related work
 
@@ -112,8 +115,8 @@ times the request timeout (see [purge](vector_store_purge.md)).
 ## Deployment consequences
 
 - Existing Qdrant and Milvus data is not carried over. The stores name their
-  native collections by vector store name. No earlier release used those names,
-  so an existing collection stays as it is, never read or purged, until it is
-  dropped, before or after upgrading. No migration is provided.
+  native collections by vector store name. No release through 0.4.0 used those
+  names, so an existing collection stays as it is, never read or purged, until
+  it is dropped, before or after upgrading. No migration is provided.
 - Milvus Lite is not supported; the Milvus store needs a Milvus server.
 - Event memory needs a relational database for its partition registry.

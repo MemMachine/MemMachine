@@ -42,11 +42,12 @@ registry](partition_registry.md),
   a 413. An upsert refused with either is halved until its halves fit or a
   single point is refused. A malformed batch is halved too, since only the
   message, which the store does not parse, tells the two 400s apart. Sizing
-  requests beforehand would mean reproducing qdrant-client's undocumented
-  serialization. gRPC has no such limit: Qdrant's server and qdrant-client set
-  none, and an upsert of 144 MB as REST JSON, a 52 MB gRPC message, went
-  through. Any other error raises at once: a timed-out request may still be
-  applied, and sending it again adds load to a server already too slow.
+  requests beforehand would mean repeating the encoding qdrant-client does
+  inside its generated API code. gRPC has no such limit: Qdrant's server and
+  qdrant-client set none, and an upsert of 144 MB as REST JSON, a 52 MB gRPC
+  message, went through. Any other error raises at once: a timed-out request
+  may still be applied, and sending it again adds load to a server already too
+  slow.
 
 ## Point ids
 
@@ -80,7 +81,8 @@ three rounds):
 
 A keyword index on `sys-record_uuid` would let someone who has a record's UUID,
 and not the UUID of its partition, find the record by a filter on the field, at
-about 5% of 10-point upsert throughput (1,524-1,570/s); it is not added.
+a cost of 4-20% of 10-point upsert throughput over gRPC in two runs, and no
+consistent cost over REST in one; it is not added.
 
 The search cost is reading the field back, not the ids: both search variants
 ran on one collection with the same derived ids and payload, and differed only
@@ -106,10 +108,10 @@ either of them.
 
 **Why not reversible ids.** A point id the store can invert, such as the
 record UUID XOR the partition UUID, would let a search recover the record UUID
-from the point id and return no payload. But whatever lets the store invert
-the mapping lets anyone holding the partition UUIDs aim it: an attacker who
-knows the target's partition UUID, their own, and the target's record UUID
-computes the colliding UUID directly
+from the point id and return no payload. But if the partition UUID is all the
+store needs to invert the mapping, anyone holding the partition UUIDs can aim
+it: an attacker who knows the target's partition UUID, their own, and the
+target's record UUID computes the colliding UUID directly
 (`record ^ partition_uuid_A ^ partition_uuid_B`), and a write of it through
 an ingestion path that passes a caller's UUID through replaces the target's
 point, which then disappears from its partition.
@@ -117,14 +119,15 @@ Partition UUIDs are not guarded as secrets: the registry logs them in its
 warnings and in the errors of failed rounds, and they are in its tables and
 any backup, as record UUIDs are in any Qdrant snapshot. So a read-level leak
 plus an ordinary tenant account would become targeted deletion of other
-tenants' records, where UUIDv5 needs write access to a database. Any
-reversible keyed mapping, encryption included, has the same property. A
-reversible id is also not a proper UUID: an XOR of two version-4 UUIDs has
-version 0 and variant 0, and a UUIDv8 fixes 6 of its 128 bits, leaving 122
-free, too few to hold an arbitrary record UUID's 122 random bits and 4 version
-bits reversibly.
+tenants' records, where UUIDv5 needs write access to a database. Any mapping
+that the partition UUID alone can reverse, encryption included, has the same
+property; encryption under a separate secret does not, but adds a secret to
+keep and never change. A reversible id is also not a proper UUID: an XOR of
+two version-4 UUIDs has version 0 and variant 0, and a UUIDv8 fixes 6 of its
+128 bits, leaving 122 free, too few to hold an arbitrary record UUID's 122
+random bits and 4 version bits reversibly.
 
-**Why not a conditional upsert.** Qdrant 1.16 added `update_filter`
+**Why not a conditional upsert.** Qdrant documents `update_filter` from 1.16.0
 (qdrant/qdrant#7006): an upsert filtered on the writer's partition UUID leaves
 another partition's point as it is and skips the writer's point without an
 error. It keeps bare ids, but a reused UUID's record is dropped without an
@@ -170,26 +173,29 @@ one point of the partition and, when it finds one, deletes by filter.
 Measured (Qdrant 1.18.3, 1.19.0, and 1.19.1; 2.11M points in this layout, dead
 partitions of 10k to 1M among live tenants under search, upsert, and scroll
 traffic; 2 CPUs / 4 GB): the delete stalls writes and scrolls on the shard,
-never searches, for its duration, about 1.3 s per 1M points on 1.19.1 at 3
-segments per shard (7.3 s at 101), with no errors. Deleting in batches instead
-collapsed once a vacuum rebuilt the partition's segments mid-purge: every
-batched 1M purge (7 of 7 runs, on all three versions) slowed to minutes-long
-deletes and 60-120 s stalls for every tenant.
+never searches, for its duration, 1.3 to 2.7 s per 1M points on 1.19.1 at 3
+segments per shard (7.3 to 7.5 s at 101), with no errors. Deleting in batches
+instead collapsed once a vacuum rebuilt the partition's segments mid-purge:
+every batched 1M purge at 2 CPUs (7 of 7 runs, on all three versions) slowed
+to purge requests of 1 to 10 minutes and 60-120 s stalls for every tenant; at
+4 CPUs, one run had no delete longer than 25 s and a 32 s stall.
 
 ## Consistency
 
 **One node.** Upserts and deletes pass `wait=True` and return once Qdrant has
 applied them, so a later query reflects them; writes to a point apply in one
 order. The store does not state this: the contract needs only a write durable
-on return, which Qdrant gives once the write is in its write-ahead log, and
-Milvus at Bounded gives no more, so a caller relies on neither store to see
-its own writes at once.
+on return. Qdrant gives that to a write whose caller waits, since it syncs
+its write-ahead log before it applies the write. Milvus at Bounded gives no
+more, so a caller relies on neither store to see its own writes at once.
 
-**Why the writes wait.** Without `wait`, Qdrant replies once a write is in its
-write-ahead log and applies it from a queue. Measured over gRPC with one writer
-process (Qdrant 1.19.1, 4 CPUs / 4 GB; each phase on a fresh collection of 100
-tenants x 1,000 points of 768 dimensions in the store's per-tenant layout; two
-rounds):
+**Why the writes wait.** Without `wait`, Qdrant replies once it has appended a
+write to its write-ahead log, which it syncs to disk every 5 s by default
+(`flush_interval_sec`), and applies the write from a queue. So a power loss can
+lose a write that returned, where the contract promises one durable on return.
+Measured over gRPC with one writer process (Qdrant 1.19.1, 4 CPUs / 4 GB; each
+phase on a fresh collection of 100 tenants x 1,000 points of 768 dimensions in
+the store's per-tenant layout; two rounds):
 
 | | `wait=True` | `wait=False` |
 |---|---|---|
@@ -213,11 +219,12 @@ Writers that did not wait kept the rate, and their writes returned within 1.3
 s, except 2 of 115,200 that failed when the server closed the connection.
 Beside waiting writers, the 4 searchers completed 5-46% fewer searches than
 beside writers that did not wait. In a separate run, one round without waiting
-stalled for 4.4 s as well. A tenant's writes, a few small batches at a time,
-are well served either way, so the store waits. Then the writes Qdrant has
-accepted but not applied are at most the store's writes in flight, each one's
-wait visible to its caller as latency, where without waiting they would build
-up unseen; and a failure to apply reaches the caller.
+stalled for 4.4 s as well. The store waits because the contract requires it:
+only then is a write durable once it returns. For a few small batches at a
+time, the wait costs little. It also keeps writes from building up unseen:
+those Qdrant has accepted but not applied are at most the store's writes in
+flight, whose callers see the wait as latency, and those whose callers timed
+out. And a failure to apply reaches the caller.
 
 **Replicated.** Qdrant's consistency documentation: a write succeeds once
 `write_consistency_factor` replicas (1 by default) apply it; a query reads one
@@ -225,13 +232,16 @@ replica by default and can miss a write another replica has; and with the
 default `weak` write ordering "write operations can be freely reordered",
 while `medium` and `strong` serialize them through a leader. The store sets
 none of these, and creates its native collection with the server's default
-replication factor. It states no replicated read delay, which is unbounded.
+replication factor. It states no replicated read delay, since Qdrant documents
+no bound on it. At 1.19.1 a write that waits returns only after every replica
+its node can reach has applied it or been marked inactive, so a replica lacks
+a returned write only while its node is cut off from the others.
 
 Measured on a three-node Qdrant 1.19.1 cluster in Docker (1.5 CPUs / 1.5 GB
 per node; one shard replicated on all three nodes; write consistency factor 1;
 each node's reads served by its local replica, so reading from each node
 compares the replicas; for the cases below, 10 ms +- 10 ms of network jitter on
-every node, 8 threads, and 400 points per case):
+every node, and 400 points per case):
 
 | Case | `weak` | `medium` | `strong` |
 |---|---|---|---|
@@ -252,7 +262,7 @@ orderings rotated:
 |---|---|---|---|
 | cluster, 1 point: per second (p50) | 2,331-2,612 (2.8-3.1 ms) | 1,560-1,781 (4.1-4.7 ms) | 1,659-1,748 (4.2-4.6 ms) |
 | cluster, 10 points: per second (p50) | 1,616-1,649 (3.3-3.9 ms) | 1,047-1,313 (5.6-6.9 ms) | 1,228-1,307 (5.6-5.9 ms) |
-| single node, 1 point: per second (p50) | 5,570-5,727 (1.2 ms) | 3,533-4,425 (1.7-1.9 ms) | 3,684-4,321 (1.7-1.9 ms) |
+| single node, 1 point: per second (p50) | 5,570-5,727 (1.2-1.3 ms) | 3,533-4,425 (1.7-1.9 ms) | 3,684-4,321 (1.7-1.9 ms) |
 | single node, 10 points: per second (p50) | 1,968-2,103 (1.9 ms) | 1,988-2,096 (2.6-2.8 ms) | 1,918-2,126 (2.5-2.7 ms) |
 
 The store passes no ordering: the contract promises nothing about overlapping

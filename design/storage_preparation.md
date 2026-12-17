@@ -28,7 +28,11 @@ The setup step relies on assumptions a serving process cannot make:
   PostgreSQL extension.
 
 The operator runs it before servers first start and after every configuration
-change that names a store or embedder no earlier run covered. Such changes
+change that names a store no earlier run covered. A new embedder needs a
+vector store that holds nothing yet: a store keeps the dimensions it was
+created with, and vectors from two embedders cannot be compared. The store's
+collection has a fixed name, so that means another server or database, or
+dropping the collection, and not only a new id for the same one. Such changes
 are made in the configuration file with servers stopped, never through a
 running server's configuration API, and an embedder's model never changes
 under an existing name.

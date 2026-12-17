@@ -127,8 +127,9 @@ equal the required set.
 
 ### Why readiness answers 503 for a failed required store
 
-A required store failing fails default requests on every replica alike, so
-503 removes every replica together. It is still the answer:
+A required store failing fails default requests on new projects on every
+replica alike, so 503 removes every replica together. It is still the
+answer:
 
 - In a deployment with several replicas and a rolling update, a single pod
   that cannot reach a store, through its node's network or a connection pool
@@ -165,14 +166,17 @@ A required store failing fails default requests on every replica alike, so
   that existing projects use and that the configuration then does not name is
   checked, as an optional store, while the server holds a client for it, and is
   not checked otherwise. Existing event projects fail outright once event
-  memory's store ids are cleared, because event memory reads its stores from
-  the deployment's configuration.
+  memory's store ids are cleared, unless the server still caches the project's
+  instance, because event memory reads its stores from the deployment's
+  configuration.
 - **Some refused requests would have worked.** During an outage of a database
   that only the default backend uses, project, list, and count requests do not
   reach it and would succeed, apart from creating a project when the default
   backend is event: creating any project reaches event memory's stores. During
-  an outage of a database that only semantic memory uses, adds and searches
-  with `types: [episodic]` would succeed.
+  an outage of a database that only semantic memory uses, adds and searches with
+  `types: [episodic]` would succeed. During an outage of event memory's stores
+  on a deployment whose default backend is declarative, default adds and
+  searches on existing declarative projects would succeed.
 - **200 does not promise requests succeed.** Embedders, rerankers, and
   language models are not checked. A deployment that sets
   `episodic_memory.enabled` to `false` or `null` (omitting the key leaves its
@@ -223,10 +227,10 @@ A required store failing fails default requests on every replica alike, so
   probe `/api/v2/health`, a path this server does not serve. Point liveness
   at `/api/v2/live` and readiness at `/api/v2/ready`.
 - **Released clients:** `health_check()` (Python) and `healthCheck()`
-  (TypeScript) of earlier releases request `/api/v2/health`, which this
-  server does not serve, so the call fails. The clients in this repository
-  request `/api/v2/ready`: they raise when a required store fails, without
-  retrying that 503, and their error carries the response body; they return
-  the response that reports the failure when only optional stores fail.
+  (TypeScript) of earlier releases request `/api/v2/health` or `/health`,
+  neither of which this server serves, so the call fails. The clients in this
+  repository request `/api/v2/ready`: they raise when a required store fails,
+  without retrying that 503, and their error carries the response body; they
+  return the response that reports the failure when only optional stores fail.
 - **Compose files and scripts** that curl `/api/v2/health` move to
   `/api/v2/ready`, or to `/api/v2/live` where they only wait for the process.

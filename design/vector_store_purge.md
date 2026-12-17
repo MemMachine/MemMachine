@@ -6,8 +6,7 @@ partitioned store.
 ## Problem
 
 Deleting a partition of a Qdrant or Milvus store with one filter-delete,
-issued when the partition is deleted, has three defects once more than one
-process serves a backend:
+issued when the partition is deleted, has three defects:
 
 - A write in flight during the deletion, from a handle in another process,
   lands after it and outlives it.
@@ -37,35 +36,38 @@ A tombstone becomes *due* once the partition namespace's
 - **Why wait.** A write that passed its liveness check before the deletion
   committed can land after it, and the backend cannot refuse it. The longest
   time a write can be in flight after that check has three parts (see
-  [fencing](partition_registry.md#fencing)), and `request_timeout_seconds` (30
-  by default) bounds one of them, the time the client allows the write. Every
-  such write has landed once that longest time has passed since the deletion.
+  [fencing](partition_registry.md#fencing)), and one of them is the time the
+  client allows the write. `request_timeout_seconds` (30 by default) limits
+  each request of the write on Milvus, and each wait within a request on
+  Qdrant over REST. Every such write has landed once that longest time has
+  passed since the deletion.
 - **What a round sees.** A round lists the partition's records with the store's
   own reads, which may lag writes by a delay the store states (see
   [consistency](vector_store_consistency.md)): at most `common.gracefulTime` (5
-  s by default) on Milvus at Bounded. The retention has to exceed that delay
-  too. A round runs after the retention, so a round that finds nothing proves
-  the partition empty. Qdrant documents no limit on the delay for a replicated
-  collection, so no retention is known to exceed it there: a round can find
-  nothing on the replica it reads while another replica still holds records,
-  which then stay in a deleted partition that no handle reads. A round that
-  lists records an earlier round deleted, before the deletion is reflected,
-  deletes them again: a repeated round, never a wrong result.
+  s by default) on Milvus at Bounded. The retention has to exceed the two
+  together: the longest time a write can be in flight, and then this delay. A
+  round runs after the retention, so where it does, a round that finds nothing
+  proves the partition empty. Qdrant documents no limit on the delay for a
+  replicated collection, so no retention is known to exceed it there: a round
+  can find nothing on the replica it reads while another replica still holds
+  records, which then stay in a deleted partition that no search reads. A round
+  that lists records an earlier round deleted, before the deletion is
+  reflected, deletes them again: a repeated round, never a wrong result.
 - **The retention decides nothing about validity.** A stale write is
-  reported by its owner's check after it; the retention only has to outlast
-  any write in flight. A write that lands after its tombstone is gone stays
-  in a deleted partition no handle reads: leaked storage, never a wrong
-  result.
+  reported by its owner's check after it; the retention only has to outlast the
+  longest write in flight and then the read delay. A write that lands after its
+  tombstone is gone stays in a deleted partition no search reads: leaked
+  storage, never a wrong result.
 - **The configuration enforces a floor of 10 × the vector store's
   `request_timeout_seconds` + 300 s** on event memory's retention when its
   vector store is Qdrant or Milvus. The request timeout is the only part of
   a write's time in flight the store knows. Neither Qdrant nor Milvus bounds
   how long a received write can wait before it is applied (their queues are
   bounded by count), both can apply a write after its client has given up,
-  and Milvus's read delay (`common.gracefulTime`) is server configuration a
-  client cannot read. These delays take seconds to minutes when no process
-  is paused; the default retention, a day, also covers a pause of hours
-  between a process's liveness check and its write.
+  and Milvus's read delay (`common.gracefulTime`) is server configuration the
+  store's client has no call to read. The delays seen in measurement were
+  seconds to minutes; the default retention, a day, also covers a pause of
+  hours between a process's liveness check and its write.
 - **Only the database's clock is used.** The queue stores the deletion's time,
   `enqueued_at`, written by the database's `now()`. The retention is applied
   by the database's own arithmetic when a claim is decided (`now() - interval`
@@ -136,13 +138,13 @@ no session sits idle in a transaction, holding back vacuum or meeting
   attempt; its tombstone is claimed again once the lease, and then the
   backoff, have passed.
 - **The lease should exceed a round.** A round runs its stores at once, and
-  each store's remote calls one after another, each bounded by the store's
-  request timeout. A round that outlasts its lease and backoff may run beside a
-  later round on the same tombstone, which is harmless but repeats work. When
-  the earlier round ends, its end raises `TombstoneClaimStaleError`, which the
+  each store's remote calls one after another, each bounded by its client's
+  timeouts. A round that outlasts its lease and backoff may run beside a later
+  round on the same tombstone, which is harmless but repeats work. When the
+  earlier round ends, its end raises `TombstoneClaimStaleError`, which the
   partition manager logs as a warning naming the partition. The measured rounds
   take about 100 ms per Milvus batch and, on Qdrant, whose single filter-delete
-  makes the longest round, about 1.3 s per million points (see the per-backend
+  makes the longest round, 1.3 to 2.7 s per million points (see the per-backend
   documents).
 - **The generation fences the claim's own writes.** A round ends its claim with
   one write, which completes the purge, records progress, or records a failure.
@@ -167,11 +169,10 @@ no session sits idle in a transaction, holding back vacuum or meeting
 
 Each claim counts an attempt, `attempts_without_progress + 1`. A claim that
 records progress resets the count to 0. So every round that raises, or whose
-purger dies, uses an attempt, as job queues count attempts when work is taken. A
-round that raises ends its claim, while the claim is the latest, and sets
-`claimable_at` to when the backoff will have passed, on the database clock; its
-error carries a note naming the partition and the attempt. A round that never
-ended writes nothing.
+purger dies, uses an attempt. A round that raises ends its claim, while the
+claim is the latest, and sets `claimable_at` to when the backoff will have
+passed, on the database clock; its error carries a note naming the partition and
+the attempt. A round that never ended writes nothing.
 
 - **Backoff.** After its a-th attempt fails, a tombstone is claimed again once
   `min(base_purge_retry_backoff_seconds * 2^(a-1),
@@ -188,8 +189,9 @@ ended writes nothing.
 - **No tombstone is given up on.** A tombstone whose rounds keep failing is
   retried without end, at the longest backoff once it is reached: one round a
   day by default, a load too small to matter. Once the failing store
-  recovers, the next round purges the partition, with no operator step. Each
-  retry's warning and each failed round's error keep the tombstone visible.
+  recovers, the tombstone's next rounds purge the partition, with no operator
+  step. Each retry's warning and each failed round's error keep the tombstone
+  visible.
 - The lease and the backoff are stored as `claimable_at` by the claim or
   failure that starts them, so a change to either reaches the claims and
   failures after it. The retention is applied from `enqueued_at` instead,
@@ -218,35 +220,33 @@ again after 1 s, whether it ran a round, found none due, or raised; a round
 that raises is logged. A tombstone whose round failed backs off on its own,
 so the sweeper's next call moves on to another. Sweepers on other processes
 need no coordination: the claim arbitrates. An idle call, whose claim finds
-nothing claimable, measured 0.75 ms on a SQLite file and 1.25 ms on
-PostgreSQL 16 in a container, and 11 ms and 9 ms with 100,000 tombstones
-backing off (2026-11-18). During a store outage, every round fails and each
-sweeper keeps claiming due tombstones a second apart, so each backs off;
-once the store recovers, each tombstone resumes when its backoff passes.
+nothing claimable, takes about a millisecond with few tombstones backing off,
+and longer as their number grows (see [Measured cost of the
+claim](#measured-cost-of-the-claim)). During a store outage, every round fails
+and each sweeper keeps claiming due tombstones, a second after each round
+ends, so every due tombstone backs off in turn; once the store recovers, each
+tombstone resumes when its backoff passes.
 
 ### Measured cost of the claim
 
-Measured 2026-10-06 on AC power, against PostgreSQL in a container capped at
-2 CPUs and SQLite in a file.
+- **A call that claims nothing** reads each due tombstone that is backing off
+  and none that is not yet due. On SQLite 3.50.4, it took 0.7-0.8 ms with none
+  due, and 0.8-0.9 / 1.5-1.6 / 11-12 ms with 1k / 10k / 100k tombstones backing
+  off (three runs, 2026-12-16). On PostgreSQL 18.6, capped at 2 CPUs, a claim
+  that computes the backoff from a recorded `last_failed_at`, an alternative
+  below, took 1.3 ms and 1.5 / 2.9 / 20 ms (one run, 2026-10-06).
+- **Rounds beside requests:** 16 workers check handles' liveness beside two
+  sweepers, with 20,000 live partitions and 20,000 due tombstones. On SQLite,
+  where the sweepers write in the same process, rounds back to back (73-78 per
+  second) lowered the workers' throughput by 8-9% and raised the p99 of a check
+  from about 7 ms to 16-24 ms, and rounds of 20 ms (55 per second) lowered it
+  by 3-7% and raised the p99 to 15 ms (three runs, 2026-12-16). On PostgreSQL
+  16, capped at 2 CPUs, with a claim that computes its lease from a recorded
+  `claimed_at`, as in the same alternative, rounds back to back (290-540 per
+  second) and of 20 ms (about 70 per second) left throughput unchanged within
+  run-to-run noise and raised the p99 by 0.3 to 2.8 ms (2026-10-06).
 
-- Backoff (a claim computing the backoff from a recorded `last_failed_at`,
-  the alternative below; PostgreSQL 18.6 and SQLite 3.50.4; 1,000,000
-  tombstones not yet due; median of 50 calls): a call that claims nothing
-  reads each due tombstone that is backing off and none that is not yet due.
-  It took 1.5 / 2.9 / 20 ms on PostgreSQL and 1.0 / 4.5 / 40 ms on SQLite
-  with 1k / 10k / 100k tombstones backing off, and 1.3 ms on PostgreSQL and
-  0.7 ms on SQLite with none due.
-- Interference (rounds of the same claim, with its lease computed from a
-  recorded `claimed_at`; 20,000 live registry rows and 20,000 due
-  tombstones; 16 interactive workers checking handles' liveness beside two
-  sweepers, three phases each): on PostgreSQL 16, with rounds back to back
-  (about 520 per second) or of 20 ms (about 70 per second), interactive
-  throughput and the p99 of the liveness lookup were unchanged within
-  run-to-run noise. On SQLite, where the sweepers write in the same process,
-  20 ms rounds (about 60 per second) left throughput unchanged and raised the
-  p99 from 6-8 ms to 8-9 ms; rounds back to back (about 110 per second)
-  lowered throughput about 7% and raised the p99 to 13-15 ms. The resource
-  manager's sweepers run at most one round a second.
+The resource manager's sweepers each run at most one round a second.
 
 ## Alternatives considered
 
@@ -290,7 +290,7 @@ Measured 2026-10-06 on AC power, against PostgreSQL in a container capped at
 - **Hold the claim's transaction across the round**: a row lock on
   PostgreSQL, SQLite's write lock on SQLite. Rejected: SQLite's lock covers the
   whole database file, so every writer to the database would wait out the
-  round's remote calls, each bounded by the request timeout, and fail past its
+  round's remote calls, each bounded by its client's timeouts, and fail past its
   busy timeout (5 s by default in Python's `sqlite3`) with a locked-database
   error. On PostgreSQL the session would sit idle in a transaction for the
   round, holding back vacuum.
@@ -326,13 +326,13 @@ Measured 2026-10-06 on AC power, against PostgreSQL in a container capped at
 
 ## Consequences
 
-- Deleted records stay in the backend at least the retention: storage is
-  reclaimed a day after deletion by default.
+- Deleted records stay in the backend at least the retention: their purge
+  starts a day after the partition's deletion by default.
 - On replicated Qdrant, a purge can complete while a replica its last round did
   not read keeps records of the partition, and nothing reclaims them.
 - An operator watches for repeated retry warnings and failed rounds' errors.
   A tombstone whose rounds keep failing keeps its records until the cause is
-  fixed, and the next round after that purges them.
+  fixed, and the next rounds after that purge them.
 - The purge loads the backend in rounds from every process's sweeper, and
   the rounds of different tombstones proceed in parallel.
 - A tombstone whose round died waits out the lease and the backoff, its

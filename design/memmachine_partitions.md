@@ -20,16 +20,16 @@ This design changes how a partition is identified and the order of the steps
 that create and delete it. It has one aim: a partition serves requests only
 after all of its creation steps have completed, and unregistering it frees its
 name, and makes it unreachable to every request that resolves the name
-afterward, in one transaction. The design changes as little of the server as
-that aim needs.
+afterward, in one transaction.
 
 The components are the session data manager, the episode store, the episodic
 memory manager with its instance cache, short-term memory, long-term memory, and
-semantic memory. They keep their schemas. The design relies on one property of a
-component: it stores a partition's data under a single string, and treats that
-string as opaque. Semantic memory lacks that property, and [Semantic
-memory](#semantic-memory) describes what follows. [What this design leaves
-open](#what-this-design-leaves-open) lists what this design does not decide.
+semantic memory. They keep their schemas, since this aim needs no change to
+them. The design relies on one property of a component: it stores a partition's
+data under a single string, and treats that string as opaque. Semantic memory
+lacks that property, and [Semantic memory](#semantic-memory) describes what
+follows. [What this design leaves open](#what-this-design-leaves-open) lists
+what this design does not decide.
 
 ## Problem
 
@@ -73,8 +73,11 @@ partition's data under the key: it is the value of their `session_key` parameter
 In the `MemMachine` class, the name is the `session_key` argument, and the key
 is called the partition key.
 
-MemMachine's partition manager runs each step of a partition's lifecycle on the
-registry and on every store (see [Stores](#stores)). The registry decides when a
+MemMachine's partition manager creates and deletes partitions. To create one, it
+reserves the name in the registry, calls every store's create, and confirms the
+reservation. To delete one, it unregisters the partition. The namespace's purge
+rounds run on another partition manager over the same stores, which calls every
+store's purge and drop (see [Stores](#stores)). The registry decides when a
 partition exists: the partition manager reserves a name, and the partition
 serves requests only after the manager confirms the reservation. Unregistering a
 partition is one transaction in the registry: when it commits, a request that
@@ -162,8 +165,9 @@ stored description is kept, whatever description the request has.
 
 When a step of a creation raises, the partition manager cancels the reservation.
 Once the cancellation commits, the name is free, and the purge rounds delete
-what the stores created. When the cancellation fails, the failure is logged and
-the partition stays pending. When the server process stops before it confirms or
+what the stores created. When the cancellation fails, as on a lost database
+connection, the failure is logged, and the partition stays pending unless the
+cancellation had committed. When the server process stops before it confirms or
 cancels, the partition also stays pending, and its record may or may not have
 been written. A confirmation that committed before it raised stands, and the
 partition is live.
@@ -206,11 +210,11 @@ search of semantic memory alone resolves no partition.
 
 ### Requests and the check after a write
 
-A request resolves its partition's name before it calls the components, and uses
-the key from that resolution until it ends. When no live partition has the name,
-a request that lists or counts episodes returns no episodes or a count of zero,
-and a request that updates a partition's configuration raises
-`SessionNotFoundError`.
+Apart from a creation and a request to semantic memory alone, a request resolves
+its partition's name before it calls the components, and uses the key from that
+resolution until it ends. When no live partition has the name, a request that
+lists or counts episodes returns no episodes or a count of zero, and a request
+that updates a partition's configuration raises `SessionNotFoundError`.
 
 An add, an update of a partition's configuration, and a creation check after
 their writes that the partition is live, and raise `SessionNotFoundError` when
@@ -220,7 +224,7 @@ under the key stays there, out of reach of every later request, until the
 partition's purge rounds delete it. A request that only reads makes no second
 check: the data under a deleted partition's key stays in place until its purge
 rounds, so a read that is running when the unregistration commits returns what
-it would have returned just before.
+it would have returned had the partition not been unregistered.
 
 ### Deletion and purge
 
@@ -307,14 +311,10 @@ from a deleted partition:
 
 - features in the project's sets that have tags, and in the organization's sets
   that have tags;
-- features that an ingestion pass extracts from an episode it loaded before the
-  unregistration, and writes after the delete request deleted the two default
-  sets' features;
-- features that an ingestion pass writes into the two default sets between the
-  delete request's semantic step and its unregistration;
-- features that a feature operation, which takes a set id and resolves no
-  partition, writes into a default set after the delete request deleted that
-  set's features.
+- features written into a default set after the delete request deleted that set's
+  features, by an ingestion pass that checked its episodes before the
+  unregistration, or by a feature operation, which takes a set id and resolves
+  no partition.
 
 A delete request's semantic step can also delete a later partition's features.
 The request resolves the name, then deletes the two default sets' features by
@@ -453,7 +453,7 @@ That data is therefore deleted after the two retentions, one after the other.
   later partition exists while the step deletes features by name. Each way of
   holding it was weighed against the loss it prevents, which needs concurrent
   deletes of one partition and a creation inside one request's semantic step,
-  and costs only features of the later partition:
+  and costs only semantic features:
   - A deleting state in the registry, which holds the name until the request
     unregisters the partition. Semantic memory is the one component addressed by
     name, so the state would serve it alone.
@@ -466,10 +466,10 @@ That data is therefore deleted after the two retentions, one after the other.
     a project could not be created again under it in the meantime.
 - **A semantic step addressed by the partition**, which deletes the features
   that cite the deleted partition's episodes instead of the two default sets'
-  features. It cannot reach a later partition's features, but it changes what a
-  deletion removes: a feature that a caller adds through the API without
-  citations cites no episode, and a feature in the organization's default set
-  can cite several projects' episodes. Semantic storage has no operation for it.
+  features. It changes what a deletion removes: a feature that a caller adds
+  through the API without citations cites no episode, and a feature in the
+  organization's default set can cite several projects' episodes. Semantic
+  storage has no operation for it.
 
 ## What this design leaves open
 
@@ -532,5 +532,4 @@ That data is therefore deleted after the two retentions, one after the other.
   name is not found under the partition's key, and a name that the `memmachine`
   namespace's registry does not have is not a partition. Semantic ingestion
   fails on every pass for a set as long as the episodes it loads, the oldest
-  that the set has not ingested, include one stored under a partition's name,
-  and it leaves the history of those episodes in place.
+  that the set has not ingested, include one stored under a partition's name.
