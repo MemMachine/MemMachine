@@ -12,7 +12,7 @@ from usearch.index import Index, MetricKind
 from memmachine_server.common.data_types import SimilarityMetric
 from memmachine_server.common.rw_locks import AsyncRWLock
 
-from .index_persistence import index_file_replacement, remove_stale_index_temp_file
+from .index_persistence import index_file_replacement
 from .vector_search_engine import SearchMatch, SearchResult, VectorSearchEngine
 
 
@@ -192,5 +192,4 @@ class USearchVectorSearchEngine(VectorSearchEngine):
             await asyncio.to_thread(self._sync_load, path)
 
     def _sync_load(self, path: Path) -> None:
-        remove_stale_index_temp_file(path)
         self._index.load(path)

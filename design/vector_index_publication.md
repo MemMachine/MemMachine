@@ -55,8 +55,12 @@ The hnswlib and USearch engines publish through one helper:
 
 If one of the first three steps fails, the helper removes the temp file and
 the previous index stays at `path`. If the fourth fails, the new index stays
-at `path` and the save fails, so the store trims nothing. The next load or
-save removes a temp file that an interrupted save left behind.
+at `path` and the save fails, so the store trims nothing.
+
+A temp file that an interrupted save left behind stays until the partition's
+next save or its drop removes it. A load does not remove it, because a
+partition can be opened while a save of it runs. A drop can, because a
+partition is dropped once no write to it can be in flight.
 
 The previous index stays at `path` until the rename, so a save needs free
 space for a second copy of the index.

@@ -7,6 +7,9 @@ from pathlib import Path
 import pytest
 
 from memmachine_server.common.data_types import SimilarityMetric
+from memmachine_server.common.vector_store.vector_search_engine.index_persistence import (
+    index_file_replacement,
+)
 from memmachine_server.common.vector_store.vector_search_engine.usearch_engine import (
     USearchVectorSearchEngine,
 )
@@ -360,27 +363,25 @@ class TestPersistence:
         assert not (tmp_path / "test.idx.tmp").exists()
 
     @pytest.mark.asyncio
-    async def test_load_clears_stale_temp_file(self, tmp_path: Path):
+    async def test_load_during_a_save_leaves_the_save_intact(self, tmp_path: Path):
         engine = USearchVectorSearchEngine(
             num_dimensions=NDIM, similarity_metric=SimilarityMetric.COSINE
         )
-        await engine.add({1: _normalize([1, 0, 0]), 2: _normalize([0, 1, 0])})
-
+        await engine.add({1: _normalize([1, 0, 0])})
         path = tmp_path / "test.idx"
         await engine.save(path)
-
-        # A temp file left behind by an interrupted save.
-        stale_temp = tmp_path / "test.idx.tmp"
-        stale_temp.write_text("STALE")
+        published = path.read_bytes()
 
         engine2 = USearchVectorSearchEngine(
             num_dimensions=NDIM, similarity_metric=SimilarityMetric.COSINE
         )
-        await engine2.load(path)
+        with index_file_replacement(path) as index_temp_file_path:
+            index_temp_file_path.write_bytes(b"the next index")
+            await engine2.load(path)
 
-        assert not stale_temp.exists()
+        assert path.read_bytes() == b"the next index" != published
         result = await _search_one(engine2, _normalize([1, 0, 0]), limit=2)
-        assert {m.key for m in result.matches} == {1, 2}
+        assert {m.key for m in result.matches} == {1}
 
 
 # -- SearchResult types --

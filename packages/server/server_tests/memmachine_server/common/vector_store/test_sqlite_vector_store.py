@@ -1807,6 +1807,53 @@ class TestPartitionResources:
         assert await _table_names(engine) == baseline
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("save_threshold", [1, 1000])
+    async def test_a_drop_removes_what_an_interrupted_save_left(
+        self, tmp_path, save_threshold
+    ):
+        """A drop removes the temp file whether or not the partition's index was ever saved or is opened again."""
+        db_path = tmp_path / "test.db"
+        store1, engine1 = await _fresh_store(
+            db_path, tmp_path, save_threshold=save_threshold
+        )
+        partition = await _created(store1)
+        await partition.upsert(
+            records=[_make_record(vector=_normalize([1.0, 0.0, 0.0]))]
+        )
+        index_saved = await _get_index_saved(engine1, partition._partition_uuid)
+        assert index_saved is (save_threshold == 1)
+        # The process dies inside its next save: `store1` is not shut down.
+        await engine1.dispose()
+        index_path = store1._index_path(partition._partition_uuid)
+        index_temp_file_path = index_path.with_name(f"{index_path.name}.tmp")
+        index_temp_file_path.write_bytes(b"part of an index")
+
+        store2, engine2 = await _fresh_store(db_path, tmp_path)
+        await _purge_and_drop(store2, partition._partition_uuid)
+
+        assert list(index_path.parent.iterdir()) == []
+
+        await store2.shutdown()
+        await engine2.dispose()
+
+    @pytest.mark.asyncio
+    async def test_a_repeated_drop_removes_the_files_the_first_left(self, tmp_path):
+        """A drop cut short after its commit leaves the partition's files, and the drop that repeats it removes them."""
+        store, engine = await _fresh_store(tmp_path / "test.db", tmp_path)
+        partition = await _created(store)
+        index_path = store._index_path(partition._partition_uuid)
+        await _purge_and_drop(store, partition._partition_uuid)
+        index_path.write_bytes(b"an index")
+        index_path.with_name(f"{index_path.name}.tmp").write_bytes(b"part of one")
+
+        await _purge_and_drop(store, partition._partition_uuid)
+
+        assert list(index_path.parent.iterdir()) == []
+
+        await store.shutdown()
+        await engine.dispose()
+
+    @pytest.mark.asyncio
     async def test_a_save_that_a_drop_overtakes_leaves_no_index_file(self, tmp_path):
         """A save that finds its partition dropped removes the file it wrote."""
         stores: list[SQLiteVectorStore] = []

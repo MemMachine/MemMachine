@@ -13,7 +13,7 @@ import numpy as np
 from memmachine_server.common.data_types import SimilarityMetric
 from memmachine_server.common.rw_locks import AsyncRWLock
 
-from .index_persistence import index_file_replacement, remove_stale_index_temp_file
+from .index_persistence import index_file_replacement
 from .vector_search_engine import SearchMatch, SearchResult, VectorSearchEngine
 
 
@@ -322,7 +322,6 @@ class HnswlibVectorSearchEngine(VectorSearchEngine):
             await asyncio.to_thread(self._sync_load, path)
 
     def _sync_load(self, path: Path) -> None:
-        remove_stale_index_temp_file(path)
         self._index = hnswlib.Index(space=self._space, dim=self._num_dimensions)
         self._index.load_index(
             str(path), allow_replace_deleted=self._allow_replace_deleted

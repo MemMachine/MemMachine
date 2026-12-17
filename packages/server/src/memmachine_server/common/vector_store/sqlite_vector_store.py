@@ -70,7 +70,10 @@ from .utils import (
     validate_supported_filter,
 )
 from .vector_search_engine import VectorSearchEngine
-from .vector_search_engine.index_persistence import create_index_directory
+from .vector_search_engine.index_persistence import (
+    create_index_directory,
+    remove_stale_index_temp_file,
+)
 from .vector_store import VectorStore, VectorStoreParams, VectorStorePartition
 
 # Maximum number of values bound in a single `IN (...)` clause, leaving room
@@ -867,6 +870,9 @@ class SQLiteVectorStore(VectorStore):
         index_path = self._index_path(partition_uuid)
         if index_path is not None:
             await asyncio.to_thread(index_path.unlink, missing_ok=True)
+            # An interrupted save can leave a temp file. No save is writing it,
+            # since no write to a partition is in flight when it is dropped.
+            await asyncio.to_thread(remove_stale_index_temp_file, index_path)
 
     # Helpers.
 
