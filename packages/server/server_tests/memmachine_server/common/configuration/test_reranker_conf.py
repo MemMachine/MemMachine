@@ -377,3 +377,58 @@ def test_cohere_templates_accept_escaped_braces():
 
     assert cohere_conf.query_template == '{{"task": "memory search"}} {query}'
     assert cohere_conf.document_template == "{{memory}} {document} {{}}"
+
+
+def test_cross_encoder_reranker_conf_kwargs_default(cross_encoder_reranker_conf):
+    conf = CrossEncoderRerankerConf(**cross_encoder_reranker_conf["config"])
+    assert conf.cross_encoder_kwargs == {}
+    # A config without cross_encoder_kwargs serializes as before.
+    assert conf.to_yaml_dict() == cross_encoder_reranker_conf["config"]
+
+
+def test_cross_encoder_reranker_conf_with_kwargs():
+    conf = RerankersConf.parse(
+        yaml.safe_load(
+            """
+rerankers:
+  memory_search:
+    provider: cross-encoder
+    config:
+      model_name: Qwen/Qwen3-Reranker-0.6B
+      cross_encoder_kwargs:
+        prompts:
+          query: Given a question, retrieve the memories that answer it
+        default_prompt_name: query
+        max_length: 2048
+        model_kwargs:
+          torch_dtype: bfloat16
+"""
+        )
+    )
+    cross_encoder_conf = conf.cross_encoder["memory_search"]
+    assert cross_encoder_conf.cross_encoder_kwargs == {
+        "prompts": {"query": "Given a question, retrieve the memories that answer it"},
+        "default_prompt_name": "query",
+        "max_length": 2048,
+        "model_kwargs": {"torch_dtype": "bfloat16"},
+    }
+
+    assert RerankersConf.parse(yaml.safe_load(conf.to_yaml())) == conf
+
+
+@pytest.mark.parametrize(
+    ("key", "remedy"),
+    [
+        ("model_name_or_path", "set model_name instead"),
+        ("model_name", "set model_name outside cross_encoder_kwargs instead"),
+        ("activation_fn", "a config file can't give"),
+        ("default_activation_function", "a config file can't give"),
+        ("modules", "a config file can't give"),
+        ("model_card_data", "a config file can't give"),
+    ],
+)
+def test_cross_encoder_kwargs_reject_reserved_arguments(key, remedy):
+    with pytest.raises(
+        ValidationError, match=rf"must not contain '{key}': .*{re.escape(remedy)}"
+    ):
+        CrossEncoderRerankerConf(cross_encoder_kwargs={key: "value"})

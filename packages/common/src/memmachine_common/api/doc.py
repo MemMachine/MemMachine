@@ -239,6 +239,11 @@ class SpecDoc:
     simple query language (e.g., 'metadata.user_id=123') for exact matches.
     Multiple conditions can be combined using AND operators.  The metadata
     fields are prefixed with 'metadata.' to distinguish them from other fields.
+    A datetime field such as 'created_at' compares only with a date() literal
+    (e.g., "created_at > date('2026-01-01T00:00:00Z')"); a quoted string or a
+    number there is rejected as an invalid argument. A text field such as
+    'producer_id' compares only with a quoted string
+    (e.g., "producer_id = '123'"); a number there is rejected the same way.
     """
 
     MEMORY_TYPES = """
@@ -707,8 +712,11 @@ class RouterDoc:
     knowledge extraction only access data within the same project. No
     cross-project memory access is allowed.
 
-    If a project with the same ID already exists within the organization,
-    the request will fail with an error.
+    If a project with the same ID already exists within the organization
+    with the same configuration, the request succeeds and returns the
+    existing project, with its stored description; the requested description
+    is not applied. If the existing project's configuration differs, or its
+    creation has not completed, the request fails with 409.
 
     Returns the fully resolved project record, including configuration defaults
     applied by the system.

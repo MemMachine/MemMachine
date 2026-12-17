@@ -207,7 +207,7 @@ async def create_project(
     return ProjectResponse(
         org_id=spec.org_id,
         project_id=spec.project_id,
-        description=spec.description,
+        description=session.description,
         config=_project_config_from_ltm(long_term),
         live=True,
     )
@@ -381,9 +381,12 @@ async def list_memories(
 ) -> ListResult:
     """List memories in a project."""
     target_memories = [spec.type] if spec.type is not None else ALL_MEMORY_TYPES
-    return await _list_target_memories(
-        target_memories=target_memories, spec=spec, memmachine=memmachine
-    )
+    try:
+        return await _list_target_memories(
+            target_memories=target_memories, spec=spec, memmachine=memmachine
+        )
+    except ValueError as e:
+        raise RestError(code=422, message="invalid argument", ex=e) from e
 
 
 @router.post(
