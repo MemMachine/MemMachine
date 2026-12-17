@@ -273,8 +273,12 @@ storage on first write.
 
 ### Names and UUIDs
 
-A caller chooses a partition's name, and the registry mints its UUID.
-Callers address partitions by name or by UUID; a store addresses its
+A caller chooses a partition's name, and the registry maps the name to the
+partition's UUID, so a caller can address its partitions by names of its
+own choosing without keeping that mapping itself. The registry mints the
+UUID, so that it is unique across every namespace and every partition's
+lifetime, as the stores require: they key a partition's records by its UUID
+alone. Callers address partitions by name or by UUID; a store addresses its
 partitions by UUID.
 
 - **By name.** `reserve`, `resolve`, and `unregister` take a name, and
