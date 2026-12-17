@@ -24,11 +24,14 @@ registry](partition_registry.md),
   efConstruction=240: what AUTOINDEX builds on CPU from Milvus 2.6.10
   (`autoIndex.params.build`, `autoindex_param_nocuda.go`). Naming it keeps the
   index from depending on the server's version (2.6.8 and 2.6.9 build float32
-  HNSW) or its `autoIndex.params.build`. A search sets only `refine_k = 8` and
-  leaves `ef` at knowhere's default, `max(limit, 16)`: knowhere walks the
-  graph on the 4-bit codes keeping `max(ef, limit x refine_k)` candidates,
-  and rescores `limit x refine_k` of them against the FP16 vectors. Neither
-  the index nor the search is configurable.
+  HNSW) or its `autoIndex.params.build`, while the server's `autoIndex.enable`
+  is off, its default; a server that turns it on, which Milvus marks as for
+  cloud instances, builds `autoIndex.params.build` in place of the named
+  index's type and parameters (`internal/proxy/task_index.go`). A search sets
+  only `refine_k = 8` and leaves `ef` at knowhere's default, `max(limit, 16)`:
+  knowhere walks the graph on the 4-bit codes keeping `max(ef, limit x
+  refine_k)` candidates, and rescores `limit x refine_k` of them against the
+  FP16 vectors. Neither the index nor the search is configurable.
 - **Declared properties:** each has a scalar AUTOINDEX, which Milvus
   resolves by type (on 2.6.24, BITMAP for BOOL, STL_SORT for TIMESTAMPTZ,
   HYBRID otherwise: BITMAP under 100 distinct values, STL_SORT above). A
@@ -105,12 +108,11 @@ Milvus also caps a deployment's collection count.
 
 ### Why this index
 
-Milvus's defaults are cheap rather than accurate. AUTOINDEX's HNSW_SQ was
-chosen for memory and search speed, and with no search parameters knowhere
-rescores only the results the 4-bit codes picked (`refine_k = 1`); the
-request that led to that default says to raise `ef` and `refine_k` if recall
-is insufficient (milvus-io/milvus#47386). The store keeps every default but
-`refine_k`.
+The request that made HNSW_SQ AUTOINDEX's default names lower memory, faster
+search, and accuracy kept by FP16 refinement, and says to raise `ef` and
+`refine_k` if recall is insufficient (milvus-io/milvus#47386); with no search
+parameters, knowhere rescores only the results the 4-bit codes picked
+(`refine_k = 1`). The store keeps every default but `refine_k`.
 
 Measured on Milvus 2.6.24 (180k vectors of 384 dimensions from a mixture of
 64 clusters; tenants of 100k, 10k, 1k, and 100 rows; 100 queries per tenant
