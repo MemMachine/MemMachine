@@ -31,6 +31,10 @@ jobs:
     name: Build and Push Image
     # Use the latest Ubuntu runner
     runs-on: ubuntu-latest
+    # Read by request-platform-bump: the digest is what the Platform's chart pins.
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      tags: ${{ steps.meta.outputs.tags }}
     steps:
       # Step 0: Free Disk Space (Manual)
       - name: Free Disk Space (Manual)
@@ -123,3 +127,90 @@ jobs:
       # Step 7: Show the digest of the built image (useful for traceability)
       - name: Show image digest
         run: echo "Digest - ${{ steps.build.outputs.digest }}"
+
+  # Ask MemMachine-Platform to move its chart's core pin to the image just published. The chart
+  # pins the image by digest (charts/memmachine-platform/values.template.yaml), so the issue
+  # carries the digest from build rather than a tag: a tag can be pushed again, a digest
+  # cannot. Opens one issue per version; a second run for the same version comments on it.
+  #
+  # Needs the repository secret PLATFORM_ISSUE_TOKEN: a token allowed to open issues in
+  # MemVerge/MemMachine-Platform (a fine-grained token with Issues: read and write on that
+  # repository only). The workflow's own token cannot reach another organization's repository.
+  # Without the secret the job reports a notice and succeeds, so a missing secret never fails
+  # an image publish.
+  request-platform-bump:
+    name: Request a core image bump in MemMachine-Platform
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the tag
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+          fetch-depth: 0
+
+      - name: Open or update the bump issue
+        env:
+          GH_TOKEN: ${{ secrets.PLATFORM_ISSUE_TOKEN }}
+          PLATFORM_REPO: MemVerge/MemMachine-Platform
+          TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+          TAGS: ${{ needs.build.outputs.tags }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::notice::PLATFORM_ISSUE_TOKEN is not set: no bump issue opened in $PLATFORM_REPO."
+            exit 0
+          fi
+          case "$DIGEST" in
+            sha256:*) ;;
+            *) echo "::error::build reported no image digest ('$DIGEST')."; exit 1 ;;
+          esac
+
+          version="${TAG#v}"
+          commit=$(git rev-parse HEAD)
+          # The image's own tag, as pushed (the first of build's tags).
+          image=$(printf '%s\n' "$TAGS" | sed -n '1p')
+          previous=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)
+          repo_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+          if [ -n "$previous" ]; then
+            changes="[\`${previous}...${TAG}\`](${repo_url}/compare/${previous}...${TAG})"
+          else
+            changes="[${TAG}](${repo_url}/commits/${TAG})"
+          fi
+
+          title="Bump the core image to ${version}"
+          body=$(cat <<BODY
+          MemMachine core \`${TAG}\` is published. Please bump the chart's core pin to it.
+
+          ### The pin
+
+          \`charts/memmachine-platform/values.template.yaml\`, the core image's \`tag\`:
+
+          \`\`\`yaml
+                tag: ${image##*:}@${DIGEST}
+          \`\`\`
+
+          - Tag \`${TAG}\` → commit \`${commit}\`.
+          - \`${DIGEST}\` is the image, pushed as \`${image}\` by [this run](${RUN_URL}).
+          - Pin the digest: it names exactly this build, whatever the tag points to later.
+
+          ### Changes
+
+          ${changes}
+          BODY
+          )
+          body=$(printf '%s\n' "$body" | sed 's/^          //')
+
+          existing=$(gh issue list --repo "$PLATFORM_REPO" --state open --search "\"$title\" in:title" \
+            --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$PLATFORM_REPO" --body "$body"
+            echo "Commented on $PLATFORM_REPO#$existing"
+          else
+            gh issue create --repo "$PLATFORM_REPO" --title "$title" --body "$body"
+          fi
