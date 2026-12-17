@@ -1,6 +1,6 @@
 """Custom exceptions for MemMachine."""
 
-from collections.abc import Mapping
+from collections.abc import Awaitable, Mapping
 
 from pydantic import JsonValue
 
@@ -56,6 +56,38 @@ class ConfigurationError(MemMachineError):
 
 class NotPreparedError(ConfigurationError):
     """Error when a durable resource `prepare` creates is missing, or is not what its store needs."""
+
+
+class NotPreparedReport:
+    """The stores a check of a configuration found not prepared, each with what it raised."""
+
+    def __init__(self) -> None:
+        """Start with no store found not prepared."""
+        self.stores: list[tuple[str, NotPreparedError]] = []
+
+    async def validate(self, store: str, validation: Awaitable[None]) -> bool:
+        """
+        Await a store's validation, recording the store if it raises `NotPreparedError`.
+
+        Caught by exactly this type: only `NotPreparedError` means running
+        `prepare` is the answer, and its base class, `ConfigurationError`, is
+        also raised for a database that cannot be reached. Any other error
+        propagates and ends the check, whose answer would otherwise leave out
+        what that store would have said.
+
+        Returns:
+            bool: Whether the store validated.
+        """
+        try:
+            await validation
+        except NotPreparedError as error:
+            self.add(store, error)
+            return False
+        return True
+
+    def add(self, store: str, error: NotPreparedError) -> None:
+        """Record a store as not prepared."""
+        self.stores.append((store, error))
 
 
 class DefaultRerankerNotConfiguredError(ConfigurationError):

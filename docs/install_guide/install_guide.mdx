@@ -360,6 +360,8 @@ First, create the schema of the databases your configuration names. Run this onc
 memmachine-server prepare
 ```
 
+To find out whether that is needed without creating or changing anything, run `memmachine-server prepare --check`. It exits with 0 when every store the configuration names is prepared, with 3 when one is not (listing each one), and with any other code when it could not check. Graph stores cannot be checked, so with a NebulaGraph graph store configured it always exits with 3.
+
 Upgrading databases from a release before `memmachine-server prepare` existed is not supported: start from new databases.
 
 Now you can start the MemMachine server:

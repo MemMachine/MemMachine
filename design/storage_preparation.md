@@ -32,6 +32,49 @@ are made in the configuration file with servers stopped, never through a
 running server's configuration API, and an embedder's model never changes
 under an existing name.
 
+## Checking without preparing
+
+`memmachine-server prepare --check` answers whether every store `prepare`
+covers is prepared, creating and changing nothing, so a deployment can run
+it before starting a server and run `prepare` only when the answer is no.
+It builds the same stores `prepare` builds, store for store, unstarted, and
+calls each one's `validate_prepared`. It exits with:
+
+- **0** when every store validates;
+- **3** when at least one is not prepared, after one line for each, with
+  what its validation found. An uncaught Python error exits with 1 and a
+  usage error with 2, so 3 means `prepare` is the answer and no other code
+  does;
+- **any other code** when the check could not be made, such as a database
+  that cannot be reached or a configuration that is not valid. The check
+  stops at the first such error.
+
+Semantic memory's partition, for the vector store backend, is checked by
+looking its name up in its registry, only when the registry validated. A
+pending partition, from a `prepare` that is running or that stopped between
+reserving the partition and confirming it, ends the check without an answer:
+`prepare` gives up on a pending partition too.
+
+It does not validate:
+
+- **graph stores**, which have no `validate_prepared`. A configured
+  NebulaGraph graph store makes the check exit with 3, and running `prepare`
+  for it is safe, since it creates only what is missing. So with a
+  NebulaGraph graph store configured the check always answers 3, and a
+  caller that follows it runs `prepare` on every start, as it would without
+  the check. Neo4j graph stores are not prepared, so they do not affect the
+  answer.
+- **a partition's own resources**, such as a SQLite vector store's tables
+  for each partition, created on the request path, nor whether the vector
+  store holds semantic memory's partition: finding a SQLite store's
+  partition takes a started store.
+
+It builds embedders and opens stores as `prepare` does, so it makes the same
+network calls, and on SQLite it creates a database file that is missing.
+Unlike the other modes it does not clear `PROMETHEUS_MULTIPROC_DIR`, which a
+live server may share; it creates the directory if it is missing, and, like
+any process with the variable set, leaves its own metric files there.
+
 ## The store contract
 
 Every storage interface has `prepare`. On a store with none of its durable

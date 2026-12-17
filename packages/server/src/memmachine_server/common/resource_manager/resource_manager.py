@@ -18,6 +18,7 @@ from memmachine_server.common.episode_store import (
 from memmachine_server.common.episode_store.episode_sqlalchemy_store import (
     SqlAlchemyEpisodeStore,
 )
+from memmachine_server.common.errors import NotPreparedReport
 from memmachine_server.common.language_model import LanguageModel
 from memmachine_server.common.metrics_factory import MetricsFactory, OperationTracker
 from memmachine_server.common.partition_registry import (
@@ -60,6 +61,7 @@ from memmachine_server.episodic_memory.event_memory.segment_store.sqlalchemy_seg
     SQLAlchemySegmentStoreParams,
 )
 from memmachine_server.episodic_memory.long_term_memory.service_locator import (
+    check_event_memory_storage_prepared,
     prepare_event_memory_storage,
 )
 from memmachine_server.semantic_memory.semantic_memory import SemanticService
@@ -168,6 +170,34 @@ class ResourceManagerImpl:
         await self._database_manager.prepare_graph_stores()
         await (await self.get_semantic_manager()).prepare()
 
+    async def check_prepared(self, report: NotPreparedReport) -> None:
+        """
+        Validate every store `prepare` prepares, store for store, changing nothing.
+
+        Each store not prepared is added to the report. Each is built
+        unstarted, as `prepare` builds it, and never through a `get_*` method,
+        which would start it; semantic memory's manager is built here on an
+        unstarted episode store for the same reason.
+        """
+        await report.validate(
+            "Session data manager",
+            (await self._build_session_data_manager()).validate_prepared(),
+        )
+        await report.validate(
+            "SQL lease lock",
+            (await self._build_sql_lock_service()).validate_prepared(),
+        )
+        episode_storage = await self._build_episode_storage()
+        await report.validate("Episode store", episode_storage.validate_prepared())
+        await check_event_memory_storage_prepared(self, report)
+        self._database_manager.check_graph_stores_prepared(report)
+        await SemanticResourceManager(
+            semantic_conf=self._conf.semantic_memory,
+            prompt_conf=self._conf.prompt,
+            resource_manager=self,
+            episode_storage=episode_storage,
+        ).check_prepared(report)
+
     async def close(self) -> None:
         """Close resources and clean up state."""
         purge_tasks = list(self._partition_registry_purge_tasks)
@@ -234,6 +264,20 @@ class ResourceManagerImpl:
             store_schema=store_schema,
         )
 
+    async def validate_vector_store(
+        self,
+        vector_store_id: str,
+        *,
+        vector_store_name: str,
+        store_schema: VectorStoreSchema,
+    ) -> None:
+        """Validate the store of one name on a configured vector store, without starting it."""
+        await self._database_manager.validate_vector_store(
+            vector_store_id,
+            vector_store_name=vector_store_name,
+            store_schema=store_schema,
+        )
+
     async def get_segment_store(self, name: str) -> SegmentStore:
         """Return a segment store by name, constructing it on first access."""
         if name not in self._segment_stores:
@@ -247,6 +291,10 @@ class ResourceManagerImpl:
     async def prepare_segment_store(self, name: str) -> None:
         """Prepare a segment store, without starting it."""
         await (await self._build_segment_store(name)).prepare()
+
+    async def validate_segment_store(self, name: str) -> None:
+        """Validate a segment store, without starting it."""
+        await (await self._build_segment_store(name)).validate_prepared()
 
     async def _build_segment_store(self, name: str) -> SegmentStore:
         return SQLAlchemySegmentStore(

@@ -33,6 +33,7 @@ from memmachine_server.common.errors import (
     MilvusConfigurationError,
     Neo4JConfigurationError,
     NotPreparedError,
+    NotPreparedReport,
     QdrantConfigurationError,
     SQLConfigurationError,
     VectorStoreConfigurationError,
@@ -391,6 +392,24 @@ class DatabaseManager:
         for name in self.conf.nebula_graph_confs:
             graph_store = await self.get_vector_graph_store(name)
             await graph_store.prepare()
+
+    def check_graph_stores_prepared(self, report: NotPreparedReport) -> None:
+        """
+        Report every graph store `prepare_graph_stores` prepares as not prepared.
+
+        Nothing validates a graph store, and a caller of the check reads only
+        whether every store is prepared, so a NebulaGraph store answers no:
+        running `prepare` is safe for it, since it creates only what is
+        missing. Neo4j graph stores are not prepared, so they are not here.
+        """
+        for name in self.conf.nebula_graph_confs:
+            report.add(
+                f"NebulaGraph graph store '{name}'",
+                NotPreparedError(
+                    "Graph stores cannot be validated. Run `memmachine-server "
+                    "prepare`, which creates only what is missing."
+                ),
+            )
 
     @staticmethod
     async def ping_neo4j_driver(driver: AsyncDriver) -> None:
@@ -1048,6 +1067,32 @@ class DatabaseManager:
             store_schema,
         )
         await store.prepare()
+
+    async def validate_vector_store(
+        self,
+        vector_store_id: str,
+        *,
+        vector_store_name: str,
+        store_schema: VectorStoreSchema,
+    ) -> None:
+        """
+        Validate the store of one name on a configured vector store, without starting it.
+
+        The store is built for this call and not kept: `get_vector_store` would
+        start it, which replays a SQLite store's pending operations and loads a
+        Milvus collection.
+
+        Raises:
+            NotPreparedError:
+                If the store's `validate_prepared` refuses what it finds.
+        """
+        store = await self._construct_vector_store(
+            vector_store_id,
+            self._vector_store_conf(vector_store_id),
+            vector_store_name,
+            store_schema,
+        )
+        await store.validate_prepared()
 
     def _vector_store_conf(
         self, vector_store_id: str
