@@ -29,10 +29,14 @@ from starlette.responses import JSONResponse
 from starlette.types import ExceptionHandler, Lifespan
 
 from memmachine_server.common.api.version import get_version
+from memmachine_server.common.errors import NotPreparedReport
 from memmachine_server.common.resource_manager.resource_manager import (
     ResourceManagerImpl,
 )
-from memmachine_server.main.memmachine import prepare_memmachine_partition_registry
+from memmachine_server.main.memmachine import (
+    check_memmachine_partition_registry_prepared,
+    prepare_memmachine_partition_registry,
+)
 from memmachine_server.server.api_v2.mcp import (
     initialize_resource,
     load_configuration,
@@ -167,7 +171,7 @@ def _worker_count() -> int:
         return 1
 
 
-def _prepare_multiproc_dir() -> None:
+def _prepare_multiproc_dir(*, clear_stale_files: bool = True) -> None:
     """Make PROMETHEUS_MULTIPROC_DIR usable before any metric is created.
 
     prometheus_client picks its value class at import time and each worker
@@ -177,7 +181,10 @@ def _prepare_multiproc_dir() -> None:
 
     Stale files are cleared for the same reason: they belong to workers from a
     previous run of this process, and MultiProcessCollector would otherwise add
-    their dead counters to the live ones on every scrape.
+    their dead counters to the live ones on every scrape. With
+    `clear_stale_files` false they are left: a process that may run beside a
+    live server sharing the directory would delete that server's workers'
+    files.
 
     Deliberately best-effort. A deployment may mount the directory read-only or
     pre-seed it, and refusing to start over metrics would be the wrong trade.
@@ -212,8 +219,9 @@ def _prepare_multiproc_dir() -> None:
     try:
         directory = Path(path)
         directory.mkdir(parents=True, exist_ok=True)
-        for stale in directory.glob("*.db"):
-            stale.unlink()
+        if clear_stale_files:
+            for stale in directory.glob("*.db"):
+                stale.unlink()
     except OSError:
         if chosen:
             # prometheus_client raises in every worker if the directory it is
@@ -243,6 +251,38 @@ async def prepare() -> None:
     logger.info("Every configured store is prepared.")
 
 
+_NOT_PREPARED_EXIT_CODE = 3
+"""The exit code of `prepare --check` when a store is not prepared.
+
+A code neither an uncaught Python error (1) nor an argparse usage error (2)
+can produce, so a caller runs `prepare` on this code and on no other.
+"""
+
+
+async def check_prepared() -> int:
+    """
+    Check that every store `prepare` prepares is prepared, changing nothing.
+
+    Writes one line for each store that is not prepared, with what its
+    validation found, and returns the exit code: 0 when every store
+    validated, `_NOT_PREPARED_EXIT_CODE` when one did not. Any other error,
+    such as a store that cannot be reached, propagates.
+    """
+    report = NotPreparedReport()
+    resource_manager = ResourceManagerImpl(load_configuration())
+    try:
+        await resource_manager.check_prepared(report)
+        await check_memmachine_partition_registry_prepared(resource_manager, report)
+    finally:
+        await resource_manager.close()
+    if not report.stores:
+        sys.stdout.write("Every configured store is prepared.\n")
+        return 0
+    for store, error in report.stores:
+        sys.stdout.write(f"{store}: {error}\n")
+    return _NOT_PREPARED_EXIT_CODE
+
+
 def main() -> None:
     """Execute the CLI entry point for the application."""
     # Load environment variables from .env file
@@ -255,8 +295,6 @@ def main() -> None:
     # Configure basic logging to ensure we see startup messages
     logging.basicConfig(level=logging.INFO)
     logger.debug("memmachine-server entrypoint called")
-
-    _prepare_multiproc_dir()
 
     # Parse command line arguments
     parser = argparse.ArgumentParser(description="MemMachine server")
@@ -276,19 +314,36 @@ def main() -> None:
         help="Enable the configuration management API endpoints",
     )
     subparsers = parser.add_subparsers(dest="command")
-    subparsers.add_parser(
+    prepare_parser = subparsers.add_parser(
         "prepare",
         help=(
             "Prepare every configured store's durable resources, "
             "then exit; run it before starting servers"
         ),
     )
+    prepare_parser.add_argument(
+        "--check",
+        action="store_true",
+        help=(
+            "Create and change nothing: exit 0 if every configured store is "
+            "prepared, 3 if any is not (each is listed), and any other code "
+            "if the check could not be made"
+        ),
+    )
     args = parser.parse_args()
+    check = args.command == "prepare" and args.check
+
+    # After parsing, which creates no metric, so that a check, which may run
+    # beside a live server sharing the directory, leaves the server's files.
+    _prepare_multiproc_dir(clear_stale_files=not check)
 
     # Handle --version early
     if args.version:
         sys.stdout.write(f"{get_version()}\n")
         sys.exit(0)
+
+    if check:
+        sys.exit(asyncio.run(check_prepared()))
 
     if args.command == "prepare":
         asyncio.run(prepare())

@@ -16,6 +16,7 @@ from memmachine_server.common.episode_store import EpisodeStorage
 from memmachine_server.common.errors import (
     ConfigurationError,
     NotPreparedError,
+    NotPreparedReport,
     ResourceNotReadyError,
 )
 from memmachine_server.common.language_model import LanguageModel
@@ -108,6 +109,14 @@ def _build_pgvector_semantic_storage(
     return SqlAlchemyPgVectorSemanticStorage(sql_engine)
 
 
+def _missing_partition_error(vector_store_id: str) -> NotPreparedError:
+    """The error for semantic memory's partition missing from its vector store or its registry."""
+    return NotPreparedError(
+        f"Semantic memory's vector store partition on '{vector_store_id}' "
+        "is missing. Run `memmachine-server prepare`."
+    )
+
+
 class SemanticResourceManager:
     """Build and cache components used by semantic memory."""
 
@@ -154,6 +163,26 @@ class SemanticResourceManager:
                 await (await self._construct_semantic_storage()).prepare()
         if self._conf.config_database:
             await (await self._build_semantic_config_storage()).prepare()
+
+    async def check_prepared(self, report: NotPreparedReport) -> None:
+        """
+        Validate the stores `prepare` prepares, without starting them.
+
+        Each store not prepared is added to the report.
+        """
+        if self._conf.storage_configured():
+            if self._conf.storage_backend == SemanticMemoryStorageBackend.VECTOR_STORE:
+                await self._check_vector_store_semantic_storage_prepared(report)
+            else:
+                await report.validate(
+                    f"Semantic memory's storage on '{self._conf.database}'",
+                    (await self._construct_semantic_storage()).validate_prepared(),
+                )
+        if self._conf.config_database:
+            await report.validate(
+                f"Semantic memory's config store on '{self._conf.config_database}'",
+                (await self._build_semantic_config_storage()).validate_prepared(),
+            )
 
     async def get_semantic_storage(self) -> SemanticStorage:
         """Return the semantic storage, building and starting it on first use.
@@ -255,6 +284,59 @@ class SemanticResourceManager:
         )
         await VectorStoreSemanticStorage(sql_engine, partition).prepare()
 
+    async def _check_vector_store_semantic_storage_prepared(
+        self, report: NotPreparedReport
+    ) -> None:
+        (
+            feature_store_name,
+            vector_store_id,
+            store_schema,
+        ) = await self._vector_store_semantic_resources()
+        await report.validate(
+            f"Semantic memory's vector store on '{vector_store_id}'",
+            self._resource_manager.validate_vector_store(
+                vector_store_id,
+                vector_store_name=_VECTOR_STORE_NAME,
+                store_schema=store_schema,
+            ),
+        )
+        partition_registry = await self._resource_manager.build_partition_registry(
+            feature_store_name,
+            partition_namespace=_PARTITION_NAMESPACE,
+            tombstone_retention_seconds=_TOMBSTONE_RETENTION_SECONDS,
+        )
+        # The partition is looked up only in a registry that validated: on a
+        # fresh database the registry's table is missing, and selecting from
+        # it raises an error that is not `NotPreparedError`. The lookup is the
+        # registry's read-only one alone. The vector store is not asked for
+        # the partition: `SQLiteVectorStore.get_partition` requires a started
+        # store, and the other stores return a handle without looking.
+        # A pending partition (a `prepare` in progress, or one stopped between
+        # reserving the partition and confirming it) raises
+        # `PartitionPendingError`, which propagates and ends the check: neither
+        # "prepared" nor "run `prepare`" is the answer, since `prepare` gives
+        # up on a pending partition too.
+        registry_validated = await report.validate(
+            f"Semantic memory's partition registry on '{feature_store_name}'",
+            partition_registry.validate_prepared(),
+        )
+        if (
+            registry_validated
+            and await partition_registry.resolve(_PARTITION_NAME) is None
+        ):
+            report.add(
+                f"Semantic memory's partition on '{vector_store_id}'",
+                _missing_partition_error(vector_store_id),
+            )
+        sql_engine = await self._resource_manager.get_sql_engine(
+            feature_store_name,
+            validate=True,
+        )
+        await report.validate(
+            f"Semantic memory's storage on '{feature_store_name}'",
+            VectorStoreSemanticStorage.validate_prepared_tables(sql_engine),
+        )
+
     async def _get_vector_store_semantic_storage(self) -> SemanticStorage:
         (
             feature_store_name,
@@ -294,10 +376,7 @@ class SemanticResourceManager:
             else await vector_store.get_partition(registration.partition_uuid)
         )
         if partition is None:
-            raise NotPreparedError(
-                f"Semantic memory's vector store partition on '{vector_store_id}' "
-                "is missing. Run `memmachine-server prepare`."
-            )
+            raise _missing_partition_error(vector_store_id)
         storage = VectorStoreSemanticStorage(sql_engine, partition)
         await storage.startup()
         return storage

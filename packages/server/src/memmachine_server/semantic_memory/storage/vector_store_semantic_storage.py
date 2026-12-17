@@ -203,7 +203,22 @@ class VectorStoreSemanticStorage(SemanticStorage):
             await conn.run_sync(BaseVectorSemanticStorage.metadata.create_all)
 
     async def validate_prepared(self) -> None:
-        await validate_tables(self._engine, BaseVectorSemanticStorage.metadata)
+        await self.validate_prepared_tables(self._engine)
+
+    @classmethod
+    async def validate_prepared_tables(cls, sqlalchemy_engine: AsyncEngine) -> None:
+        """
+        Validate the storage's tables on an engine: all `validate_prepared` checks.
+
+        It takes no partition, so a check can validate the storage without
+        asking a vector store for one, which `SQLiteVectorStore.get_partition`
+        answers only once the store is started.
+
+        Raises:
+            NotPreparedError:
+                If a table or a column is missing.
+        """
+        await validate_tables(sqlalchemy_engine, BaseVectorSemanticStorage.metadata)
 
     async def startup(self) -> None:
         await self.validate_prepared()

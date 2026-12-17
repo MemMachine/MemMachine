@@ -20,7 +20,7 @@ from memmachine_server.common.configuration.episodic_config import (
 )
 from memmachine_server.common.data_types import PropertyType
 from memmachine_server.common.embedder import Embedder
-from memmachine_server.common.errors import ConfigurationError
+from memmachine_server.common.errors import ConfigurationError, NotPreparedReport
 from memmachine_server.common.partition_registry import (
     PartitionAlreadyExistsError,
     PartitionCreateAttemptsExhaustedError,
@@ -335,6 +335,52 @@ async def prepare_event_memory_storage(
         tombstone_retention_seconds=deployment.tombstone_retention_seconds,
     )
     await partition_registry.prepare()
+
+
+async def check_event_memory_storage_prepared(
+    resource_manager: InstanceOf[CommonResourceManager],
+    report: NotPreparedReport,
+) -> None:
+    """
+    Validate the stores `prepare_event_memory_storage` prepares, without starting them.
+
+    Each store not prepared is added to the report. Does nothing when the
+    deployment configures no event memory.
+    """
+    # Only the configuration lookup is in the `try`: a store's validation
+    # inside it would turn a database that is down, which raises plain
+    # `ConfigurationError`, into a deployment with no event memory.
+    try:
+        vector_store_id, segment_store_id, embedder_id = deployment_event_memory_ids(
+            resource_manager.config
+        )
+    except ConfigurationError:
+        return
+    deployment = resource_manager.config.episodic_memory.long_term_memory
+    assert deployment is not None
+    assert deployment.partition_registry is not None
+    await report.validate(
+        f"Event memory's segment store on '{segment_store_id}'",
+        resource_manager.validate_segment_store(segment_store_id),
+    )
+    embedder = await resource_manager.get_embedder(embedder_id)
+    await report.validate(
+        f"Event memory's vector store on '{vector_store_id}'",
+        resource_manager.validate_vector_store(
+            vector_store_id,
+            vector_store_name=_EVENT_MEMORY_VECTOR_STORE_NAME,
+            store_schema=_event_backend_store_schema(embedder),
+        ),
+    )
+    partition_registry = await resource_manager.build_partition_registry(
+        deployment.partition_registry,
+        partition_namespace=_EVENT_MEMORY_PARTITION_NAMESPACE,
+        tombstone_retention_seconds=deployment.tombstone_retention_seconds,
+    )
+    await report.validate(
+        f"Event memory's partition registry on '{deployment.partition_registry}'",
+        partition_registry.validate_prepared(),
+    )
 
 
 def deployment_event_memory_ids(configuration: Configuration) -> tuple[str, str, str]:
