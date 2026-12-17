@@ -683,7 +683,7 @@ wheels = [
 
 [[package]]
 name = "cohere"
-version = "7.1.1"
+version = "7.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "fastavro" },
@@ -695,9 +695,9 @@ dependencies = [
     { name = "types-requests" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/92/18/75ffca8adbe4c3ee2da833d361e1c0add516caa7cd727cbf9338ed933265/cohere-7.1.1.tar.gz", hash = "sha256:3b0fe2e4ab255db4939783c085d935d1f694f09fd625d60ce14c94fd92792889", size = 218834, upload-time = "2026-08-31T21:23:17.735Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/39/8b/729fe86a6219a751886cc7e13ef893a8226211a84a8f10c9a5ef9d46640f/cohere-7.4.0.tar.gz", hash = "sha256:81755ea7568e11278102bcf49089d612d080cfca55c69636e913053c01a603b2", size = 228724, upload-time = "2026-12-15T16:25:21.634Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4a/c3/064a44c498bf6ae8621caa14307d3ef5471157f149e33cfd64417c8e9ad3/cohere-7.1.1-py3-none-any.whl", hash = "sha256:5b5dd9034f8eb5a32c988edad7d0aea120bc3076dffbec9e84858d7b0f0361a0", size = 370514, upload-time = "2026-08-31T21:23:16.429Z" },
+    { url = "https://files.pythonhosted.org/packages/9e/52/cedfe55ce3cd54e987424e4a625eef899cfde8c4b7a5f7c8119b743cfe18/cohere-7.4.0-py3-none-any.whl", hash = "sha256:10b47d787c5bec8e37515e3330723833da04533d4e3f30aec3ba34fd3a942b82", size = 390689, upload-time = "2026-12-15T16:25:20.011Z" },
 ]
 
 [[package]]
@@ -2394,7 +2394,7 @@ requires-dist = [
     { name = "babel", specifier = ">=2.18.0" },
     { name = "boto3", marker = "extra == 'bedrock'", specifier = ">=1.40.40" },
     { name = "botocore", marker = "extra == 'bedrock'", specifier = ">=1.31.27" },
-    { name = "cohere", marker = "extra == 'cohere'", specifier = ">=5.20.0" },
+    { name = "cohere", marker = "extra == 'cohere'", specifier = ">=7.3.1" },
     { name = "fastapi", specifier = ">=0.116.1" },
     { name = "fastmcp", specifier = ">=3.2.0" },
     { name = "grpcio", marker = "extra == 'milvus'", specifier = ">=1.59.0" },

@@ -15,7 +15,9 @@ logger = logging.getLogger(__name__)
 # The errors a request gets when its connection breaks before the whole
 # response is read, as when the rerank API closes an idle pooled connection
 # just as a request is sent on it: httpx raises ReadError if the API resets
-# the connection, and RemoteProtocolError if it closes it cleanly.
+# the connection, and RemoteProtocolError if it closes it cleanly. httpx also
+# raises RemoteProtocolError for a response it can't parse, so that request
+# is sent again too.
 _CONNECTION_DROPPED_ERRORS = (httpx.ReadError, httpx.RemoteProtocolError)
 
 
@@ -95,8 +97,7 @@ class CohereReranker(Reranker):
                 # request again is safe, and the pool has dropped the broken
                 # connection.
                 logger.info(
-                    "Retrying rerank with Cohere model %s once "
-                    "after the connection dropped with %s",
+                    "Retrying rerank with Cohere model %s once after %s",
                     self._model,
                     type(e).__name__,
                 )
