@@ -8,6 +8,7 @@ Properties-JSON tests additionally verify the type-tagged {"t": …, "v": …} f
 against both SQLite and PostgreSQL (via testcontainers).
 """
 
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, cast
 
@@ -806,14 +807,30 @@ _MIXED_SIZES: dict[str, Any] = {
     "num_2": 2,
     "num_1": 1,
     "num_3.5": 3.5,
+    "num_neg_2": -2,
+    # Decimals that binary floats can't hold exactly: a filter's 0.1 must
+    # still equal them where the comparison is NUMERIC (PostgreSQL).
+    "num_0.1": 0.1,
+    "num_19.99": 19.99,
     "str_5": "5",
     "str_3.5": "3.5",
+    "str_neg_2": "-2",
+    "str_0.1": "0.1",
+    "str_19.99": "19.99",
+    "str_point_5": ".5",
+    "str_5_point": "5.",
+    "str_1e3": "1e3",
     "str_large": "large",
     "str_3abc": "3abc",
+    "str_empty": "",
     "str_space_5": " 5",
+    "str_newline_5": "5\n",
     "str_overflow": "1e999999",
+    # SQLite reads a three-digit exponent like this as 0 and PostgreSQL as
+    # a tiny number, so it isn't a number to either.
+    "str_tiny": "1e-999",
     "str_too_long": "1" * 101,
-    "str_longest": "9" * 96 + "e999",
+    "str_longest": "9" * 97 + "e99",
     # A space and digits from outside ASCII, which a CJK input method can
     # type: the numeric cast accepts only ASCII ones.
     "str_ideographic_space": "5\u3000",
@@ -855,7 +872,30 @@ async def _query_mixed_names(session: AsyncSession, filter_str: str) -> set[str]
     return {row[0] for row in (await session.execute(stmt))}
 
 
-_ABOVE_3 = {"num_5", "num_3.5", "str_5", "str_3.5", "str_longest"}
+# The rows that hold a number, as a JSON number or as numeric text, and
+# that number. Every other row matches no number filter, negated or not.
+_NUMBERS: dict[str, float] = {
+    "num_5": 5,
+    "num_2": 2,
+    "num_1": 1,
+    "num_3.5": 3.5,
+    "num_neg_2": -2,
+    "num_0.1": 0.1,
+    "num_19.99": 19.99,
+    "str_5": 5,
+    "str_3.5": 3.5,
+    "str_neg_2": -2,
+    "str_0.1": 0.1,
+    "str_19.99": 19.99,
+    "str_point_5": 0.5,
+    "str_5_point": 5,
+    "str_1e3": 1000,
+    "str_longest": 1e196,
+}
+
+
+def _numbers(test: Callable[[float], bool]) -> set[str]:
+    return {name for name, number in _NUMBERS.items() if test(number)}
 
 
 # Each filter has one expected answer, and runs on SQLite and on
@@ -864,19 +904,27 @@ _ABOVE_3 = {"num_5", "num_3.5", "str_5", "str_3.5", "str_longest"}
 @pytest.mark.parametrize(
     ("filter_str", "expected"),
     [
-        ("m.size > 3", _ABOVE_3),
-        ("m.size > 3.0", _ABOVE_3),
-        ("m.size >= 5", {"num_5", "str_5", "str_longest"}),
-        ("m.size < 3", {"num_2", "num_1"}),
-        ("m.size <= 2", {"num_2", "num_1"}),
-        ("m.size = 5", {"num_5", "str_5"}),
-        ("m.size = 1", {"num_1"}),
+        ("m.size > 3", _numbers(lambda n: n > 3)),
+        ("m.size > 3.0", _numbers(lambda n: n > 3)),
+        ("m.size >= 5", _numbers(lambda n: n >= 5)),
+        ("m.size < 3", _numbers(lambda n: n < 3)),
+        ("m.size <= 2", _numbers(lambda n: n <= 2)),
+        ("m.size = 5", _numbers(lambda n: n == 5)),
+        ("m.size = 1", _numbers(lambda n: n == 1)),
         ("m.size = 0", set()),
-        ("m.size != 5", {"num_2", "num_1", "num_3.5", "str_3.5", "str_longest"}),
-        ("NOT m.size > 3", {"num_2", "num_1"}),
-        ("m.size IN (2, 5)", {"num_2", "num_5", "str_5"}),
-        ("m.size NOT IN (2, 5)", {"num_1", "num_3.5", "str_3.5", "str_longest"}),
-        ("m.size > 3 AND m.rank = 1", _ABOVE_3 - {"num_5"}),
+        ("m.size != 5", _numbers(lambda n: n != 5)),
+        ("NOT m.size > 3", _numbers(lambda n: not n > 3)),
+        ("m.size IN (2, 5)", _numbers(lambda n: n in (2, 5))),
+        ("m.size NOT IN (2, 5)", _numbers(lambda n: n not in (2, 5))),
+        ("m.size > 3 AND m.rank = 1", _numbers(lambda n: n > 3) - {"num_5"}),
+        ("m.size = 0.1", {"num_0.1", "str_0.1"}),
+        ("m.size != 0.1", _numbers(lambda n: n != 0.1)),
+        ("m.size >= 0.1", _numbers(lambda n: n >= 0.1)),
+        ("m.size <= 0.1", _numbers(lambda n: n <= 0.1)),
+        ("m.size = 19.99", {"num_19.99", "str_19.99"}),
+        ("m.size != 19.99", _numbers(lambda n: n != 19.99)),
+        ("m.size >= 19.99", _numbers(lambda n: n >= 19.99)),
+        ("m.size <= 19.99", _numbers(lambda n: n <= 19.99)),
         ("m.size = true", {"bool_true", "str_true"}),
         ("m.size = false", {"bool_false", "str_FALSE"}),
         ("m.size != true", {"bool_false", "str_FALSE"}),

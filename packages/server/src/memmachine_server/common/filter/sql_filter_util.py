@@ -10,6 +10,7 @@ Supports different field encodings via `FieldEncoding`:
 
 from collections.abc import Callable
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
@@ -140,10 +141,13 @@ def _compile_uuid_leaf(
 
 class _JsonText(FunctionElement[str]):
     """
-    A raw JSON value as text, the same text on every dialect.
+    A raw JSON value as text.
 
     A JSON string gives its own text, a number its digits, `true` and
-    `false` those words, and JSON null or a missing key gives NULL.
+    `false` those words, and JSON null or a missing key gives NULL. The
+    dialects can spell a large number differently (1e20 is `1.0e+20` on
+    SQLite and `100000000000000000000` on PostgreSQL), but both spellings
+    cast to the same number.
     """
 
     type = String()
@@ -180,14 +184,16 @@ def _compile_json_text_sqlite(
 
 
 # Text that is a decimal number: an optional sign, digits with an optional
-# decimal point, and an optional exponent of at most three digits.
+# decimal point, and an optional exponent of at most two digits.
 # \A and \Z mean the same in PostgreSQL's and Python's regular expressions
 # (SQLite's REGEXP is Python's re.search), where $ would also match before
 # a final newline in Python.
-_NUMBER_PATTERN = r"\A[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]{1,3})?\Z"
+_NUMBER_PATTERN = r"\A[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]{1,2})?\Z"
 
-# Within this length and a three-digit exponent, every text the pattern
-# passes is within NUMERIC's limits, so the cast cannot raise.
+# Within this length and a two-digit exponent, every text the pattern
+# passes is within NUMERIC's limits, so the cast cannot raise, and within a
+# double's, so SQLite reads it as the same number instead of as 0 or
+# infinity (a three-digit exponent such as 1e-999 would underflow).
 _NUMBER_MAX_LENGTH = 100
 
 
@@ -239,6 +245,19 @@ def _cast_json_value(
     )
 
 
+def _json_bind_value(value: PropertyValue) -> PropertyValue | Decimal:
+    """
+    Return the filter value as it is compared with a raw JSON value.
+
+    A number is compared as NUMERIC, and a float sent as NUMERIC arrives as
+    its exact binary value (19.99 as 19.98999...), which no stored 19.99
+    equals. Its shortest decimal form, `repr`, is the number the filter wrote.
+    """
+    if isinstance(value, float):
+        return Decimal(repr(value))
+    return value
+
+
 def _compile_json_leaf(
     expr: IsNull | In | Comparison,
     column: ColumnElement,
@@ -251,8 +270,10 @@ def _compile_json_leaf(
         if not expr.values:
             return false()
         casts = [_cast_json_value(column, value) for value in expr.values]
-        return casts[0].in_(expr.values)
-    return _get_op(expr.op)(_cast_json_value(column, expr.value), expr.value)
+        return casts[0].in_([_json_bind_value(value) for value in expr.values])
+    return _get_op(expr.op)(
+        _cast_json_value(column, expr.value), _json_bind_value(expr.value)
+    )
 
 
 def _cast_properties_json_value(
