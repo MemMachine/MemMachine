@@ -1,7 +1,7 @@
-"""An ingot job runner: one consumer's jobs, claimed from an ingot store in batches and run by the consumer."""
+"""An ingot job runner: one consumer's jobs, claimed from an ingot store and run by the consumer."""
 
 import logging
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Iterable
 from uuid import UUID
 
 from memmachine_server.common.metrics_factory import OperationTracker
@@ -15,16 +15,18 @@ logger = logging.getLogger(__name__)
 
 class IngotJobRunner:
     """
-    One consumer's jobs in an ingot store, claimed in batches of one partition's jobs and run by calling the consumer.
+    One consumer's jobs in an ingot store, claimed and run by calling the consumer.
 
-    Each run claims a batch, calls the consumer, and ends the batch's jobs:
-    the jobs of a call that returns are completed, or for delete jobs in
-    their first pass recorded as progressed, and the jobs of a call that
-    raises are failed. A run holds nothing between batches. A canceled run
-    leaves its jobs claimed: the store fails them once the lease has passed.
-    Ending jobs the batch no longer holds is logged. Runners of one consumer
-    may run on any number of processes at once; a batch's claim keeps other
-    runs off its partition while its lease holds.
+    Each run claims one batch of one kind, calls the consumer with it, and
+    ends the batch's jobs: completed if the call returns, failed if it
+    raises. A run holds nothing between batches, so one runner may have any
+    number of runs at once, as may the runners of one consumer on any number
+    of processes. A canceled run leaves its jobs claimed: the store fails them
+    once the lease has passed.
+
+    The caller repeats the runs, and decides how many to have at once. Each
+    kind's jobs run only while the caller runs them: `run_add_jobs` never runs
+    a delete job, nor `run_delete_jobs` an add job.
     """
 
     def __init__(
@@ -45,107 +47,93 @@ class IngotJobRunner:
         self._lease_seconds = lease_seconds
         self._tracker = tracker
 
-    async def run_jobs(self) -> bool:
+    async def run_add_jobs(self) -> bool:
         """
-        Run a batch of the consumer's jobs.
+        Run a batch of the consumer's add jobs.
 
-        The run claims the batch, calls the consumer's `delete` with the
-        delete jobs and its `add` with the add jobs' records and the batch's
-        renewal, then ends the jobs of each call. For a call that returns it
-        records the first passes as progressed and completes the second
-        passes and the records. For a call that raises it fails the call's
-        jobs; the run makes the other call, then raises the first error. An
-        add job whose ingot was deleted during the run is no longer held, so
-        ending it is logged at info level.
+        The consumer's `add` gets the jobs' records and the batch's renewal.
+        If it raises, the run fails the jobs and raises the error.
 
         Returns:
             bool:
-                Whether a batch ran: False when none of the consumer's jobs
-                is claimable.
+                Whether a batch ran: False when none of the consumer's add
+                jobs is claimable.
         """
-        async with self._tracker("run_jobs"):
-            batch = await self._ingot_store.claim_jobs(
+        async with self._tracker("run_add_jobs"):
+            batch = await self._ingot_store.claim_add_jobs(
                 self._consumer_name,
                 limit=self._batch_size,
                 lease_seconds=self._lease_seconds,
             )
             if batch is None:
                 return False
-            raised: list[Exception] = []
-            if batch.delete_jobs:
-                try:
-                    await self._run_delete_jobs(batch)
-                except Exception as error:
-                    raised.append(error)
-            if batch.records:
-                try:
-                    await self._run_add_jobs(batch)
-                except Exception as error:
-                    raised.append(error)
-            if raised:
-                raise raised[0]
+
+            async def renew() -> set[UUID]:
+                return await batch.renew(lease_seconds=self._lease_seconds)
+
+            await self._run(
+                batch,
+                [record.incarnation_uuid for record in batch.records],
+                self._consumer.add(batch.partition_uuid, batch.records, renew),
+                # A deletion of an ingot during the call deletes its job.
+                stale_level=logging.INFO,
+            )
             return True
 
-    async def _run_delete_jobs(self, batch: JobBatch) -> None:
-        """Run the batch's delete jobs and end them."""
-        try:
-            await self._consumer.delete(batch.partition_uuid, batch.delete_jobs)
-        except Exception as error:
-            self._log_failed_call("delete", batch, len(batch.delete_jobs), error)
-            await _end(
-                batch.fail(job.incarnation_uuid for job in batch.delete_jobs),
-                level=logging.WARNING,
+    async def run_delete_jobs(self) -> bool:
+        """
+        Run a batch of the consumer's delete jobs.
+
+        If the consumer's `delete` raises, the run fails the jobs and raises
+        the error.
+
+        Returns:
+            bool:
+                Whether a batch ran: False when none of the consumer's delete
+                jobs is claimable.
+        """
+        async with self._tracker("run_delete_jobs"):
+            batch = await self._ingot_store.claim_delete_jobs(
+                self._consumer_name,
+                limit=self._batch_size,
+                lease_seconds=self._lease_seconds,
             )
-            raise
-        await _end(
-            batch.progress(
-                job.incarnation_uuid for job in batch.delete_jobs if not job.second_pass
-            ),
-            level=logging.WARNING,
-        )
-        await _end(
-            batch.complete(
-                job.incarnation_uuid for job in batch.delete_jobs if job.second_pass
-            ),
-            level=logging.WARNING,
-        )
-
-    async def _run_add_jobs(self, batch: JobBatch) -> None:
-        """Run the batch's add jobs and end them."""
-
-        async def renew() -> set[UUID]:
-            return await batch.renew(lease_seconds=self._lease_seconds)
-
-        try:
-            await self._consumer.add(batch.partition_uuid, batch.records, renew)
-        except Exception as error:
-            self._log_failed_call("add", batch, len(batch.records), error)
-            await _end(
-                batch.fail(record.incarnation_uuid for record in batch.records),
-                level=logging.INFO,
+            if batch is None:
+                return False
+            await self._run(
+                batch,
+                [job.incarnation_uuid for job in batch.jobs],
+                self._consumer.delete(batch.partition_uuid, batch.jobs),
+                stale_level=logging.WARNING,
             )
-            raise
-        await _end(
-            batch.complete(record.incarnation_uuid for record in batch.records),
-            level=logging.INFO,
-        )
+            return True
 
-    def _log_failed_call(
-        self, kind: str, batch: JobBatch, jobs: int, error: Exception
+    async def _run(
+        self,
+        batch: JobBatch,
+        incarnation_uuids: Iterable[UUID],
+        call: Awaitable[None],
+        *,
+        stale_level: int,
     ) -> None:
-        """Log, with what it raised, a call of the consumer that failed its jobs."""
-        logger.warning(
-            "Consumer %r failed %d %s jobs in partition %s; each is retried by itself",
-            self._consumer_name,
-            jobs,
-            kind,
-            batch.partition_uuid,
-            exc_info=error,
-        )
+        """Await the consumer's call and end the batch's jobs by its outcome, logging at `stale_level` the jobs the batch no longer held."""
+        try:
+            await call
+        except Exception as error:
+            logger.warning(
+                "A call of consumer %r failed in partition %s; each of its jobs "
+                "is retried by itself",
+                self._consumer_name,
+                batch.partition_uuid,
+                exc_info=error,
+            )
+            await _end(batch.fail(incarnation_uuids), level=stale_level)
+            raise
+        await _end(batch.complete(incarnation_uuids), level=stale_level)
 
 
 async def _end(end: Awaitable[None], *, level: int) -> None:
-    """Await the end of jobs, logging at `level` the jobs the claim no longer held instead of raising."""
+    """Await the end of jobs, logging at `level` the jobs the batch no longer held instead of raising."""
     try:
         await end
     except JobClaimStaleError as stale:

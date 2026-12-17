@@ -1,7 +1,6 @@
 """The SQLAlchemy ingot store: ingots accepted and deleted in one transaction each, and delivered to every registered consumer through its positions in each partition's log."""
 
 import asyncio
-import itertools
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
@@ -11,12 +10,13 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from memmachine_server.common.data_types import PropertyValue
 from memmachine_server.common.ingot_store import (
+    AddJobBatch,
     DeleteJob,
+    DeleteJobBatch,
     Ingot,
     IngotAlreadyExistsError,
     IngotRecord,
     IngotTooLargeError,
-    JobBatch,
     JobClaimStaleError,
     PartitionDroppedError,
     RequestTooLargeError,
@@ -36,6 +36,8 @@ SECOND_PASS_DELAY = timedelta(days=1)
 LEASE_SECONDS = 300
 # Passes a lease, every wait the tests reach, and the second-pass delay.
 PAST_ANY_LEASE = timedelta(days=30)
+# So high that a few halvings leave no wait a test would notice.
+HIGHEST_RATE = 1_000_000_000
 
 
 async def _store(engine: AsyncEngine, **params: float) -> SQLAlchemyIngotStore:
@@ -43,7 +45,7 @@ async def _store(engine: AsyncEngine, **params: float) -> SQLAlchemyIngotStore:
         SQLAlchemyIngotStoreParams(
             engine=engine,
             second_pass_delay_seconds=int(SECOND_PASS_DELAY.total_seconds()),
-            **params,
+            **{"highest_calls_per_minute": HIGHEST_RATE, **params},
         )
     )
     await store.prepare()
@@ -77,53 +79,108 @@ def _earlier(engine: AsyncEngine, column):
     return column - PAST_ANY_LEASE
 
 
+async def _move_back(store: SQLAlchemyIngotStore, table, *columns) -> None:
+    """Move the columns' times back past any lease, wait, or delay."""
+    engine = store._engine
+    async with engine.begin() as connection:
+        await connection.execute(
+            update(table).values(
+                {column.key: _earlier(engine, column) for column in columns}
+            )
+        )
+
+
 async def _make_claimable(
     store: SQLAlchemyIngotStore, *, second_passes: bool = False
 ) -> None:
     """
-    Move every lease and wait back past their ends, so open claims have run out and failures are due.
+    Pass every lease, wait, and interval between calls, so open claims have run out and failures are due.
 
-    With `second_passes`, the changes' times move back too, past the
-    second-pass delay.
+    With `second_passes`, the second-pass delay has passed too.
     """
-    engine = store._engine
-    await _end_holds(store)
-    async with engine.begin() as connection:
-        await connection.execute(
-            update(FailureRow).values(
-                claimable_at=_earlier(engine, FailureRow.claimable_at)
-            )
-        )
-        if second_passes:
-            await connection.execute(
-                update(ChangeRow).values(
-                    changed_at=_earlier(engine, ChangeRow.changed_at)
-                )
-            )
-
-
-async def _age_changes(store: SQLAlchemyIngotStore) -> None:
-    """Move the changes' times back an hour, so they have been due longer than a retry that comes due now."""
-    engine = store._engine
-    earlier = (
-        func.datetime(ChangeRow.changed_at, "-1 hours")
-        if engine.dialect.name == "sqlite"
-        else ChangeRow.changed_at - timedelta(hours=1)
+    await _move_back(
+        store,
+        FailureRow,
+        FailureRow.claimable_at,
+        FailureRow.leased_until,
     )
-    async with engine.begin() as connection:
-        await connection.execute(update(ChangeRow).values(changed_at=earlier))
+    await _move_back(
+        store,
+        PositionRow,
+        PositionRow.claimable_at,
+        PositionRow.called_at,
+        PositionRow.retried_at,
+        PositionRow.leased_until,
+    )
+    if second_passes:
+        await _move_back(store, ChangeRow, ChangeRow.changed_at)
 
 
-async def _end_holds(store: SQLAlchemyIngotStore) -> None:
-    """Move every position's lease or wait back past its end, leaving the failures' due times."""
+async def _age_lines(store: SQLAlchemyIngotStore) -> None:
+    """Pass the interval between calls, and nothing else."""
+    await _move_back(
+        store,
+        PositionRow,
+        PositionRow.claimable_at,
+        PositionRow.called_at,
+        PositionRow.retried_at,
+    )
+
+
+async def _pass_an_hour(store: SQLAlchemyIngotStore) -> None:
+    """Move the times the lines' last claims began back an hour."""
     engine = store._engine
     async with engine.begin() as connection:
         await connection.execute(
             update(PositionRow).values(
-                claimable_at=_earlier(engine, PositionRow.claimable_at),
-                held_until=_earlier(engine, PositionRow.held_until),
+                {
+                    column.key: func.datetime(column, "-1 hours")
+                    if engine.dialect.name == "sqlite"
+                    else column - timedelta(hours=1)
+                    for column in (PositionRow.called_at, PositionRow.retried_at)
+                }
             )
         )
+
+
+async def _set_position_times(store: SQLAlchemyIngotStore, seconds_ago: dict) -> None:
+    """Set times of every position to the seconds ago given."""
+    engine = store._engine
+    async with engine.begin() as connection:
+        await connection.execute(
+            update(PositionRow).values(
+                {
+                    column.key: func.datetime("now", f"-{ago} seconds")
+                    if engine.dialect.name == "sqlite"
+                    else func.now() - timedelta(seconds=ago)
+                    for column, ago in seconds_ago.items()
+                }
+            )
+        )
+
+
+async def _end_leases(store: SQLAlchemyIngotStore) -> None:
+    """Pass every lease, leaving the waits of the failures that claims hold."""
+    await _move_back(store, FailureRow, FailureRow.leased_until)
+    await _move_back(
+        store, PositionRow, PositionRow.claimable_at, PositionRow.leased_until
+    )
+
+
+async def _due_hours_ago(store: SQLAlchemyIngotStore, hours: dict[UUID, int]) -> None:
+    """Make each partition's positions due the hours ago given."""
+    engine = store._engine
+    async with engine.begin() as connection:
+        for partition_uuid, ago in hours.items():
+            await connection.execute(
+                update(PositionRow)
+                .where(PositionRow.partition_uuid == partition_uuid)
+                .values(
+                    claimable_at=func.datetime("now", f"-{ago} hours")
+                    if engine.dialect.name == "sqlite"
+                    else func.now() - timedelta(hours=ago)
+                )
+            )
 
 
 async def _count(store: SQLAlchemyIngotStore, table, *where) -> int:
@@ -140,8 +197,10 @@ async def _tombstones(store: SQLAlchemyIngotStore) -> int:
     return await _count(store, ChangeRow, ChangeRow.kind == "delete")
 
 
-async def _position(store: SQLAlchemyIngotStore, consumer_name: str) -> tuple:
-    """The consumer's one position: its first and second passes' numbers, its wait, and its open claim's number."""
+async def _position(
+    store: SQLAlchemyIngotStore, consumer_name: str, kind: str = "add"
+) -> tuple:
+    """The consumer's one position of the kind: its first and second passes' numbers, and its open claim's number."""
     async with store._engine.connect() as connection:
         return tuple(
             (
@@ -149,67 +208,97 @@ async def _position(store: SQLAlchemyIngotStore, consumer_name: str) -> tuple:
                     select(
                         PositionRow.first_seq,
                         PositionRow.second_seq,
-                        PositionRow.retry_wait_seconds,
                         PositionRow.claim_number,
-                    ).where(PositionRow.consumer_name == consumer_name)
+                    ).where(
+                        PositionRow.consumer_name == consumer_name,
+                        PositionRow.kind == kind,
+                    )
                 )
             ).one()
         )
 
 
-async def _due_times(store: SQLAlchemyIngotStore) -> tuple:
-    """When the one position and its one failure come due."""
+async def _rate(
+    store: SQLAlchemyIngotStore, consumer_name: str, kind: str = "add"
+) -> int:
+    """The calls per minute of the consumer's one position of the kind."""
     async with store._engine.connect() as connection:
         return (
-            (await connection.execute(select(PositionRow.claimable_at))).scalar_one(),
-            (await connection.execute(select(FailureRow.claimable_at))).scalar_one(),
-        )
+            await connection.execute(
+                select(PositionRow.calls_per_minute).where(
+                    PositionRow.consumer_name == consumer_name,
+                    PositionRow.kind == kind,
+                )
+            )
+        ).scalar_one()
 
 
-async def _claim(
+async def _retry_wait(store: SQLAlchemyIngotStore) -> int:
+    """The one failure's wait in seconds."""
+    async with store._engine.connect() as connection:
+        return (
+            await connection.execute(select(FailureRow.retry_wait_seconds))
+        ).scalar_one()
+
+
+async def _adds(
     store: SQLAlchemyIngotStore, consumer_name: str, limit: int = 100
-) -> JobBatch | None:
-    return await store.claim_jobs(
+) -> AddJobBatch | None:
+    return await store.claim_add_jobs(
         consumer_name, limit=limit, lease_seconds=LEASE_SECONDS
     )
 
 
-async def _claim_all(
-    store: SQLAlchemyIngotStore, consumer_name: str
-) -> tuple[list[IngotRecord], list[DeleteJob]]:
-    """Claim and complete every claimable change of the consumer, batch by batch, and return the records and the deletions; positions move on, so the claims run out."""
-    records: list[IngotRecord] = []
-    delete_jobs: list[DeleteJob] = []
-    batches = 0
-    while (batch := await _claim(store, consumer_name)) is not None:
-        records += batch.records
-        delete_jobs += batch.delete_jobs
-        await batch.progress(
-            j.incarnation_uuid for j in batch.delete_jobs if not j.second_pass
-        )
-        await batch.complete(
-            [r.incarnation_uuid for r in batch.records]
-            + [j.incarnation_uuid for j in batch.delete_jobs if j.second_pass]
-        )
-        batches += 1
-        assert batches <= 100, "the claims never ran out"
-    return records, delete_jobs
+async def _deletes(
+    store: SQLAlchemyIngotStore, consumer_name: str, limit: int = 100
+) -> DeleteJobBatch | None:
+    return await store.claim_delete_jobs(
+        consumer_name, limit=limit, lease_seconds=LEASE_SECONDS
+    )
 
 
-async def _claimed_add_records(
+async def _claim_adds(
+    store: SQLAlchemyIngotStore, consumer_name: str, limit: int = 100
+) -> AddJobBatch:
+    batch = await _adds(store, consumer_name, limit)
+    assert batch is not None
+    return batch
+
+
+async def _claim_deletes(
+    store: SQLAlchemyIngotStore, consumer_name: str, limit: int = 100
+) -> DeleteJobBatch:
+    batch = await _deletes(store, consumer_name, limit)
+    assert batch is not None
+    return batch
+
+
+async def _claim_all_adds(
     store: SQLAlchemyIngotStore, consumer_name: str
 ) -> list[IngotRecord]:
-    """The records of every claimable add of the consumer."""
-    records, _ = await _claim_all(store, consumer_name)
+    """Claim and complete every claimable add of the consumer, batch by batch, and return the records."""
+    records: list[IngotRecord] = []
+    batches = 0
+    while (batch := await _adds(store, consumer_name)) is not None:
+        records += batch.records
+        await batch.complete(batch.attempts)
+        batches += 1
+        assert batches <= 100, "the claims never ran out"
     return records
 
 
-async def _claim_some(
-    store: SQLAlchemyIngotStore, consumer_name: str, limit: int = 100
-) -> JobBatch:
-    batch = await _claim(store, consumer_name, limit)
-    assert batch is not None
-    return batch
+async def _claim_all_deletes(
+    store: SQLAlchemyIngotStore, consumer_name: str
+) -> list[DeleteJob]:
+    """Claim and complete every claimable deletion of the consumer, batch by batch, and return the jobs."""
+    jobs: list[DeleteJob] = []
+    batches = 0
+    while (batch := await _deletes(store, consumer_name)) is not None:
+        jobs += batch.jobs
+        await batch.complete([job.incarnation_uuid for job in batch.jobs])
+        batches += 1
+        assert batches <= 100, "the claims never ran out"
+    return jobs
 
 
 # Adding and reading
@@ -258,7 +347,8 @@ async def test_partitions_hold_their_own_ingots(sqlalchemy_engine):
     assert await second.get_by_incarnation([in_second.incarnation_uuid]) == {
         in_second.incarnation_uuid: in_second
     }
-    records, delete_jobs = await _claim_all(store, "consumer")
+    records = await _claim_all_adds(store, "consumer")
+    delete_jobs = await _claim_all_deletes(store, "consumer")
     assert [record.incarnation_uuid for record in records] == [
         in_second.incarnation_uuid
     ]
@@ -279,7 +369,7 @@ async def test_an_add_under_a_live_uuid_is_refused_whole(sqlalchemy_engine):
 
     assert raised.value.ingot_uuids == {existing.ingot_uuid}
     assert await _count(store, ChangeRow) == 1
-    assert await _claimed_add_records(store, "memory") == [record]
+    assert await _claim_all_adds(store, "memory") == [record]
 
 
 @pytest.mark.asyncio
@@ -416,45 +506,77 @@ async def test_each_registered_consumer_gets_each_ingot(sqlalchemy_engine):
     records = await partition.add([_ingot(b"a"), _ingot(b"b")])
 
     for consumer_name in ("first", "second"):
-        batch = await _claim_some(store, consumer_name)
+        batch = await _claim_adds(store, consumer_name)
         assert batch.partition_uuid == partition_uuid
         assert batch.records == records
         assert set(batch.attempts.values()) == {1}
         await batch.complete(batch.attempts)
 
-    assert await _claim(store, "first") is None
-    assert await _position(store, "first") == (2, 0, None, None)
+    assert await _adds(store, "first") is None
+    assert await _position(store, "first") == (2, None, None)
 
 
 @pytest.mark.asyncio
-async def test_changes_reach_a_consumer_in_number_order(sqlalchemy_engine):
+async def test_each_kind_of_change_reaches_a_consumer_in_number_order(
+    sqlalchemy_engine,
+):
     store = await _store(sqlalchemy_engine)
     await store.register_consumer("memory")
     _, partition = await _partition(store)
     records = await partition.add([_ingot() for _ in range(4)])
-    await partition.delete([records[1].ingot.ingot_uuid])
+    for deleted in (records[2], records[0]):
+        await partition.delete([deleted.ingot.ingot_uuid])
     later = await partition.add([_ingot() for _ in range(2)])
 
     # One change a batch, so each batch's place in the order is its change's.
-    delivered: list[UUID] = []
-    while (batch := await _claim(store, "memory", limit=1)) is not None:
-        assert len(batch.records) + len(batch.delete_jobs) == 1
-        delivered += [r.incarnation_uuid for r in batch.records]
-        delivered += [j.incarnation_uuid for j in batch.delete_jobs]
-        await batch.progress(j.incarnation_uuid for j in batch.delete_jobs)
-        await batch.complete(r.incarnation_uuid for r in batch.records)
-        assert len(delivered) <= 10, "the claims never ran out"
+    added: list[IngotRecord] = []
+    while (batch := await _adds(store, "memory", limit=1)) is not None:
+        added += batch.records
+        await batch.complete(batch.attempts)
+        assert len(added) <= 10, "the claims never ran out"
+    deleted_uuids: list[UUID] = []
+    while (deletions := await _deletes(store, "memory", limit=1)) is not None:
+        [job] = deletions.jobs
+        deleted_uuids.append(job.incarnation_uuid)
+        await deletions.complete([job.incarnation_uuid])
+        assert len(deleted_uuids) <= 10, "the claims never ran out"
 
-    # Numbers 1 to 7: the deleted ingot's add is gone, and its tombstone took
-    # number 5.
-    assert delivered == [
-        records[0].incarnation_uuid,
-        records[2].incarnation_uuid,
-        records[3].incarnation_uuid,
-        records[1].incarnation_uuid,
-        later[0].incarnation_uuid,
-        later[1].incarnation_uuid,
+    assert added == [records[1], records[3], *later]
+    assert deleted_uuids == [records[2].incarnation_uuid, records[0].incarnation_uuid]
+
+
+@pytest.mark.asyncio
+async def test_add_jobs_and_delete_jobs_are_claimed_apart(sqlalchemy_engine):
+    store = await _store(sqlalchemy_engine)
+    await store.register_consumer("memory")
+    partition_uuid, partition = await _partition(store)
+    [deleted, kept] = await partition.add([_ingot(), _ingot()])
+    await partition.delete([deleted.ingot.ingot_uuid])
+
+    # Each is claimed while the other is held.
+    adds = await _claim_adds(store, "memory")
+    deletes = await _claim_deletes(store, "memory")
+
+    assert adds.partition_uuid == deletes.partition_uuid == partition_uuid
+    assert adds.records == [kept]
+    assert deletes.jobs == [
+        DeleteJob(
+            incarnation_uuid=deleted.incarnation_uuid, second_pass=False, attempt=1
+        )
     ]
+    # Neither holds the other's jobs.
+    with pytest.raises(JobClaimStaleError):
+        await adds.complete([deleted.incarnation_uuid])
+    with pytest.raises(JobClaimStaleError):
+        await deletes.complete([kept.incarnation_uuid])
+
+    # A failed call for one kind leaves the other's rate and jobs alone.
+    await adds.fail([kept.incarnation_uuid])
+    assert await _rate(store, "memory", "add") == HIGHEST_RATE // 2
+    assert await _rate(store, "memory", "delete") == HIGHEST_RATE
+    await deletes.complete([deleted.incarnation_uuid])
+    assert await _rate(store, "memory", "add") == HIGHEST_RATE // 2
+    assert await _count(store, FailureRow) == 1
 
 
 @pytest.mark.asyncio
@@ -467,28 +589,15 @@ async def test_a_claim_takes_up_to_its_limit_of_the_partition_that_came_due_firs
     newer_uuid, newer = await _partition(store)
     older_records = await older.add([_ingot() for _ in range(3)])
     newer_records = await newer.add([_ingot() for _ in range(2)])
-    # The older partition's position came due first.
-    async with store._engine.begin() as connection:
-        earlier = (
-            func.datetime(PositionRow.claimable_at, "-1 hours")
-            if store._engine.dialect.name == "sqlite"
-            else PositionRow.claimable_at - timedelta(hours=1)
-        )
-        await connection.execute(
-            update(PositionRow)
-            .where(PositionRow.partition_uuid == older_uuid)
-            .values(claimable_at=earlier)
-        )
+    await _due_hours_ago(store, {older_uuid: 1})
 
-    first = await _claim_some(store, "memory", limit=2)
-    # A held position is not claimed again.
-    second = await _claim_some(store, "memory", limit=10)
-    assert await _claim(store, "memory") is None
+    first = await _claim_adds(store, "memory", limit=2)
+    # One claim at a time holds a partition's next changes.
+    second = await _claim_adds(store, "memory", limit=10)
+    assert await _adds(store, "memory") is None
     await first.complete(first.attempts)
     await second.complete(second.attempts)
-    # The older partition came due again when the first batch ended, after
-    # the newer one.
-    third = await _claim_some(store, "memory", limit=10)
+    third = await _claim_adds(store, "memory", limit=10)
 
     assert first.partition_uuid == older_uuid
     assert first.records == older_records[:2]
@@ -497,9 +606,11 @@ async def test_a_claim_takes_up_to_its_limit_of_the_partition_that_came_due_firs
     assert third.partition_uuid == older_uuid
     assert third.records == older_records[2:]
     await third.complete(third.attempts)
-    assert await _claim(store, "memory") is None
+    assert await _adds(store, "memory") is None
     with pytest.raises(ValueError, match="at least 1"):
-        await _claim(store, "memory", limit=0)
+        await _adds(store, "memory", limit=0)
+    with pytest.raises(ValueError, match="at least 1"):
+        await _deletes(store, "memory", limit=0)
 
 
 @pytest.mark.asyncio
@@ -525,7 +636,7 @@ async def test_a_deletion_during_a_batch_drops_its_ingot_from_the_renewal(
     await store.register_consumer("memory")
     _, partition = await _partition(store)
     [deleted, kept] = await partition.add([_ingot(), _ingot()])
-    batch = await _claim_some(store, "memory")
+    batch = await _claim_adds(store, "memory")
     both = {deleted.incarnation_uuid, kept.incarnation_uuid}
     assert await batch.renew(lease_seconds=LEASE_SECONDS) == both
 
@@ -533,9 +644,7 @@ async def test_a_deletion_during_a_batch_drops_its_ingot_from_the_renewal(
 
     assert await batch.renew(lease_seconds=LEASE_SECONDS) == {kept.incarnation_uuid}
     await batch.complete(both)
-    # The deletion reaches the consumer after the batch.
-    _, delete_jobs = await _claim_all(store, "memory")
-    assert delete_jobs == [
+    assert await _claim_all_deletes(store, "memory") == [
         DeleteJob(
             incarnation_uuid=deleted.incarnation_uuid, second_pass=False, attempt=1
         )
@@ -549,14 +658,14 @@ async def test_a_batch_holds_its_lease(sqlalchemy_engine):
     _, partition = await _partition(store)
     [record] = await partition.add([_ingot()])
     incarnation_uuid = record.incarnation_uuid
-    first = await _claim_some(store, "memory")
+    first = await _claim_adds(store, "memory")
 
-    assert await _claim(store, "memory") is None
+    assert await _adds(store, "memory") is None
 
     # A claim that never ended fails once its lease has passed: its change
     # is set aside and retried, and the claim no longer holds it.
     await _make_claimable(store)
-    second = await _claim_some(store, "memory")
+    second = await _claim_adds(store, "memory")
     assert second.attempts == {incarnation_uuid: 2}
     assert await first.renew(lease_seconds=LEASE_SECONDS) == set()
     assert await second.renew(lease_seconds=LEASE_SECONDS) == {incarnation_uuid}
@@ -567,29 +676,47 @@ async def test_a_batch_holds_its_lease(sqlalchemy_engine):
         await first.complete([incarnation_uuid])
     assert await second.renew(lease_seconds=LEASE_SECONDS) == {incarnation_uuid}
     await second.complete([incarnation_uuid])
-    assert await _position(store, "memory") == (1, 1, None, None)
+    assert await _position(store, "memory") == (1, None, None)
     assert await _count(store, FailureRow) == 0
     # An end after the batch's last raises, and a renewal holds nothing.
     with pytest.raises(JobClaimStaleError):
         await second.complete([incarnation_uuid])
     [later] = await partition.add([_ingot()])
     assert await second.renew(lease_seconds=LEASE_SECONDS) == set()
-    assert await _claimed_add_records(store, "memory") == [later]
+    assert await _claim_all_adds(store, "memory") == [later]
 
 
 @pytest.mark.asyncio
-async def test_an_add_during_a_batch_leaves_its_position_held(sqlalchemy_engine):
+async def test_a_renewal_holds_a_batch_past_its_first_lease(sqlalchemy_engine):
+    store = await _store(sqlalchemy_engine)
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    [record] = await partition.add([_ingot()])
+
+    # A batch of next changes, and then a retry.
+    for attempt in (1, 2):
+        batch = await _claim_adds(store, "memory")
+        assert batch.attempts == {record.incarnation_uuid: attempt}
+        await _make_claimable(store)
+        assert await batch.renew(lease_seconds=LEASE_SECONDS) == set(batch.attempts)
+        assert await _adds(store, "memory") is None
+        await batch.fail(batch.attempts)
+        await _make_claimable(store)
+
+
+@pytest.mark.asyncio
+async def test_an_add_during_a_batch_leaves_its_line_held(sqlalchemy_engine):
     store = await _store(sqlalchemy_engine)
     await store.register_consumer("memory")
     _, partition = await _partition(store)
     [first] = await partition.add([_ingot()])
-    batch = await _claim_some(store, "memory")
+    batch = await _claim_adds(store, "memory")
 
     [later] = await partition.add([_ingot()])
 
-    assert await _claim(store, "memory") is None
+    assert await _adds(store, "memory") is None
     await batch.complete([first.incarnation_uuid])
-    assert await _claimed_add_records(store, "memory") == [later]
+    assert await _claim_all_adds(store, "memory") == [later]
 
 
 @pytest.mark.asyncio
@@ -600,7 +727,7 @@ async def test_a_batch_ended_in_parts_moves_its_position_past_each_ended_prefix(
     await store.register_consumer("memory")
     _, partition = await _partition(store)
     records = await partition.add([_ingot() for _ in range(3)])
-    batch = await _claim_some(store, "memory")
+    batch = await _claim_adds(store, "memory")
 
     await batch.complete([records[0].incarnation_uuid, records[2].incarnation_uuid])
     # The second change is still held.
@@ -610,134 +737,142 @@ async def test_a_batch_ended_in_parts_moves_its_position_past_each_ended_prefix(
     }
     await batch.complete([records[1].incarnation_uuid])
     assert (await _position(store, "memory"))[0] == 3
-    assert await _claim(store, "memory") is None
+    assert await _adds(store, "memory") is None
+
+
+# Failed calls
 
 
 @pytest.mark.asyncio
-async def test_a_failed_change_is_set_aside_and_retried_by_itself(sqlalchemy_engine):
+async def test_each_change_of_a_failed_call_is_retried_by_itself(sqlalchemy_engine):
     store = await _store(sqlalchemy_engine)
     await store.register_consumer("memory")
     _, partition = await _partition(store)
-    [failing, *others] = await partition.add([_ingot() for _ in range(3)])
-    incarnation_uuid = failing.incarnation_uuid
+    records = await partition.add([_ingot() for _ in range(3)])
+    batch = await _claim_adds(store, "memory")
+    await batch.fail(batch.attempts)
 
-    first = await _claim_some(store, "memory")
-    await first.fail([incarnation_uuid])
-    await first.complete(r.incarnation_uuid for r in others)
-    assert await first.renew(lease_seconds=LEASE_SECONDS) == set()
-    # The position is past all three, and the failure's first retry is due
-    # at once, by itself.
+    # The position is past the changes, and the next change runs beside their
+    # retries, which run at once.
     assert (await _position(store, "memory"))[0] == 3
-    second = await _claim_some(store, "memory")
-    assert second.records == [failing]
-    assert second.attempts == {incarnation_uuid: 2}
-
-    # After its second failed call the change waits, and its position comes
-    # due when it does.
-    await second.fail([incarnation_uuid])
-    position_due, failure_due = await _due_times(store)
-    assert position_due == failure_due
-    assert await _claim(store, "memory") is None
-    # A later change is delivered meanwhile, which ends the slow-down.
     [later] = await partition.add([_ingot()])
-    assert await _claimed_add_records(store, "memory") == [later]
-    assert (await _position(store, "memory"))[2] is None
+    batches = [await _claim_adds(store, "memory") for _ in range(4)]
+    assert await _adds(store, "memory") is None
 
-    # A retry that fails slows nothing but itself.
-    await _make_claimable(store)
-    third = await _claim_some(store, "memory")
-    assert third.attempts == {incarnation_uuid: 3}
-    await third.fail([incarnation_uuid])
-    assert (await _position(store, "memory"))[2] is None
-    await _make_claimable(store)
-    fourth = await _claim_some(store, "memory")
-    assert fourth.attempts == {incarnation_uuid: 4}
-    await fourth.complete([incarnation_uuid])
-    assert await _count(store, FailureRow) == 0
-    assert await _claim(store, "memory") is None
-
-
-@pytest.mark.asyncio
-async def test_a_change_set_aside_waits_longer_after_each_failed_retry(
-    sqlalchemy_engine,
-):
-    store = await _store(sqlalchemy_engine)
-    await store.register_consumer("memory")
-    _, partition = await _partition(store)
-    [record] = await partition.add([_ingot()])
-    incarnation_uuid = record.incarnation_uuid
-    batch = await _claim_some(store, "memory")
-    await batch.fail([incarnation_uuid])
-
-    waits = []
-    for _ in range(40):
-        await _make_claimable(store)
-        retry = await _claim_some(store, "memory")
-        await retry.fail([incarnation_uuid])
-        async with store._engine.connect() as connection:
-            waits.append(
-                (
-                    await connection.execute(select(FailureRow.retry_wait_seconds))
-                ).scalar_one()
-            )
-
-    # No wait after the first failed call, the first wait after the second,
-    # then each longer than the last, without end.
-    assert waits[:5] == [30, 33, 36, 39, 42]
-    assert all(later > earlier for earlier, later in itertools.pairwise(waits))
-    assert await _count(store, FailureRow, FailureRow.attempts == 41) == 1
-
-
-@pytest.mark.asyncio
-async def test_a_slowed_partitions_wait_is_set_by_the_stores_parameter(
-    sqlalchemy_engine,
-):
-    store = await _store(sqlalchemy_engine, slowed_wait_seconds=10)
-    await store.register_consumer("memory")
-    _, partition = await _partition(store)
-    records = await partition.add([_ingot() for _ in range(4)])
-    await _age_changes(store)
-
-    waits = []
+    claimed = {
+        record.incarnation_uuid: batch for batch in batches for record in batch.records
+    }
+    assert [len(batch.records) for batch in batches] == [1] * 4
+    assert claimed[later.incarnation_uuid].attempts == {later.incarnation_uuid: 1}
     for record in records:
-        batch = await _claim_some(store, "memory", limit=1)
-        assert batch.records == [record]
-        await batch.fail([record.incarnation_uuid])
-        waits.append((await _position(store, "memory"))[2])
-        await _end_holds(store)
-
-    # No wait after the failed call that slows it, then the same wait after
-    # each.
-    assert waits == [0, 10, 10, 10]
+        retry = claimed[record.incarnation_uuid]
+        assert retry.attempts == {record.incarnation_uuid: 2}
+        assert await retry.renew(lease_seconds=LEASE_SECONDS) == set(retry.attempts)
+        await retry.complete(retry.attempts)
+    assert await _count(store, FailureRow) == 0
 
 
 @pytest.mark.asyncio
-async def test_a_set_aside_changes_waits_are_set_by_the_stores_parameters(
+async def test_claims_hold_so_many_of_a_positions_retries_at_once(sqlalchemy_engine):
+    store = await _store(sqlalchemy_engine, max_retries_in_flight=2)
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    await partition.add([_ingot() for _ in range(4)])
+    batch = await _claim_adds(store, "memory")
+    await batch.fail(batch.attempts)
+
+    first = await _claim_adds(store, "memory")
+    await _claim_adds(store, "memory")
+    assert await _adds(store, "memory") is None
+    # A retry that ends makes room for the next.
+    await first.complete(first.attempts)
+    await _claim_adds(store, "memory")
+    assert await _adds(store, "memory") is None
+
+    # So does a lease that ends, though the retry it held waits longer.
+    await _end_leases(store)
+    last = await _claim_adds(store, "memory")
+    assert set(last.attempts.values()) == {2}
+
+
+@pytest.mark.asyncio
+async def test_next_changes_are_claimed_while_the_retries_are_at_their_limit(
     sqlalchemy_engine,
 ):
+    store = await _store(sqlalchemy_engine, max_retries_in_flight=1)
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    await partition.add([_ingot() for _ in range(2)])
+    batch = await _claim_adds(store, "memory")
+    await batch.fail(batch.attempts)
+    retry = await _claim_adds(store, "memory")
+    # The other retry has been due for longer than the new change.
+    async with store._engine.begin() as connection:
+        await connection.execute(
+            update(FailureRow)
+            .where(FailureRow.claim_number.is_(None))
+            .values(claimable_at=_earlier(store._engine, FailureRow.claimable_at))
+        )
+    [later] = await partition.add([_ingot()])
+
+    batch = await _claim_adds(store, "memory")
+
+    assert batch.records == [later]
+    assert await _adds(store, "memory") is None
+    await retry.complete(retry.attempts)
+    assert set((await _claim_adds(store, "memory")).attempts.values()) == {2}
+
+
+@pytest.mark.asyncio
+async def test_a_retry_waits_longer_after_each_failure(sqlalchemy_engine):
     store = await _store(
         sqlalchemy_engine, first_retry_wait_seconds=5, retry_wait_growth=2.0
     )
     await store.register_consumer("memory")
     _, partition = await _partition(store)
     [record] = await partition.add([_ingot()])
-    batch = await _claim_some(store, "memory")
+    batch = await _claim_adds(store, "memory")
     await batch.fail(batch.attempts)
 
     waits = []
-    for _ in range(3):
-        await _make_claimable(store)
-        retry = await _claim_some(store, "memory")
-        assert retry.records == [record]
+    for attempt in (2, 3, 4):
+        retry = await _claim_adds(store, "memory")
+        assert retry.attempts == {record.incarnation_uuid: attempt}
         await retry.fail(retry.attempts)
-        async with store._engine.connect() as connection:
-            waits.append(
-                (
-                    await connection.execute(select(FailureRow.retry_wait_seconds))
-                ).scalar_one()
-            )
+        # It is claimable only once its wait has passed.
+        assert await _adds(store, "memory") is None
+        waits.append(await _retry_wait(store))
+        await _make_claimable(store)
 
     assert waits == [5, 10, 20]
+
+
+@pytest.mark.asyncio
+async def test_a_retry_that_never_ended_is_claimed_again_after_its_wait(
+    sqlalchemy_engine,
+):
+    store = await _store(sqlalchemy_engine)
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    [record] = await partition.add([_ingot()])
+    batch = await _claim_adds(store, "memory")
+    await batch.fail(batch.attempts)
+    abandoned = await _claim_adds(store, "memory")
+
+    # The end of its lease alone leaves it waiting.
+    await _end_leases(store)
+    assert await _adds(store, "memory") is None
+    await _make_claimable(store)
+    latest = await _claim_adds(store, "memory")
+
+    assert latest.attempts == {record.incarnation_uuid: 3}
+    with pytest.raises(JobClaimStaleError):
+        await abandoned.complete(abandoned.attempts)
+    with pytest.raises(JobClaimStaleError):
+        await abandoned.fail(abandoned.attempts)
+    assert await abandoned.renew(lease_seconds=LEASE_SECONDS) == set()
+    await latest.complete(latest.attempts)
+    assert await _count(store, FailureRow) == 0
 
 
 @pytest.mark.asyncio
@@ -748,17 +883,34 @@ async def test_failing_a_change_deleted_during_its_batch_sets_nothing_aside(
     await store.register_consumer("memory")
     _, partition = await _partition(store)
     [deleted, kept] = await partition.add([_ingot(), _ingot()])
-    batch = await _claim_some(store, "memory")
+    batch = await _claim_adds(store, "memory")
     await partition.delete([deleted.ingot.ingot_uuid])
 
     await batch.fail([deleted.incarnation_uuid])
     await batch.complete([kept.incarnation_uuid])
 
     assert await _count(store, FailureRow) == 0
-    # The position is past both adds, and delivers the deletion.
-    records, delete_jobs = await _claim_all(store, "memory")
-    assert records == []
-    assert [job.incarnation_uuid for job in delete_jobs] == [deleted.incarnation_uuid]
+    assert await _claim_all_adds(store, "memory") == []
+
+
+@pytest.mark.asyncio
+async def test_a_deletion_ends_its_adds_retries(sqlalchemy_engine):
+    store = await _store(sqlalchemy_engine)
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    records = await partition.add([_ingot() for _ in range(2)])
+    batch = await _claim_adds(store, "memory")
+    await batch.fail(batch.attempts)
+    in_flight = await _claim_adds(store, "memory")
+
+    await partition.delete([record.ingot.ingot_uuid for record in records])
+
+    assert await in_flight.renew(lease_seconds=LEASE_SECONDS) == set()
+    with pytest.raises(JobClaimStaleError):
+        await in_flight.complete(in_flight.attempts)
+    assert await _count(store, FailureRow) == 0
+    assert await _adds(store, "memory") is None
+    assert len(await _claim_all_deletes(store, "memory")) == 2
 
 
 @pytest.mark.asyncio
@@ -766,240 +918,26 @@ async def test_a_claim_that_never_ended_has_its_changes_set_aside(sqlalchemy_eng
     store = await _store(sqlalchemy_engine)
     await store.register_consumer("memory")
     _, partition = await _partition(store)
-    [first, second, third] = await partition.add([_ingot() for _ in range(3)])
+    records = await partition.add([_ingot() for _ in range(3)])
 
     # A claim that never ends, as when a change brings the consumer down.
-    abandoned = await _claim_some(store, "memory")
-    assert abandoned.records == [first, second, third]
+    abandoned = await _claim_adds(store, "memory")
+    assert abandoned.records == records
     await _make_claimable(store)
 
     # Each of its changes is retried by itself, so one that brings the
     # consumer down again holds no other.
-    for record in (first, second, third):
-        alone = await _claim_some(store, "memory")
-        assert alone.records == [record]
+    for record in records:
+        alone = await _claim_adds(store, "memory")
         assert alone.attempts == {record.incarnation_uuid: 2}
-        await alone.complete([record.incarnation_uuid])
-    assert await _claim(store, "memory") is None
+        await alone.complete(alone.attempts)
+    assert await _adds(store, "memory") is None
     assert await _count(store, FailureRow) == 0
-    assert await _position(store, "memory") == (3, 3, None, None)
+    assert await _position(store, "memory") == (3, None, None)
+    # It counts as one failed call, and each retry as one that succeeded.
+    assert await _rate(store, "memory") == HIGHEST_RATE // 2 + 3
     with pytest.raises(JobClaimStaleError):
-        await abandoned.complete([first.incarnation_uuid])
-
-
-@pytest.mark.asyncio
-async def test_a_partition_whose_new_changes_fail_takes_one_at_a_time_and_waits_between(
-    sqlalchemy_engine,
-):
-    store = await _store(sqlalchemy_engine)
-    await store.register_consumer("memory")
-    _, partition = await _partition(store)
-    records = await partition.add([_ingot() for _ in range(6)])
-    await _age_changes(store)
-
-    async def slowed() -> tuple:
-        """The position's first passes' number and its wait."""
-        first_seq, _, wait, _ = await _position(store, "memory")
-        return first_seq, wait
-
-    # A failed call of new changes sets them aside and slows the partition,
-    # with no wait yet.
-    first = await _claim_some(store, "memory", limit=2)
-    assert first.records == records[:2]
-    await first.fail(first.attempts)
-    assert await slowed() == (2, 0)
-    # Each claim then takes one change. The next new change has been due
-    # longer than the retries of the two set aside.
-    second = await _claim_some(store, "memory", limit=2)
-    assert second.records == [records[2]]
-    await second.fail(second.attempts)
-    # The partition waits after its second failed call in a row, though the
-    # retries of the changes set aside are due.
-    assert await slowed() == (3, 60)
-    assert await _claim(store, "memory") is None
-    await _end_holds(store)
-    third = await _claim_some(store, "memory", limit=2)
-    assert third.records == [records[3]]
-    await third.fail(third.attempts)
-    assert await slowed() == (4, 60)
-    assert await _claim(store, "memory") is None
-
-    # A call that succeeds ends the slow-down: the next claim takes a batch.
-    await _end_holds(store)
-    fourth = await _claim_some(store, "memory", limit=2)
-    assert fourth.records == [records[4]]
-    await fourth.complete(fourth.attempts)
-    assert await slowed() == (5, None)
-    [later] = await partition.add([_ingot()])
-    fifth = await _claim_some(store, "memory", limit=2)
-    assert fifth.records == [records[5], later]
-    await fifth.complete(fifth.attempts)
-    # The four changes set aside are retried one claim each.
-    retried = []
-    for _ in range(4):
-        retry = await _claim_some(store, "memory", limit=2)
-        retried += retry.records
-        await retry.complete(retry.attempts)
-    assert retried == records[:4]
-    assert await _claim(store, "memory") is None
-
-
-@pytest.mark.asyncio
-async def test_a_failed_retry_affects_no_wait_but_its_own(sqlalchemy_engine):
-    store = await _store(sqlalchemy_engine)
-    await store.register_consumer("memory")
-    _, partition = await _partition(store)
-    records = await partition.add([_ingot() for _ in range(2)])
-    await _age_changes(store)
-    for record in records:
-        batch = await _claim_some(store, "memory", limit=1)
-        await batch.fail([record.incarnation_uuid])
-    assert (await _position(store, "memory"))[2] == 60
-
-    # With no new change waiting, the claim retries a change set aside. Its
-    # failure leaves the partition's wait as it was, and the partition is
-    # not held: the next claim takes the other change set aside at once.
-    await _end_holds(store)
-    retry = await _claim_some(store, "memory")
-    assert retry.attempts == {records[0].incarnation_uuid: 2}
-    await retry.fail(retry.attempts)
-    assert (await _position(store, "memory"))[2] == 60
-    retry = await _claim_some(store, "memory")
-    assert retry.attempts == {records[1].incarnation_uuid: 2}
-
-    # A retry that succeeds ends the slow-down.
-    await retry.complete(retry.attempts)
-    assert (await _position(store, "memory"))[2] is None
-
-
-@pytest.mark.asyncio
-async def test_a_claim_of_second_passes_that_never_ended_has_them_set_aside(
-    sqlalchemy_engine,
-):
-    store = await _store(sqlalchemy_engine)
-    await store.register_consumer("memory")
-    _, partition = await _partition(store)
-    [record] = await partition.add([_ingot()])
-    await partition.delete([record.ingot.ingot_uuid])
-    first_pass = await _claim_some(store, "memory")
-    await first_pass.progress([record.incarnation_uuid])
-
-    await _make_claimable(store, second_passes=True)
-    abandoned = await _claim_some(store, "memory")
-    assert [job.second_pass for job in abandoned.delete_jobs] == [True]
-    await _make_claimable(store)
-    retry = await _claim_some(store, "memory")
-
-    assert [(job.second_pass, job.attempt) for job in retry.delete_jobs] == [(True, 2)]
-    # The position's second passes are past the tombstone, which stays while
-    # the failure owes it a pass.
-    assert (await _position(store, "memory"))[1] == 2
-    assert await _count(store, FailureRow, FailureRow.second_pass.is_(True)) == 1
-    assert await _tombstones(store) == 1
-    await retry.complete([record.incarnation_uuid])
-    assert await _count(store, FailureRow) == 0
-    assert await _tombstones(store) == 0
-
-
-@pytest.mark.asyncio
-async def test_a_position_held_by_a_claim_or_a_wait_is_not_claimed_when_changes_arrive(
-    sqlalchemy_engine,
-):
-    store = await _store(sqlalchemy_engine)
-    await store.register_consumer("memory")
-    _, partition = await _partition(store)
-    records = await partition.add([_ingot() for _ in range(2)])
-    await _age_changes(store)
-    for record in records:
-        batch = await _claim_some(store, "memory", limit=1)
-        await batch.fail([record.incarnation_uuid])
-
-    # The partition waits after its second failed call in a row: an add and
-    # a deletion during the wait do not make it claimable.
-    [later] = await partition.add([_ingot()])
-    await partition.delete([later.ingot.ingot_uuid])
-    assert await _claim(store, "memory") is None
-
-    # A claim of a change set aside holds the position for its lease, too.
-    await _end_holds(store)
-    retry = await _claim_some(store, "memory")
-    assert retry.attempts == {records[0].incarnation_uuid: 2}
-    await partition.add([_ingot()])
-    assert await _claim(store, "memory") is None
-    assert await retry.renew(lease_seconds=LEASE_SECONDS) == set(retry.attempts)
-    await retry.complete(retry.attempts)
-
-
-@pytest.mark.asyncio
-async def test_a_claim_of_one_kind_of_work_leaves_the_other_kinds_where_they_are(
-    sqlalchemy_engine,
-):
-    store = await _store(sqlalchemy_engine)
-    await store.register_consumer("memory")
-    _, partition = await _partition(store)
-    [deleted, failing] = await partition.add([_ingot(), _ingot()])
-    await partition.delete([deleted.ingot.ingot_uuid])
-    first = await _claim_some(store, "memory")
-    await first.progress([deleted.incarnation_uuid])
-    await first.fail([failing.incarnation_uuid])
-    [later] = await partition.add([_ingot()])
-    # The retry has been due the longest, then the second pass, then the add.
-    await _make_claimable(store, second_passes=True)
-    async with store._engine.begin() as connection:
-        await connection.execute(
-            update(ChangeRow)
-            .where(ChangeRow.incarnation_uuid == later.incarnation_uuid)
-            .values(changed_at=func.current_timestamp())
-        )
-
-    retry = await _claim_some(store, "memory")
-    assert (retry.records, retry.delete_jobs) == ([failing], [])
-    assert retry.attempts == {failing.incarnation_uuid: 2}
-    # The claim left the second passes where they were.
-    assert (await _position(store, "memory"))[1] == 0
-    await retry.complete(retry.attempts)
-    second_pass = await _claim_some(store, "memory")
-    assert (second_pass.records, len(second_pass.delete_jobs)) == ([], 1)
-    assert second_pass.delete_jobs[0].second_pass
-    await second_pass.complete([deleted.incarnation_uuid])
-    rest = await _claim_some(store, "memory")
-    assert (rest.records, rest.delete_jobs) == ([later], [])
-    await rest.complete(rest.attempts)
-    assert await _claim(store, "memory") is None
-
-
-@pytest.mark.asyncio
-async def test_a_second_pass_that_never_ended_is_set_aside_over_its_failed_first_pass(
-    sqlalchemy_engine,
-):
-    store = await _store(sqlalchemy_engine)
-    await store.register_consumer("memory")
-    _, partition = await _partition(store)
-    [record] = await partition.add([_ingot()])
-    incarnation_uuid = record.incarnation_uuid
-    await partition.delete([record.ingot.ingot_uuid])
-    first_pass = await _claim_some(store, "memory")
-    await first_pass.fail([incarnation_uuid])
-    assert await _count(store, FailureRow, FailureRow.second_pass.is_(False)) == 1
-
-    # The second pass comes due and its claim never ends.
-    await _make_claimable(store, second_passes=True)
-    abandoned = await _claim_some(store, "memory")
-    assert [job.second_pass for job in abandoned.delete_jobs] == [True]
-    # The claim fails once its lease has passed. It is the partition's
-    # second failed call in a row, so the partition waits.
-    await _make_claimable(store)
-    assert await _claim(store, "memory") is None
-    assert await _count(store, FailureRow, FailureRow.second_pass.is_(True)) == 1
-    await _end_holds(store)
-    retry = await _claim_some(store, "memory")
-
-    assert [(job.second_pass, job.attempt) for job in retry.delete_jobs] == [(True, 2)]
-    assert await _count(store, FailureRow) == 1
-    assert await _tombstones(store) == 1
-    await retry.complete([incarnation_uuid])
-    assert await _count(store, FailureRow) == 0
-    assert await _tombstones(store) == 0
+        await abandoned.complete([records[0].incarnation_uuid])
 
 
 @pytest.mark.asyncio
@@ -1008,9 +946,9 @@ async def test_a_batch_of_an_earlier_registration_ends_nothing(sqlalchemy_engine
     await store.register_consumer("memory")
     _, partition = await _partition(store)
     records = await partition.add([_ingot() for _ in range(3)])
-    earlier = await _claim_some(store, "memory", limit=1)
+    earlier = await _claim_adds(store, "memory", limit=1)
     await earlier.complete(earlier.attempts)
-    earlier = await _claim_some(store, "memory")
+    earlier = await _claim_adds(store, "memory")
     assert earlier.records == records[1:]
 
     # The consumer is registered anew while the batch runs, and claims from
@@ -1018,14 +956,14 @@ async def test_a_batch_of_an_earlier_registration_ends_nothing(sqlalchemy_engine
     await store.unregister_consumer("memory")
     await store.register_consumer("memory")
     for _ in range(2):
-        latest = await _claim_some(store, "memory", limit=1)
+        latest = await _claim_adds(store, "memory", limit=1)
         with pytest.raises(JobClaimStaleError):
             await earlier.complete(earlier.attempts)
         assert await earlier.renew(lease_seconds=LEASE_SECONDS) == set()
         await latest.complete(latest.attempts)
 
     assert (await _position(store, "memory"))[0] == 2
-    assert await _claimed_add_records(store, "memory") == records[2:]
+    assert await _claim_all_adds(store, "memory") == records[2:]
 
 
 @pytest.mark.asyncio
@@ -1037,35 +975,211 @@ async def test_a_released_position_comes_due_no_earlier_than_its_release(
     busy_uuid, busy = await _partition(store)
     other_uuid, other = await _partition(store)
     await busy.add([_ingot() for _ in range(3)])
-    batch = await _claim_some(store, "memory")
+    batch = await _claim_adds(store, "memory")
     await batch.fail(batch.attempts)
     await other.add([_ingot()])
     # The busy partition's retries have been due far longer than the other
     # partition's change, and its position came due first.
     await _make_claimable(store)
-    engine = store._engine
-    async with engine.begin() as connection:
-        for partition_uuid, hours in ((busy_uuid, 2), (other_uuid, 1)):
-            earlier = (
-                func.datetime("now", f"-{hours} hours")
-                if engine.dialect.name == "sqlite"
-                else func.now() - timedelta(hours=hours)
-            )
-            await connection.execute(
-                update(PositionRow)
-                .where(PositionRow.partition_uuid == partition_uuid)
-                .values(claimable_at=earlier, held_until=None)
-            )
+    await _due_hours_ago(store, {busy_uuid: 2, other_uuid: 1})
 
     claimed = []
     for _ in range(3):
-        batch = await _claim_some(store, "memory")
+        batch = await _claim_adds(store, "memory")
         claimed.append(batch.partition_uuid)
         await batch.complete(batch.attempts)
 
-    # Once released, the busy partition waits its turn behind the other,
-    # though it still holds retries that came due long ago.
+    # Once released, the busy partition waits behind the other, though it
+    # still holds retries that came due long ago.
     assert claimed == [busy_uuid, other_uuid, busy_uuid]
+
+
+@pytest.mark.asyncio
+async def test_a_positions_two_lines_are_claimed_by_how_long_each_has_waited(
+    sqlalchemy_engine,
+):
+    store = await _store(sqlalchemy_engine)
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    await partition.add([_ingot() for _ in range(6)])
+    batch = await _claim_adds(store, "memory", limit=2)
+    await batch.fail(batch.attempts)
+    # Both lines' work came due long ago.
+    await _move_back(store, ChangeRow, ChangeRow.changed_at)
+    await _move_back(store, FailureRow, FailureRow.claimable_at)
+
+    attempts = []
+    for _ in range(4):
+        await _pass_an_hour(store)
+        batch = await _claim_adds(store, "memory", limit=1)
+        attempts += batch.attempts.values()
+        await batch.complete(batch.attempts)
+
+    # Each claim takes the line whose last claim began longer ago.
+    assert attempts == [2, 1, 2, 1]
+
+
+# The rate
+
+
+@pytest.mark.asyncio
+async def test_a_failed_call_halves_the_rate_and_one_that_succeeds_raises_it(
+    sqlalchemy_engine,
+):
+    store = await _store(
+        sqlalchemy_engine,
+        lowest_calls_per_minute=2,
+        highest_calls_per_minute=20,
+        calls_per_minute_per_success=3,
+    )
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    await partition.add([_ingot() for _ in range(40)])
+
+    async def end_next(*, succeeded: bool, retry: bool) -> int:
+        """End the next batch of next changes, or the next retry, and return the rate."""
+        await _make_claimable(store)
+        held = []
+        while (batch := await _claim_adds(store, "memory", limit=2)) and (
+            max(batch.attempts.values()) > 1
+        ) is not retry:
+            held.append(batch)
+        await (batch.complete if succeeded else batch.fail)(batch.attempts)
+        return await _rate(store, "memory")
+
+    assert await _rate(store, "memory") == 20
+    rates = [await end_next(succeeded=False, retry=False) for _ in range(5)]
+    assert rates == [10, 5, 2, 2, 2]
+    # A retry that fails leaves the rate, and one that succeeds raises it.
+    assert await end_next(succeeded=False, retry=True) == 2
+    assert await end_next(succeeded=True, retry=True) == 5
+    rates = [await end_next(succeeded=True, retry=False) for _ in range(6)]
+    assert rates == [8, 11, 14, 17, 20, 20]
+
+
+@pytest.mark.asyncio
+async def test_a_batch_ended_in_parts_changes_the_rate_once_for_each_outcome(
+    sqlalchemy_engine,
+):
+    store = await _store(sqlalchemy_engine, highest_calls_per_minute=100)
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    await partition.add([_ingot() for _ in range(4)])
+    batch = await _claim_adds(store, "memory")
+    first, second, third, fourth = batch.attempts
+
+    await batch.fail([first])
+    await batch.fail([second])
+    assert await _rate(store, "memory") == 50
+    await batch.complete([third])
+    await batch.complete([fourth])
+    assert await _rate(store, "memory") == 51
+
+
+@pytest.mark.asyncio
+async def test_at_the_lowest_rate_a_claim_takes_one_next_change(sqlalchemy_engine):
+    store = await _store(sqlalchemy_engine, highest_calls_per_minute=4)
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    await partition.add([_ingot() for _ in range(20)])
+
+    async def next_changes() -> AddJobBatch:
+        await _make_claimable(store)
+        while True:
+            batch = await _claim_adds(store, "memory", limit=3)
+            if max(batch.attempts.values()) == 1:
+                return batch
+
+    sizes = []
+    for _ in range(4):
+        batch = await next_changes()
+        sizes.append(len(batch.records))
+        await batch.fail(batch.attempts)
+    assert sizes == [3, 3, 1, 1]
+    # A call that succeeds puts the position back to full batches.
+    batch = await next_changes()
+    await batch.complete(batch.attempts)
+    assert len((await next_changes()).records) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_line_starts_calls_no_faster_than_its_rate(sqlalchemy_engine):
+    # The interval is long enough that the test's own time cannot pass it.
+    store = await _store(
+        sqlalchemy_engine, lowest_calls_per_minute=1, highest_calls_per_minute=2
+    )
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    await partition.add([_ingot() for _ in range(4)])
+    batch = await _claim_adds(store, "memory", limit=2)
+    await batch.fail(batch.attempts)
+
+    # The line of next changes began a call just now; the line of retries has
+    # not begun one, and then has.
+    retry = await _claim_adds(store, "memory")
+    assert set(retry.attempts.values()) == {2}
+    await retry.complete(retry.attempts)
+    assert await _adds(store, "memory") is None
+    # Changes that arrive do not hasten either.
+    await partition.add([_ingot()])
+    assert await _adds(store, "memory") is None
+    # Each starts its next call once the interval has passed.
+    await _age_lines(store)
+    claimed = [await _claim_adds(store, "memory") for _ in range(2)]
+    assert sorted(max(batch.attempts.values()) for batch in claimed) == [1, 2]
+    assert await _adds(store, "memory") is None
+
+
+@pytest.mark.asyncio
+async def test_a_line_that_may_not_start_a_call_gives_way_to_the_other(
+    sqlalchemy_engine,
+):
+    store = await _store(
+        sqlalchemy_engine, lowest_calls_per_minute=1, highest_calls_per_minute=2
+    )
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    await partition.add([_ingot() for _ in range(6)])
+    batch = await _claim_adds(store, "memory", limit=2)
+    await batch.fail(batch.attempts)
+
+    # The next changes have waited since their line's last call, seconds ago,
+    # and the retries came due just now.
+    await _move_back(store, ChangeRow, ChangeRow.changed_at)
+    await _set_position_times(
+        store, {PositionRow.called_at: 10, PositionRow.claimable_at: 1}
+    )
+    retry = await _claim_adds(store, "memory")
+    assert set(retry.attempts.values()) == {2}
+    assert await _adds(store, "memory") is None
+    await retry.fail(retry.attempts)
+
+    # The other way round.
+    await _move_back(store, FailureRow, FailureRow.claimable_at)
+    async with store._engine.begin() as connection:
+        await connection.execute(
+            update(ChangeRow).values(changed_at=func.current_timestamp())
+        )
+    await _set_position_times(
+        store,
+        {
+            PositionRow.retried_at: 10,
+            PositionRow.called_at: 3600,
+            PositionRow.claimable_at: 1,
+        },
+    )
+    batch = await _claim_adds(store, "memory")
+    assert set(batch.attempts.values()) == {1}
+    assert await _adds(store, "memory") is None
+
+
+def test_the_lowest_rate_must_be_less_than_the_highest(sqlalchemy_engine):
+    with pytest.raises(ValueError, match="lowest_calls_per_minute"):
+        SQLAlchemyIngotStoreParams(
+            engine=sqlalchemy_engine,
+            second_pass_delay_seconds=1,
+            lowest_calls_per_minute=600,
+        )
 
 
 # Deletion passes
@@ -1074,42 +1188,25 @@ async def test_a_released_position_comes_due_no_earlier_than_its_release(
 @pytest.mark.asyncio
 async def test_a_deletion_runs_two_passes_a_delay_apart(sqlalchemy_engine):
     store = await _store(sqlalchemy_engine)
-    await store.register_consumer("first")
-    await store.register_consumer("second")
-    partition_uuid, partition = await _partition(store)
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
     [record] = await partition.add([_ingot()])
-    incarnation_uuid = record.incarnation_uuid
-
     await partition.delete([record.ingot.ingot_uuid])
 
-    for consumer_name in ("first", "second"):
-        first_pass = await _claim_some(store, consumer_name)
-        assert first_pass.partition_uuid == partition_uuid
-        assert first_pass.records == []
-        assert first_pass.delete_jobs == [
-            DeleteJob(
-                incarnation_uuid=incarnation_uuid,
-                second_pass=False,
-                attempt=1,
-            )
-        ]
-        await first_pass.progress([incarnation_uuid])
-    assert await _claim(store, "first") is None
+    first_pass = await _claim_deletes(store, "memory")
+    assert [(job.second_pass, job.attempt) for job in first_pass.jobs] == [(False, 1)]
+    await first_pass.complete([record.incarnation_uuid])
+    assert await _position(store, "memory", "delete") == (2, 1, None)
+    assert await _deletes(store, "memory") is None
+    assert await _tombstones(store) == 1
 
     await _make_claimable(store, second_passes=True)
-    second_pass = await _claim_some(store, "first")
-    assert [(job.second_pass, job.attempt) for job in second_pass.delete_jobs] == [
-        (True, 1)
-    ]
-    await second_pass.complete([incarnation_uuid])
-
-    assert await _claim(store, "first") is None
-    # The tombstone stays until the other consumer's second passes are past
-    # it, and goes then.
-    assert await _tombstones(store) == 1
-    last = await _claim_some(store, "second")
-    await last.complete([incarnation_uuid])
+    second_pass = await _claim_deletes(store, "memory")
+    assert [(job.second_pass, job.attempt) for job in second_pass.jobs] == [(True, 1)]
+    await second_pass.complete([record.incarnation_uuid])
+    assert await _position(store, "memory", "delete") == (2, 2, None)
     assert await _tombstones(store) == 0
+    assert await _deletes(store, "memory") is None
 
 
 @pytest.mark.asyncio
@@ -1130,38 +1227,99 @@ async def test_a_second_pass_comes_due_a_delay_after_the_deletion(
             )
         )
 
-    first_pass = await _claim_some(store, "memory")
-    await first_pass.progress([record.incarnation_uuid])
+    first_pass = await _claim_deletes(store, "memory")
+    assert [job.second_pass for job in first_pass.jobs] == [False]
+    await first_pass.complete([record.incarnation_uuid])
     # Due at once: the delay runs from the deletion, not from the first pass.
-    second_pass = await _claim_some(store, "memory")
-    assert [job.second_pass for job in second_pass.delete_jobs] == [True]
+    second_pass = await _claim_deletes(store, "memory")
+    assert [job.second_pass for job in second_pass.jobs] == [True]
 
 
 @pytest.mark.asyncio
-async def test_a_first_pass_that_failed_is_covered_by_the_second(sqlalchemy_engine):
+async def test_a_claim_of_second_passes_takes_the_ones_that_are_due(
+    sqlalchemy_engine,
+):
+    store = await _store(sqlalchemy_engine)
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    earlier, later = await partition.add([_ingot(), _ingot()])
+    await partition.delete([earlier.ingot.ingot_uuid])
+    # The earlier deletion's delay has passed, and the later one's has not.
+    await _move_back(store, ChangeRow, ChangeRow.changed_at)
+    await partition.delete([later.ingot.ingot_uuid])
+    first_passes = await _claim_deletes(store, "memory")
+    assert [job.second_pass for job in first_passes.jobs] == [False, False]
+    await first_passes.complete([job.incarnation_uuid for job in first_passes.jobs])
+
+    second_pass = await _claim_deletes(store, "memory")
+
+    assert [(job.incarnation_uuid, job.second_pass) for job in second_pass.jobs] == [
+        (earlier.incarnation_uuid, True)
+    ]
+    await second_pass.complete([earlier.incarnation_uuid])
+    assert await _deletes(store, "memory") is None
+    assert await _tombstones(store) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_second_pass_covers_a_first_pass_that_failed(sqlalchemy_engine):
     store = await _store(sqlalchemy_engine)
     await store.register_consumer("memory")
     _, partition = await _partition(store)
     [record] = await partition.add([_ingot()])
     incarnation_uuid = record.incarnation_uuid
     await partition.delete([record.ingot.ingot_uuid])
-
-    first_pass = await _claim_some(store, "memory")
+    first_pass = await _claim_deletes(store, "memory")
     await first_pass.fail([incarnation_uuid])
-    assert await _count(store, FailureRow) == 1
-
-    # Before the delay, the failure is retried as a first pass.
-    retried = await _claim_some(store, "memory")
-    assert [(j.second_pass, j.attempt) for j in retried.delete_jobs] == [(False, 2)]
-    await retried.fail([incarnation_uuid])
-
-    # After the delay, the second pass takes the deletion, and the failure
-    # with it.
-    await _make_claimable(store, second_passes=True)
-    second_pass = await _claim_some(store, "memory")
-    assert [(j.second_pass, j.attempt) for j in second_pass.delete_jobs] == [(True, 1)]
+    # Its retry is in flight when the second pass comes due and is done.
+    retry = await _claim_deletes(store, "memory")
+    assert [(j.second_pass, j.attempt) for j in retry.jobs] == [(False, 2)]
+    async with store._engine.begin() as connection:
+        await connection.execute(
+            update(ChangeRow).values(
+                changed_at=_earlier(store._engine, ChangeRow.changed_at)
+            )
+        )
+        await connection.execute(
+            update(PositionRow).values(
+                claimable_at=_earlier(store._engine, PositionRow.claimable_at)
+            )
+        )
+    second_pass = await _claim_deletes(store, "memory")
+    assert [(j.second_pass, j.attempt) for j in second_pass.jobs] == [(True, 1)]
     await second_pass.complete([incarnation_uuid])
+
     assert await _count(store, FailureRow) == 0
+    assert await _tombstones(store) == 0
+    with pytest.raises(JobClaimStaleError):
+        await retry.complete([incarnation_uuid])
+
+
+@pytest.mark.asyncio
+async def test_a_second_pass_that_failed_replaces_its_first_passs_retry(
+    sqlalchemy_engine,
+):
+    store = await _store(sqlalchemy_engine)
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    [record] = await partition.add([_ingot()])
+    incarnation_uuid = record.incarnation_uuid
+    await partition.delete([record.ingot.ingot_uuid])
+    first_pass = await _claim_deletes(store, "memory")
+    await first_pass.fail([incarnation_uuid])
+    retry = await _claim_deletes(store, "memory")
+    await _move_back(store, ChangeRow, ChangeRow.changed_at)
+    await _move_back(store, PositionRow, PositionRow.claimable_at)
+    second_pass = await _claim_deletes(store, "memory")
+    await second_pass.fail([incarnation_uuid])
+
+    # The retry of the first pass ends nothing: the deletion now owes its
+    # second.
+    with pytest.raises(JobClaimStaleError):
+        await retry.complete([incarnation_uuid])
+    latest = await _claim_deletes(store, "memory")
+    assert [(job.second_pass, job.attempt) for job in latest.jobs] == [(True, 2)]
+    await latest.complete([incarnation_uuid])
     assert await _tombstones(store) == 0
 
 
@@ -1174,13 +1332,13 @@ async def test_second_passes_ended_in_any_order_delete_each_tombstone(
     _, partition = await _partition(store)
     records = await partition.add([_ingot() for _ in range(3)])
     await partition.delete([record.ingot.ingot_uuid for record in records])
-    first_passes = await _claim_some(store, "memory")
-    await first_passes.progress([record.incarnation_uuid for record in records])
+    first_passes = await _claim_deletes(store, "memory")
+    await first_passes.complete([record.incarnation_uuid for record in records])
     await _make_claimable(store, second_passes=True)
 
-    second_passes = await _claim_some(store, "memory")
-    assert [job.second_pass for job in second_passes.delete_jobs] == [True] * 3
-    first, second, third = (job.incarnation_uuid for job in second_passes.delete_jobs)
+    second_passes = await _claim_deletes(store, "memory")
+    assert [job.second_pass for job in second_passes.jobs] == [True] * 3
+    first, second, third = (job.incarnation_uuid for job in second_passes.jobs)
     # The position stays before the first deletion until its pass ends, so
     # the passes ended before it leave their tombstones until then.
     await second_passes.complete([third])
@@ -1188,6 +1346,38 @@ async def test_second_passes_ended_in_any_order_delete_each_tombstone(
     assert await _tombstones(store) == 3
     await second_passes.complete([first])
     assert await _tombstones(store) == 0
+
+
+@pytest.mark.asyncio
+async def test_second_passes_that_never_ended_are_set_aside(sqlalchemy_engine):
+    store = await _store(sqlalchemy_engine)
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    records = await partition.add([_ingot() for _ in range(2)])
+    incarnation_uuids = [record.incarnation_uuid for record in records]
+    await partition.delete([record.ingot.ingot_uuid for record in records])
+    first_passes = await _claim_deletes(store, "memory")
+    await first_passes.complete(incarnation_uuids[:1])
+    await first_passes.fail(incarnation_uuids[1:])
+    await _make_claimable(store, second_passes=True)
+
+    # The retry of the first pass that failed is claimed too, and neither
+    # claim ends.
+    claims = [await _claim_deletes(store, "memory") for _ in range(2)]
+    assert sorted([job.second_pass for job in claim.jobs] for claim in claims) == [
+        [False],
+        [True, True],
+    ]
+    await _make_claimable(store)
+
+    # Each is retried as a second pass, the one whose first pass had failed
+    # included.
+    for _ in records:
+        alone = await _claim_deletes(store, "memory")
+        assert [(job.second_pass, job.attempt) for job in alone.jobs] == [(True, 2)]
+        await alone.complete([job.incarnation_uuid for job in alone.jobs])
+    assert await _tombstones(store) == 0
+    assert await _deletes(store, "memory") is None
 
 
 @pytest.mark.asyncio
@@ -1202,19 +1392,19 @@ async def test_a_tombstone_stays_while_a_failed_second_pass_owes_it(
     incarnation_uuid = record.incarnation_uuid
     await partition.delete([record.ingot.ingot_uuid])
     for consumer_name in ("failing", "passing"):
-        first_pass = await _claim_some(store, consumer_name)
-        await first_pass.progress([incarnation_uuid])
+        first_pass = await _claim_deletes(store, consumer_name)
+        await first_pass.complete([incarnation_uuid])
     await _make_claimable(store, second_passes=True)
 
-    failed = await _claim_some(store, "failing")
+    failed = await _claim_deletes(store, "failing")
     await failed.fail([incarnation_uuid])
-    passed = await _claim_some(store, "passing")
+    passed = await _claim_deletes(store, "passing")
     await passed.complete([incarnation_uuid])
 
     # Both positions' second passes are past it; the failure still owes it.
     assert await _tombstones(store) == 1
-    await _make_claimable(store)
-    retried = await _claim_some(store, "failing")
+    retried = await _claim_deletes(store, "failing")
+    assert [(job.second_pass, job.attempt) for job in retried.jobs] == [(True, 2)]
     await retried.complete([incarnation_uuid])
     assert await _tombstones(store) == 0
 
@@ -1228,80 +1418,31 @@ async def test_only_the_latest_claim_ends_a_deletion(sqlalchemy_engine):
     incarnation_uuid = record.incarnation_uuid
     await partition.delete([record.ingot.ingot_uuid])
 
-    abandoned = await _claim_some(store, "memory")
+    abandoned = await _claim_deletes(store, "memory")
     await _make_claimable(store)
-    latest = await _claim_some(store, "memory")
-    assert latest.delete_jobs[0].attempt == 2
+    latest = await _claim_deletes(store, "memory")
+    assert latest.jobs[0].attempt == 2
 
     # The abandoned claim's ends raise and change nothing.
-    before = await _position(store, "memory")
-    with pytest.raises(JobClaimStaleError):
-        await abandoned.progress([incarnation_uuid])
+    before = await _position(store, "memory", "delete")
     with pytest.raises(JobClaimStaleError):
         await abandoned.fail([incarnation_uuid])
     with pytest.raises(JobClaimStaleError):
         await abandoned.complete([incarnation_uuid])
-    assert await _position(store, "memory") == before
+    assert await _position(store, "memory", "delete") == before
 
-    # An end ends the item.
-    await latest.progress([incarnation_uuid])
+    # An end ends the job.
+    await latest.complete([incarnation_uuid])
     with pytest.raises(JobClaimStaleError):
         await latest.fail([incarnation_uuid])
-    await _make_claimable(store, second_passes=True)
-    second_pass = await _claim_some(store, "memory")
-    assert [(job.second_pass, job.attempt) for job in second_pass.delete_jobs] == [
-        (True, 1)
-    ]
-
-    await second_pass.fail([incarnation_uuid])
-    # The end that set the failure aside released the position, due when
-    # the failure is.
-    position_due, failure_due = await _due_times(store)
-    assert position_due == failure_due
-    retried = await _claim_some(store, "memory")
-    assert [(job.second_pass, job.attempt) for job in retried.delete_jobs] == [
-        (True, 2)
-    ]
-    await retried.complete([incarnation_uuid])
     assert await _count(store, FailureRow) == 0
-    assert await _tombstones(store) == 0
-
-
-@pytest.mark.asyncio
-async def test_a_claim_takes_a_partitions_adds_and_deletions(sqlalchemy_engine):
-    store = await _store(sqlalchemy_engine)
-    await store.register_consumer("memory")
-    partition_uuid, partition = await _partition(store)
-    [deleted, kept] = await partition.add([_ingot(), _ingot()])
-    await partition.delete([deleted.ingot.ingot_uuid])
-
-    batch = await _claim_some(store, "memory")
-
-    assert batch.partition_uuid == partition_uuid
-    assert batch.records == [kept]
-    assert batch.delete_jobs == [
-        DeleteJob(
-            incarnation_uuid=deleted.incarnation_uuid, second_pass=False, attempt=1
-        )
-    ]
-    assert await batch.renew(lease_seconds=LEASE_SECONDS) == {
-        deleted.incarnation_uuid,
-        kept.incarnation_uuid,
-    }
-    # A first pass is recorded only for a deletion.
-    with pytest.raises(JobClaimStaleError):
-        await batch.progress([kept.incarnation_uuid])
-    await batch.progress([deleted.incarnation_uuid])
-    await batch.complete([kept.incarnation_uuid])
-    assert await _position(store, "memory") == (3, 0, None, None)
-    assert await _tombstones(store) == 1
 
 
 # Consumers
 
 
 @pytest.mark.asyncio
-async def test_a_consumer_registered_later_walks_each_partition_from_its_start(
+async def test_a_consumer_registered_later_gets_each_live_ingot_from_the_first(
     sqlalchemy_engine,
 ):
     store = await _store(sqlalchemy_engine)
@@ -1312,13 +1453,9 @@ async def test_a_consumer_registered_later_walks_each_partition_from_its_start(
     [later] = await partition.add([_ingot()])
     await partition.delete([earlier[2].ingot.ingot_uuid])
 
-    claimed, deleted = await _claim_all(store, "late")
-
-    live = [*earlier[:2], *earlier[3:], later]
-    assert [record.incarnation_uuid for record in claimed] == [
-        record.incarnation_uuid for record in live
-    ]
-    # The deletion reached the consumer too, though it never got the ingot.
+    assert await _claim_all_adds(store, "late") == [*earlier[:2], *earlier[3:], later]
+    # The deletion reaches the consumer too, though it never got the ingot.
+    deleted = await _claim_all_deletes(store, "late")
     assert [job.incarnation_uuid for job in deleted] == [earlier[2].incarnation_uuid]
 
 
@@ -1331,11 +1468,11 @@ async def test_a_claim_reads_on_past_numbers_whose_changes_are_gone(sqlalchemy_e
     [live] = await partition.add([_ingot()])
     await store.register_consumer("late")
 
-    batch = await _claim_some(store, "late", limit=5)
+    batch = await _claim_adds(store, "late", limit=5)
 
     assert batch.records == [live]
     await batch.complete([live.incarnation_uuid])
-    assert await _claim(store, "late", limit=5) is None
+    assert await _adds(store, "late", limit=5) is None
 
 
 @pytest.mark.asyncio
@@ -1346,11 +1483,11 @@ async def test_a_position_with_nothing_to_deliver_is_released(sqlalchemy_engine)
     await partition.delete([gone.ingot.ingot_uuid])
     # The position starts due, and the partition's log holds nothing.
     await store.register_consumer("late")
-    assert await _claim(store, "late") is None
+    assert await _adds(store, "late") is None
 
     # The claim released the position, so the next change is due at once.
     [later] = await partition.add([_ingot()])
-    assert await _claimed_add_records(store, "late") == [later]
+    assert await _claim_all_adds(store, "late") == [later]
 
 
 @pytest.mark.asyncio
@@ -1360,17 +1497,24 @@ async def test_tombstones_from_before_a_registration_need_no_passes_from_it(
     store = await _store(sqlalchemy_engine)
     await store.register_consumer("early")
     _, partition = await _partition(store)
-    [deleted, kept] = await partition.add([_ingot(), _ingot()])
-    await partition.delete([deleted.ingot.ingot_uuid])
+    records = await partition.add([_ingot() for _ in range(3)])
+    await partition.delete([records[0].ingot.ingot_uuid])
 
     await store.register_consumer("late")
 
-    records, delete_jobs = await _claim_all(store, "late")
-    assert (records, delete_jobs) == ([kept], [])
-    # The tombstone waits on the consumer that owes it passes alone.
-    await _claim_all(store, "early")
-    await _make_claimable(store, second_passes=True)
-    await _claim_all(store, "early")
+    assert await _claim_all_adds(store, "late") == records[1:]
+    assert await _deletes(store, "late") is None
+    # A later deletion reaches it, and the earlier one still does not.
+    await partition.delete([records[1].ingot.ingot_uuid])
+    for second_passes in (False, True):
+        assert [
+            (job.incarnation_uuid, job.second_pass)
+            for job in await _claim_all_deletes(store, "late")
+        ] == [(records[1].incarnation_uuid, second_passes)]
+        await _claim_all_deletes(store, "early")
+        await _make_claimable(store, second_passes=True)
+    # The earlier tombstone waited on the consumer that owed it passes alone.
+    await _claim_all_deletes(store, "early")
     assert await _tombstones(store) == 0
 
 
@@ -1381,9 +1525,9 @@ async def test_a_consumer_registered_before_any_ingot_gets_each_one(
     store = await _store(sqlalchemy_engine)
     await store.register_consumer("memory")
     _, partition = await _partition(store)
-    await partition.add([_ingot()])
+    records = await partition.add([_ingot()])
 
-    assert len(await _claimed_add_records(store, "memory")) == 1
+    assert await _claim_all_adds(store, "memory") == records
     with pytest.raises(ValueError, match="Consumer name"):
         await store.register_consumer("")
 
@@ -1398,14 +1542,18 @@ async def test_unregistering_a_consumer_frees_the_tombstones_it_kept(
     _, partition = await _partition(store)
     [record, _] = await partition.add([_ingot(), _ingot()])
     await partition.delete([record.ingot.ingot_uuid])
+    failing = await _claim_adds(store, "dropped")
+    await failing.fail(failing.attempts)
 
     await store.unregister_consumer("dropped")
     await store.unregister_consumer("never registered")
 
-    assert await _claim(store, "dropped") is None
+    assert await _adds(store, "dropped") is None
+    assert await _deletes(store, "dropped") is None
     assert await _count(store, PositionRow, PositionRow.consumer_name == "dropped") == 0
-    records, deleted = await _claim_all(store, "kept")
-    assert (len(records), len(deleted)) == (1, 1)
+    assert await _count(store, FailureRow) == 0
+    assert len(await _claim_all_adds(store, "kept")) == 1
+    assert len(await _claim_all_deletes(store, "kept")) == 1
     assert await _tombstones(store) == 1
 
     # Unregistering the consumer that still owed the tombstone its second
@@ -1426,7 +1574,7 @@ async def test_a_purge_deletes_the_partitions_changes(sqlalchemy_engine):
     kept_uuid, kept = await _partition(store)
     records = await purged.add([_ingot() for _ in range(5)])
     await purged.delete([record.ingot.ingot_uuid for record in records[:2]])
-    failing = await _claim_some(store, "first")
+    failing = await _claim_adds(store, "first")
     await failing.fail(failing.attempts)
     [kept_record] = await kept.add([_ingot()])
 
@@ -1438,9 +1586,9 @@ async def test_a_purge_deletes_the_partitions_changes(sqlalchemy_engine):
     for table in (ChangeRow, FailureRow):
         assert await _count(store, table, table.partition_uuid == purged_uuid) == 0
     assert await kept.get_by_incarnation([kept_record.incarnation_uuid])
-    assert [
-        r.incarnation_uuid for r in await _claimed_add_records(store, "second")
-    ] == [kept_record.incarnation_uuid]
+    assert [r.incarnation_uuid for r in await _claim_all_adds(store, "second")] == [
+        kept_record.incarnation_uuid
+    ]
 
     await store.drop_partition(purged_uuid)
     assert (
@@ -1535,13 +1683,13 @@ async def _retried_failure(
 ) -> IngotRecord:
     """Add an ingot whose add fails once for consumer "memory", which leaves its retry due."""
     [record] = await partition.add([_ingot()])
-    batch = await _claim_some(store, "memory")
+    batch = await _claim_adds(store, "memory")
     await batch.fail([record.incarnation_uuid])
     return record
 
 
 @pytest.mark.asyncio
-async def test_an_end_that_clears_a_failure_takes_its_turn_after_a_deletion(
+async def test_an_end_of_a_retry_takes_its_turn_after_a_deletion_of_its_ingot(
     sqlalchemy_engine,
 ):
     if sqlalchemy_engine.dialect.name != "postgresql":
@@ -1550,7 +1698,7 @@ async def test_an_end_that_clears_a_failure_takes_its_turn_after_a_deletion(
     await store.register_consumer("memory")
     _, partition = await _partition(store)
     record = await _retried_failure(store, partition)
-    retry = await _claim_some(store, "memory")
+    retry = await _claim_adds(store, "memory")
     assert retry.records == [record]
 
     async with sqlalchemy_engine.connect() as hold:
@@ -1563,10 +1711,12 @@ async def test_an_end_that_clears_a_failure_takes_its_turn_after_a_deletion(
         await _until_waiting(sqlalchemy_engine, 2)
         await hold.rollback()
     await deletion
-    await end
+    # The deletion ended the job.
+    with pytest.raises(JobClaimStaleError):
+        await end
 
     assert await _count(store, FailureRow) == 0
-    [job] = (await _claim_some(store, "memory")).delete_jobs
+    [job] = (await _claim_deletes(store, "memory")).jobs
     assert job.incarnation_uuid == record.incarnation_uuid
 
 
@@ -1589,17 +1739,15 @@ async def test_a_claim_passes_over_a_partition_whose_deletion_is_in_flight(
         await _until_waiting(sqlalchemy_engine, 1)
         # A claim that waited for the turn would wait on the deletion, which
         # this hold outlives.
-        assert await asyncio.wait_for(_claim(store, "memory"), 30) is None
+        assert await asyncio.wait_for(_adds(store, "memory"), 30) is None
         await hold.rollback()
     await deletion
 
     # The failure was deleted with its add, so the next claim delivers the
     # deletion alone.
-    batch = await _claim_some(store, "memory")
-    assert batch.records == []
-    assert [job.incarnation_uuid for job in batch.delete_jobs] == [
-        record.incarnation_uuid
-    ]
+    assert await _adds(store, "memory") is None
+    batch = await _claim_deletes(store, "memory")
+    assert [job.incarnation_uuid for job in batch.jobs] == [record.incarnation_uuid]
     assert await _count(store, FailureRow) == 0
 
 
@@ -1613,7 +1761,7 @@ async def test_a_renewal_and_a_batch_end_wait_for_their_partitions_turn(
     await store.register_consumer("memory")
     partition_uuid, partition = await _partition(store)
     [record] = await partition.add([_ingot()])
-    batch = await _claim_some(store, "memory")
+    batch = await _claim_adds(store, "memory")
 
     async with write_connection(sqlalchemy_engine) as turn:
         # A turn's first statement.
@@ -1647,11 +1795,13 @@ async def test_an_unregistration_waits_for_a_turn_in_flight(sqlalchemy_engine):
     _, partition = await _partition(store)
     [record] = await partition.add([_ingot()])
     await partition.delete([record.ingot.ingot_uuid])
-    first_pass = await _claim_some(store, "memory")
+    first_pass = await _claim_deletes(store, "memory")
     await first_pass.fail([record.incarnation_uuid])
-    await _make_claimable(store, second_passes=True)
-    second_pass = await _claim_some(store, "memory")
-    assert [job.second_pass for job in second_pass.delete_jobs] == [True]
+    # The second pass has been due for longer than the first one's retry.
+    await _move_back(store, ChangeRow, ChangeRow.changed_at)
+    await _move_back(store, PositionRow, PositionRow.claimable_at)
+    second_pass = await _claim_deletes(store, "memory")
+    assert [job.second_pass for job in second_pass.jobs] == [True]
 
     async with sqlalchemy_engine.connect() as hold:
         # Holds the end in its turn, after it moved its position: its
@@ -1775,7 +1925,7 @@ async def test_an_add_waits_for_a_batch_end_of_its_partition(sqlalchemy_engine):
     await store.register_consumer("memory")
     partition_uuid, partition = await _partition(store)
     [first] = await partition.add([_ingot()])
-    batch = await _claim_some(store, "memory")
+    batch = await _claim_adds(store, "memory")
 
     async with write_connection(sqlalchemy_engine) as end:
         # A batch end's first statement, taking the partition's turn.
@@ -1790,7 +1940,7 @@ async def test_an_add_waits_for_a_batch_end_of_its_partition(sqlalchemy_engine):
 
     # The end that releases the position reads the head the add set.
     await batch.complete([first.incarnation_uuid])
-    assert await _claimed_add_records(store, "memory") == [later]
+    assert await _claim_all_adds(store, "memory") == [later]
 
 
 @pytest.mark.asyncio
@@ -1803,7 +1953,7 @@ async def test_claimers_running_at_once_claim_different_positions(sqlalchemy_eng
         records += await partition.add([_ingot() for _ in range(3)])
 
     batches = await asyncio.gather(
-        *(_claim(store, "memory", limit=3) for _ in range(10))
+        *(_adds(store, "memory", limit=3) for _ in range(10))
     )
 
     claimed = [r.incarnation_uuid for batch in batches if batch for r in batch.records]
@@ -1834,7 +1984,7 @@ async def test_a_registration_waits_for_an_add_in_flight(sqlalchemy_engine):
         assert (
             await connection.execute(select(PositionRow.head_seq))
         ).scalar_one() == 2
-    claimed = await _claimed_add_records(store, "late")
+    claimed = await _claim_all_adds(store, "late")
     assert [record.incarnation_uuid for record in claimed] == [earlier.incarnation_uuid]
 
 
@@ -1859,9 +2009,9 @@ async def test_a_claim_passes_over_a_partition_whose_turn_is_taken(sqlalchemy_en
         )
         # A claim that waited for the turn would wait on this transaction,
         # which outlives it.
-        batch = await asyncio.wait_for(_claim(store, "memory"), 30)
+        batch = await asyncio.wait_for(_adds(store, "memory"), 30)
         assert batch is not None
         assert batch.records == [free_record]
         await batch.complete([free_record.incarnation_uuid])
-        assert await asyncio.wait_for(_claim(store, "memory"), 30) is None
-    assert await _claimed_add_records(store, "memory") == [held_record]
+        assert await asyncio.wait_for(_adds(store, "memory"), 30) is None
+    assert await _claim_all_adds(store, "memory") == [held_record]

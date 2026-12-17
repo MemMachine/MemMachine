@@ -16,16 +16,18 @@ class IngotConsumer(ABC):
     A system that keeps data of its own for the ingots of an ingot store.
 
     Once registered, the consumer gets a job for each ingot added to the
-    store and for each one deleted. An `IngotJobRunner` claims the jobs in
-    batches of one partition's jobs and calls the consumer with each batch.
-    A job may run more than once, and on several processes at once, so each
-    method is safe to repeat and to run on several processes at once. A
-    job's partition may have been deleted, since a partition's jobs run until
-    its purge deletes them.
+    store and for each one deleted. An `IngotJobRunner` claims the jobs and
+    calls the consumer with jobs of one partition at a time. Calls of both
+    methods may run at once, on one partition and on several processes, so a
+    deletion may run while an add of its incarnation is being processed. A
+    job may run again at any time while its ingot is live, so each method is
+    safe to repeat: repeated work that the consumer already holds is a
+    success. A job's partition may have been deleted, since a partition's
+    jobs run until its purge deletes them.
 
-    A method returns once it is done with every job it was given, and raises
-    otherwise. Each job of a call that raises is run again by itself, apart
-    from its partition's other jobs, which go on.
+    A method returns once it is done with every job it was given, with its
+    writes finished, and raises otherwise. Each job of a call that raises is
+    run again by itself, apart from its partition's other jobs, which go on.
     """
 
     @abstractmethod

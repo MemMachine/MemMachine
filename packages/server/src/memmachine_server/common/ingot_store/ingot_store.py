@@ -5,11 +5,12 @@ An ingot store accepts ingots and delivers each one to every registered
 consumer. An add accepts or refuses its ingots in one transaction, on the
 ingots alone. A deletion deletes its ingots in one transaction, so reads stop
 returning them when it commits. Each registered consumer gets each accepted
-ingot as an add job, and each deleted incarnation as a delete job, in the
-order the partition accepted them. Each consumer claims its own jobs under
-leases, in batches of one partition's jobs of both kinds: an add job hands it
-an ingot's record, and a delete job an incarnation whose data it removes,
-once after the deletion and once more after the store's second-pass delay.
+ingot as an add job, and each deleted incarnation as a delete job. Each
+consumer claims its own jobs under leases, in batches of one partition's jobs
+of one kind: an add job hands it an ingot's record, and a delete job an
+incarnation whose data it removes, once after the deletion and once more
+after the store's second-pass delay. Add jobs and delete jobs are claimed
+apart, and neither waits for the other.
 """
 
 from abc import ABC, abstractmethod
@@ -25,41 +26,82 @@ from .data_types import DeleteJob, Ingot, IngotRecord
 @dataclass(frozen=True)
 class JobBatch(ABC):
     """
-    A consumer's claim on jobs of one partition, of both kinds, held under a lease.
+    A consumer's claim on jobs of one partition, held under a lease.
 
-    An add job hands the consumer an ingot's record to process. A delete job
-    hands it a deleted incarnation whose data it removes, in a first pass
-    after the deletion and a second once the store's second-pass delay has
-    passed since the deletion. The consumer processes the records, renewing
-    the batch right before each of its writes and writing only for the
-    incarnations the renewal returns, and removes the deleted incarnations'
-    data. The batch's holder then ends each job: with `complete` once an add
-    job's record is processed or a delete job's second pass is done, with
-    `progress` once a delete job's first pass is done, or with `fail` when
-    the call that held it failed. A renewal or an end acts only on the jobs
-    the batch still holds. A job stops being held when the batch ends it, or
-    when another claim takes the batch's partition after its lease has
-    passed. A job that failed, or that its batch never ended, is claimed
-    again by itself, each wait longer than the one before it, without end.
-    A batch holds jobs on their first try, or one job being retried, and
-    never both jobs of one incarnation.
+    The batch's holder ends each job, with `complete` once its work is done or
+    with `fail` when the call that held it failed. An end acts only on the
+    jobs the batch still holds. A job stops being held when the batch ends
+    it, or when its lease has passed and another claim takes it. A job that
+    failed, or that its batch never ended, is claimed again by itself, each
+    wait longer than the one before it, without end. A batch holds jobs on
+    their first try, or one job being retried.
 
     Attributes:
         partition_uuid (UUID):
             The UUID of the partition the jobs' changes belong to.
-        records (list[IngotRecord]):
-            The records of the add jobs' ingots.
-        attempts (dict[UUID, int]):
-            Each add job's attempt number, by incarnation, from 1: one more
-            than the claims on it before, each of which failed.
-        delete_jobs (list[DeleteJob]):
-            The delete jobs.
     """
 
     partition_uuid: UUID
+
+    @abstractmethod
+    async def complete(self, incarnation_uuids: Iterable[UUID]) -> None:
+        """
+        End jobs whose work the consumer is done with.
+
+        Args:
+            incarnation_uuids (Iterable[UUID]):
+                The incarnations whose jobs are done.
+
+        Raises:
+            JobClaimStaleError:
+                If the batch does not hold some of the jobs. The jobs it
+                holds are ended.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def fail(self, incarnation_uuids: Iterable[UUID]) -> None:
+        """
+        End jobs whose call failed.
+
+        Each job is claimed again by itself: a job that was on its first
+        try at once, and a job that was being retried after a wait longer
+        than its last. While jobs on their first try fail, the partition's
+        jobs of the kind are claimed at a falling rate, and at the lowest one
+        by one; each batch that is done raises it.
+
+        Args:
+            incarnation_uuids (Iterable[UUID]):
+                The incarnations whose jobs failed.
+
+        Raises:
+            JobClaimStaleError:
+                If the batch does not hold some of the jobs. The jobs it
+                holds are ended.
+        """
+        raise NotImplementedError
+
+
+@dataclass(frozen=True)
+class AddJobBatch(JobBatch):
+    """
+    A claim on add jobs, each of which hands the consumer an ingot's record to process.
+
+    The consumer renews the batch right before each of its writes, and writes
+    only for the incarnations the renewal returns. Deleting an ingot ends its
+    job: a renewal no longer returns it, and a batch that retried it alone no
+    longer holds it.
+
+    Attributes:
+        records (list[IngotRecord]):
+            The records of the jobs' ingots.
+        attempts (dict[UUID, int]):
+            Each job's attempt number, by incarnation, from 1: one more than
+            the claims on it before, each of which failed.
+    """
+
     records: list[IngotRecord]
     attempts: dict[UUID, int]
-    delete_jobs: list[DeleteJob]
 
     @abstractmethod
     async def renew(self, *, lease_seconds: int) -> set[UUID]:
@@ -80,62 +122,23 @@ class JobBatch(ABC):
         """
         raise NotImplementedError
 
-    @abstractmethod
-    async def progress(self, incarnation_uuids: Iterable[UUID]) -> None:
-        """
-        Record the first passes of delete jobs as done.
 
-        Each job comes due for its second pass once the store's second-pass
-        delay has passed since its deletion.
+@dataclass(frozen=True)
+class DeleteJobBatch(JobBatch):
+    """
+    A claim on delete jobs, each of which hands the consumer a deleted incarnation whose data it removes.
 
-        Args:
-            incarnation_uuids (Iterable[UUID]):
-                The incarnations whose delete jobs' first passes are done.
+    A deletion's job runs twice: in a first pass after the deletion, and in a
+    second once the store's second-pass delay has passed since the deletion.
+    Completing a job ends the pass the batch holds it for. A second pass that
+    is done covers a first pass that failed.
 
-        Raises:
-            JobClaimStaleError:
-                If the batch no longer holds some of the delete jobs. The
-                jobs it holds are recorded.
-        """
-        raise NotImplementedError
+    Attributes:
+        jobs (list[DeleteJob]):
+            The jobs.
+    """
 
-    @abstractmethod
-    async def complete(self, incarnation_uuids: Iterable[UUID]) -> None:
-        """
-        Delete the jobs of incarnations the consumer is done with: add jobs whose records it processed, and delete jobs whose second passes it ran.
-
-        Args:
-            incarnation_uuids (Iterable[UUID]):
-                The incarnations whose jobs are done.
-
-        Raises:
-            JobClaimStaleError:
-                If the batch no longer holds some of the jobs. The jobs it
-                holds are deleted.
-        """
-        raise NotImplementedError
-
-    @abstractmethod
-    async def fail(self, incarnation_uuids: Iterable[UUID]) -> None:
-        """
-        End jobs whose call failed.
-
-        Each job is claimed again by itself: a job that was on its first
-        try at once, and a job that was being retried after a wait longer
-        than its last. While jobs on their first try fail, the claims of
-        their partition take one job each and wait between them, until a
-        job of the partition is done.
-
-        Args:
-            incarnation_uuids (Iterable[UUID]):
-                The incarnations whose jobs failed.
-
-        Raises:
-            JobClaimStaleError:
-                If the batch no longer holds some of the jobs. The jobs it
-                holds are ended.
-        """
-        raise NotImplementedError
+    jobs: list[DeleteJob]
 
 
 class IngotStorePartition(ABC):
@@ -277,7 +280,7 @@ class IngotStore(PartitionedStore):
         deletions in flight, and holds off new ones until it commits, so other
         processes may use the store meanwhile. The ingots accepted before the
         registration reach the consumer like the later ones: its claims walk
-        each partition's changes from the first. The deletions accepted
+        each partition's adds from the first. The deletions accepted
         before it need no passes from it. Registering a registered consumer
         changes nothing.
 
@@ -299,8 +302,10 @@ class IngotStore(PartitionedStore):
         The caller runs it after `prepare`. It waits for the adds and
         deletions in flight, and holds off new ones until it commits, so other
         processes may use the store meanwhile. Whatever the consumer keeps
-        stays: it gets no delete job for it. Unregistering a name no consumer
-        holds changes nothing.
+        stays: it gets no delete job for it. A renewal of a batch claimed
+        before returns nothing from then on, but a write the consumer began
+        after an earlier renewal may still land. Unregistering a name no
+        consumer holds changes nothing.
 
         Args:
             consumer_name (str):
@@ -313,29 +318,26 @@ class IngotStore(PartitionedStore):
         raise NotImplementedError
 
     @abstractmethod
-    async def claim_jobs(
+    async def claim_add_jobs(
         self, consumer_name: str, *, limit: int, lease_seconds: int
-    ) -> JobBatch | None:
+    ) -> AddJobBatch | None:
         """
-        Claim up to `limit` of a consumer's claimable jobs, all of one partition.
+        Claim up to `limit` of a consumer's claimable add jobs, all of one partition.
 
-        The partition is the one whose claimable jobs came due first. An add
-        job is due once its ingot is accepted. A delete job is due for its
-        first pass once its deletion commits, and for its second once the
-        store's second-pass delay has passed since the deletion. A job that
-        failed is due again at once, and after each further failure once a
-        wait longer than its last has passed. A claim takes whichever of
-        these came due first: the partition's jobs on their first try, in the
-        order the partition accepted their changes, or its second passes, or
-        one job that failed. A due job is claimable unless a claim holds its
-        partition under its lease, or the partition waits after a failed
-        call. A claim whose lease passes before its end fails the jobs it
-        still held. A deleted partition's jobs are claimed like any other
-        until the partition's purge deletes them. A claim holds its partition
-        for `lease_seconds`. An implementation may pass over a partition while
-        another operation writes it, so a claim made then may return None
-        with that partition's jobs still claimable. Safe to call from several
-        processes at once.
+        The partition is the one whose claimable add jobs came due first. A
+        job is due once its ingot is accepted. A job that failed is due again
+        at once, and after each further failure once a wait longer than its
+        last has passed. A claim takes the partition's jobs on their first
+        try, in the order the partition accepted their ingots, or one job
+        that failed. One claim at a time holds a partition's jobs on their
+        first try, and others may hold its failed jobs meanwhile. Claims of a
+        partition start no faster than a rate that falls while its jobs on
+        their first try fail. A claim whose lease passes before its end fails
+        the jobs it still held. A deleted partition's jobs are claimed like
+        any other until the partition's purge deletes them. An implementation
+        may pass over a partition while another operation writes it, so a
+        claim made then may return None with that partition's jobs still
+        claimable. Safe to call from several processes at once.
 
         Args:
             consumer_name (str):
@@ -346,8 +348,41 @@ class IngotStore(PartitionedStore):
                 Seconds the claim holds its jobs.
 
         Returns:
-            JobBatch | None:
-                The claim, or None if none of the consumer's jobs is
+            AddJobBatch | None:
+                The claim, or None if none of the consumer's add jobs is
+                claimable.
+
+        Raises:
+            ValueError:
+                If `limit` is less than 1.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def claim_delete_jobs(
+        self, consumer_name: str, *, limit: int, lease_seconds: int
+    ) -> DeleteJobBatch | None:
+        """
+        Claim up to `limit` of a consumer's claimable delete jobs, all of one partition.
+
+        A job is due for its first pass once its deletion commits, and for
+        its second once the store's second-pass delay has passed since the
+        deletion. Delete jobs are claimed, retried, and paced as
+        `claim_add_jobs` claims add jobs, and apart from them: neither kind's
+        claims, failures, or rate affect the other's. A claim takes jobs of
+        one pass.
+
+        Args:
+            consumer_name (str):
+                The consumer's name.
+            limit (int):
+                The most jobs the claim takes, at least 1.
+            lease_seconds (int):
+                Seconds the claim holds its jobs.
+
+        Returns:
+            DeleteJobBatch | None:
+                The claim, or None if none of the consumer's delete jobs is
                 claimable.
 
         Raises:

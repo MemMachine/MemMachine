@@ -13,13 +13,17 @@ from .data_types import (
 from .ingot_consumer import IngotConsumer
 from .ingot_job_runner import IngotJobRunner
 from .ingot_store import (
+    AddJobBatch,
+    DeleteJobBatch,
     IngotStore,
     IngotStorePartition,
     JobBatch,
 )
 
 __all__ = [
+    "AddJobBatch",
     "DeleteJob",
+    "DeleteJobBatch",
     "Ingot",
     "IngotAlreadyExistsError",
     "IngotConsumer",

@@ -4,14 +4,16 @@ An ingot store in a relational database, through SQLAlchemy.
 Each partition is a numbered log of changes, kept compacted. An add is a
 change row, with its ingot in a row of its own while the ingot is live. A
 deletion deletes the add, and its ingot with it, and writes a tombstone. A
-counter on the partition's row numbers the partition's changes. Each
-registered consumer reads each partition's log through a position of its own,
-which every add and deletion tells of the partition's latest number. A claim
-is a lease on one position, fenced by the claim's number: it takes one kind
-of the position's work, its due second passes, or one change set aside, or
-the next changes of the log. A change whose call fails is set aside and
-retried by itself. A tombstone stays until every consumer's second passes are
-past it.
+counter on the partition's row numbers the partition's changes, of both kinds.
+
+Each registered consumer reads each partition's adds through one position and
+its tombstones through another. A position has two lines of work: the kind's
+next changes in number order, and the changes set aside after a failed call.
+A claim of next changes is a lease on the position, and a claim of a change
+set aside is a lease on its failure, so the two run at once. A position holds
+the rate at which each of its lines may start calls, which a failed call for
+next changes halves and a call that succeeds raises. A tombstone stays until
+every consumer's second passes are past it.
 
 Every transaction that writes a partition's rows updates the partition's row
 first, which locks it until the transaction ends, so a partition's
@@ -21,13 +23,20 @@ transactions take turns.
 import json
 import logging
 import sqlite3
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, NamedTuple, override
+from typing import Any, NamedTuple, Self, override
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, Field, InstanceOf, JsonValue, field_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    InstanceOf,
+    JsonValue,
+    field_validator,
+    model_validator,
+)
 from sqlalchemy import (
     JSON,
     BigInteger,
@@ -35,6 +44,7 @@ from sqlalchemy import (
     CheckConstraint,
     ColumnElement,
     DateTime,
+    Float,
     ForeignKeyConstraint,
     Index,
     Integer,
@@ -94,9 +104,10 @@ from .data_types import (
     validate_content_kind,
 )
 from .ingot_store import (
+    AddJobBatch,
+    DeleteJobBatch,
     IngotStore,
     IngotStorePartition,
-    JobBatch,
 )
 
 logger = logging.getLogger(__name__)
@@ -249,18 +260,14 @@ class IngotRow(BaseIngotStore):
 
 class PositionRow(BaseIngotStore):
     """
-    A consumer's position in one partition's log.
+    A consumer's position among one partition's changes of one kind.
 
-    The consumer has ended every change numbered at or below `first_seq`:
-    processed an add, or ran a tombstone's first pass, or set the change
-    aside as a failure. Every tombstone numbered at or below `second_seq`
-    had its second pass, was set aside, or was written before the consumer
-    registered and needs none. Every add and deletion of the partition tells
-    each position the partition's latest number in its own transaction.
-    While a call for a change on its first try has failed and none for the
-    partition has succeeded since, the position is slowed: each claim takes
-    one change, and each failed call for a change on its first try is
-    followed by the position's wait.
+    The consumer has ended every change of the kind numbered at or below
+    `first_seq`: processed an add, or ran a tombstone's first pass, or set the
+    change aside as a failure. Every add tells the adds' positions its number,
+    and every deletion the tombstones' positions, in its own transaction.
+    The position's next changes and its failures are two lines of work, and
+    each line starts calls no faster than `calls_per_minute`.
     Deleted with its consumer, and with its partition's row.
     """
 
@@ -270,34 +277,37 @@ class PositionRow(BaseIngotStore):
         String(_CONSUMER_NAME_MAX_BYTES), primary_key=True
     )
     partition_uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
+    kind: MappedColumn[str] = mapped_column(String(6), primary_key=True)
     first_seq: MappedColumn[int] = mapped_column(BigInteger, nullable=False)
-    second_seq: MappedColumn[int] = mapped_column(BigInteger, nullable=False)
-    # The partition's latest number, as its latest add or deletion told it.
+    # Every tombstone numbered at or below it had its second pass, was set
+    # aside, or was written before the consumer registered and needs none.
+    # NULL for adds, which have one pass.
+    second_seq: MappedColumn[int | None] = mapped_column(BigInteger, nullable=True)
+    # The number of the partition's latest change of the kind.
     head_seq: MappedColumn[int] = mapped_column(BigInteger, nullable=False)
-    # When a claim may take the position: when its earliest work came or
-    # comes due, and not before `held_until`. NULL while nothing waits.
+    # When a claim may next take work through the position: the earlier of
+    # its two lines' times. NULL while neither has any.
     claimable_at: MappedColumn[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    # Until when no claim may take the position: the end of the open claim's
-    # lease, or of the wait after a failed call for changes on their first
-    # try.
-    held_until: MappedColumn[datetime | None] = mapped_column(
+    calls_per_minute: MappedColumn[int] = mapped_column(Integer, nullable=False)
+    # When the latest claim of each line began, from which the rate counts.
+    # NULL before the line's first.
+    called_at: MappedColumn[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    # The number the open claim's changes reach to: past `first_seq` for a
-    # claim of the next changes, at or below it for one of second passes.
-    # NULL under no claim, and under a claim of a change set aside.
-    claim_reach_seq: MappedColumn[int | None] = mapped_column(BigInteger, nullable=True)
-    # The slowed position's wait in seconds: none after the failed call that
-    # slowed it, then the store's wait. NULL while the position is not
-    # slowed.
-    retry_wait_seconds: MappedColumn[int | None] = mapped_column(
-        BigInteger, nullable=True
+    retried_at: MappedColumn[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
-    # The number of the open claim, which every renewal and end of its batch
-    # matches. NULL under no claim.
+    # The open claim of next changes: its number, which every renewal and end
+    # of its batch matches; the end of its lease; and the number its changes
+    # reach to, past `first_seq` for a claim of the next changes and at or
+    # below it for one of second passes. NULL under no claim.
     claim_number: MappedColumn[int | None] = mapped_column(BigInteger, nullable=True)
+    leased_until: MappedColumn[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    claim_reach_seq: MappedColumn[int | None] = mapped_column(BigInteger, nullable=True)
 
     __table_args__ = (
         ForeignKeyConstraint(
@@ -311,6 +321,11 @@ class PositionRow(BaseIngotStore):
             ondelete="CASCADE",
         ),
         CheckConstraint(
+            "(kind = 'add' AND second_seq IS NULL)"
+            " OR (kind = 'delete' AND second_seq IS NOT NULL)",
+            name="ingot_store_ps__kind",
+        ),
+        CheckConstraint(
             "first_seq <= head_seq", name="ingot_store_ps__first_behind_head"
         ),
         # Serves the adds' and deletions' updates of a partition's positions,
@@ -319,8 +334,9 @@ class PositionRow(BaseIngotStore):
         # Holds the positions with something to claim, now or later, which a
         # claim reads in due order.
         Index(
-            "ingot_store_ps__cn_ca",
+            "ingot_store_ps__cn_kd_ca",
             "consumer_name",
+            "kind",
             "claimable_at",
             postgresql_where=text("claimable_at IS NOT NULL"),
             sqlite_where=text("claimable_at IS NOT NULL"),
@@ -332,8 +348,8 @@ class FailureRow(BaseIngotStore):
     """
     A change a consumer set aside after its call failed, retried by itself without end.
 
-    Read only through its position, by the consumer and partition. Deleted
-    when a retry succeeds, with its change, and with its position.
+    Read only through its position. Deleted when a retry succeeds, with its
+    change, and with its position.
     """
 
     __tablename__ = "ingot_store_fl"
@@ -342,22 +358,34 @@ class FailureRow(BaseIngotStore):
         String(_CONSUMER_NAME_MAX_BYTES), primary_key=True
     )
     partition_uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
+    kind: MappedColumn[str] = mapped_column(String(6), primary_key=True)
     seq: MappedColumn[int] = mapped_column(BigInteger, primary_key=True)
     # For a tombstone, whether the pass that failed is its second.
     second_pass: MappedColumn[bool] = mapped_column(Boolean, nullable=False)
     # Claims taken since the change's last pass, the open one included.
     attempts: MappedColumn[int] = mapped_column(Integer, nullable=False)
-    # When a claim of its position may retry it.
+    # The wait in seconds after its latest failed retry, lengthened by each.
+    retry_wait_seconds: MappedColumn[int] = mapped_column(BigInteger, nullable=False)
+    # When a claim may retry it. Under an open claim, its wait after the end
+    # of the claim's lease.
     claimable_at: MappedColumn[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
-    # The wait in seconds after its latest failed retry, lengthened by each.
-    retry_wait_seconds: MappedColumn[int] = mapped_column(BigInteger, nullable=False)
+    # The open claim: its number, which every renewal and end of its batch
+    # matches, and the end of its lease. NULL under no claim.
+    claim_number: MappedColumn[int | None] = mapped_column(BigInteger, nullable=True)
+    leased_until: MappedColumn[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     __table_args__ = (
         ForeignKeyConstraint(
-            ["consumer_name", "partition_uuid"],
-            ["ingot_store_ps.consumer_name", "ingot_store_ps.partition_uuid"],
+            ["consumer_name", "partition_uuid", "kind"],
+            [
+                "ingot_store_ps.consumer_name",
+                "ingot_store_ps.partition_uuid",
+                "ingot_store_ps.kind",
+            ],
             ondelete="CASCADE",
         ),
         ForeignKeyConstraint(
@@ -400,10 +428,19 @@ class SQLAlchemyIngotStoreParams(BaseModel):
             properties' encoded bytes (default: 1048576).
         max_request_bytes (int):
             The most bytes of ingots an add holds (default: 16777216).
-        slowed_wait_seconds (int):
-            Seconds a slowed position waits after a failed call for changes
-            on their first try. The call that slows it is followed by no wait
-            (default: 60).
+        lowest_calls_per_minute (int):
+            The lowest rate at which a consumer's position starts calls. At
+            it, each claim of next changes takes one (default: 1).
+        highest_calls_per_minute (int):
+            The highest rate at which a consumer's position starts calls, and
+            the rate it begins with (default: 600).
+        calls_per_minute_per_success (int):
+            What each call that succeeds adds to its position's rate. A
+            failed call for next changes halves it (default: 1).
+        max_retries_in_flight (int):
+            A claim takes a failure of a position only while fewer than this
+            many of them are held under leases that have not ended
+            (default: 10).
         first_retry_wait_seconds (int):
             Seconds a change set aside waits after its second failed call in
             a row. Its first failed call is followed by no wait (default: 30).
@@ -460,12 +497,36 @@ class SQLAlchemyIngotStoreParams(BaseModel):
         gt=0,
         description="The most bytes of ingots an add holds",
     )
-    slowed_wait_seconds: int = Field(
-        60,
+    lowest_calls_per_minute: int = Field(
+        1,
         gt=0,
         description=(
-            "Seconds a slowed position waits after a failed call for changes on "
-            "their first try. The call that slows it is followed by no wait"
+            "The lowest rate at which a consumer's position starts calls. At it, "
+            "each claim of next changes takes one"
+        ),
+    )
+    highest_calls_per_minute: int = Field(
+        600,
+        gt=0,
+        description=(
+            "The highest rate at which a consumer's position starts calls, and "
+            "the rate it begins with"
+        ),
+    )
+    calls_per_minute_per_success: int = Field(
+        1,
+        gt=0,
+        description=(
+            "What each call that succeeds adds to its position's rate. A failed "
+            "call for next changes halves it"
+        ),
+    )
+    max_retries_in_flight: int = Field(
+        10,
+        gt=0,
+        description=(
+            "A claim takes a failure of a position only while fewer than this "
+            "many of them are held under leases that have not ended"
         ),
     )
     first_retry_wait_seconds: int = Field(
@@ -515,6 +576,16 @@ class SQLAlchemyIngotStoreParams(BaseModel):
             )
         return engine
 
+    @model_validator(mode="after")
+    def _validate_rates(self) -> Self:
+        if self.lowest_calls_per_minute >= self.highest_calls_per_minute:
+            raise ValueError(
+                f"lowest_calls_per_minute ({self.lowest_calls_per_minute}) must "
+                "be less than highest_calls_per_minute "
+                f"({self.highest_calls_per_minute})"
+            )
+        return self
+
 
 @dataclass(frozen=True)
 class _ClaimSettings:
@@ -522,7 +593,10 @@ class _ClaimSettings:
 
     engine: AsyncEngine = field(repr=False, compare=False)
     tracker: OperationTracker = field(repr=False, compare=False)
-    slowed_wait_seconds: int
+    lowest_calls_per_minute: int
+    highest_calls_per_minute: int
+    calls_per_minute_per_success: int
+    max_retries_in_flight: int
     first_retry_wait_seconds: int
     retry_wait_growth: float
     second_pass_delay_seconds: int
@@ -540,9 +614,9 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
         self,
         partition_uuid: UUID,
         params: SQLAlchemyIngotStoreParams,
-        tracker: OperationTracker,
+        settings: _ClaimSettings,
     ) -> None:
-        """Initialize with a partition, the store's parameters, and the store's tracker."""
+        """Initialize with a partition, the store's parameters, and its claims' settings."""
         # Change rows are keyed by the partition's UUID, so the handle reaches
         # its partition's rows alone.
         self._partition_uuid = partition_uuid
@@ -550,7 +624,8 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
         self._max_ingots_per_request = params.max_ingots_per_request
         self._max_ingot_bytes = params.max_ingot_bytes
         self._max_request_bytes = params.max_request_bytes
-        self._tracker = tracker
+        self._settings = settings
+        self._tracker = settings.tracker
         self._dialect_name = self._engine.dialect.name
         self._is_sqlite = self._dialect_name == "sqlite"
 
@@ -606,7 +681,12 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
                     ],
                 )
                 await _tell_positions(
-                    connection, self._partition_uuid, head_seq=last_seq
+                    connection,
+                    self._settings,
+                    self._partition_uuid,
+                    _ADD,
+                    previous_seq=first_seq - 1,
+                    head_seq=last_seq,
                 )
         except IntegrityError as err:
             existing = await self._live_ingot_uuids(
@@ -737,7 +817,12 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
                 ],
             )
             await _tell_positions(
-                connection, self._partition_uuid, head_seq=last_seq + len(deleted)
+                connection,
+                self._settings,
+                self._partition_uuid,
+                _DELETE,
+                previous_seq=last_seq,
+                head_seq=last_seq + len(deleted),
             )
 
     @override
@@ -813,7 +898,10 @@ class SQLAlchemyIngotStore(IngotStore):
         self._claim_settings = _ClaimSettings(
             engine=self._engine,
             tracker=self._tracker,
-            slowed_wait_seconds=params.slowed_wait_seconds,
+            lowest_calls_per_minute=params.lowest_calls_per_minute,
+            highest_calls_per_minute=params.highest_calls_per_minute,
+            calls_per_minute_per_success=params.calls_per_minute_per_success,
+            max_retries_in_flight=params.max_retries_in_flight,
             first_retry_wait_seconds=params.first_retry_wait_seconds,
             retry_wait_growth=params.retry_wait_growth,
             second_pass_delay_seconds=params.second_pass_delay_seconds,
@@ -847,27 +935,30 @@ class SQLAlchemyIngotStore(IngotStore):
             await connection.execute(
                 insert(ConsumerRow).values(consumer_name=consumer_name)
             )
-            # Every partition with changes gets a position at its start, which
-            # its claims walk like any other. The tombstones written so far
-            # end incarnations the consumer never processed, so they need no
-            # passes from it. No add or deletion runs while the lock is held,
-            # so every later one tells the position itself.
+            # Every partition with changes gets a position at the start of its
+            # adds. The tombstones written so far end incarnations the
+            # consumer never processed, so they need no passes from it, and
+            # the first deletion after them creates the position that follows
+            # them. No add or deletion runs while the lock is held, so every
+            # later one tells the consumer's positions itself.
             await connection.execute(
                 insert(PositionRow).from_select(
                     [
                         PositionRow.consumer_name,
                         PositionRow.partition_uuid,
+                        PositionRow.kind,
                         PositionRow.first_seq,
-                        PositionRow.second_seq,
                         PositionRow.head_seq,
+                        PositionRow.calls_per_minute,
                         PositionRow.claimable_at,
                     ],
                     select(
                         literal(consumer_name, String(_CONSUMER_NAME_MAX_BYTES)),
                         PartitionRow.partition_uuid,
+                        literal(_ADD, String),
                         literal(0, BigInteger),
                         PartitionRow.last_seq,
-                        PartitionRow.last_seq,
+                        literal(self._params.highest_calls_per_minute, Integer),
                         _now(self._engine.dialect.name),
                     ).where(PartitionRow.last_seq > 0),
                 )
@@ -898,12 +989,16 @@ class SQLAlchemyIngotStore(IngotStore):
                         ChangeRow.seq > PositionRow.second_seq,
                     ),
                 )
-                .where(PositionRow.consumer_name == consumer_name)
+                .where(
+                    PositionRow.consumer_name == consumer_name,
+                    PositionRow.kind == _DELETE,
+                )
             ):
                 owed.setdefault(partition_uuid, set()).add(seq)
             for partition_uuid, seq in await connection.execute(
                 select(FailureRow.partition_uuid, FailureRow.seq).where(
-                    FailureRow.consumer_name == consumer_name
+                    FailureRow.consumer_name == consumer_name,
+                    FailureRow.kind == _DELETE,
                 )
             ):
                 owed.setdefault(partition_uuid, set()).add(seq)
@@ -932,14 +1027,55 @@ class SQLAlchemyIngotStore(IngotStore):
     # Claims
 
     @override
-    async def claim_jobs(
+    async def claim_add_jobs(
         self, consumer_name: str, *, limit: int, lease_seconds: int
-    ) -> JobBatch | None:
+    ) -> AddJobBatch | None:
+        claimed = await self._claim(
+            consumer_name, _ADD, limit=limit, lease_seconds=lease_seconds
+        )
+        if claimed is None:
+            return None
+        claim, taken = claimed
+        records = [_record_from_row(row) for row in taken.rows]
+        return _SQLAlchemyAddJobBatch(
+            partition_uuid=claim.partition_uuid,
+            records=records,
+            attempts={record.incarnation_uuid: taken.attempt for record in records},
+            claim=claim,
+        )
+
+    @override
+    async def claim_delete_jobs(
+        self, consumer_name: str, *, limit: int, lease_seconds: int
+    ) -> DeleteJobBatch | None:
+        claimed = await self._claim(
+            consumer_name, _DELETE, limit=limit, lease_seconds=lease_seconds
+        )
+        if claimed is None:
+            return None
+        claim, taken = claimed
+        return _SQLAlchemyDeleteJobBatch(
+            partition_uuid=claim.partition_uuid,
+            jobs=[
+                DeleteJob(
+                    incarnation_uuid=incarnation_uuid,
+                    second_pass=item.second_pass,
+                    attempt=taken.attempt,
+                )
+                for incarnation_uuid, item in claim.items.items()
+            ],
+            claim=claim,
+        )
+
+    async def _claim(
+        self, consumer_name: str, kind: str, *, limit: int, lease_seconds: int
+    ) -> "tuple[_Claim, _Taken] | None":
+        """Claim the consumer's work of the kind that came due first, or None if none is claimable."""
         if limit < 1:
             raise ValueError(f"Claim limit {limit} must be at least 1")
         # Each round takes the position that came due first. A round whose
-        # position has nothing to deliver releases it, moved past what is
-        # gone, and the next round takes the position due after it.
+        # position has nothing to deliver sets when it next comes due, and the
+        # next round takes the position due after it.
         while True:
             async with (
                 self._tracker("claim_jobs"),
@@ -949,6 +1085,7 @@ class SQLAlchemyIngotStore(IngotStore):
                     connection,
                     self._claim_settings,
                     consumer_name,
+                    kind,
                     limit=limit,
                     lease_seconds=lease_seconds,
                 )
@@ -978,7 +1115,7 @@ class SQLAlchemyIngotStore(IngotStore):
             if await self._get_partition_row(partition_uuid) is None:
                 return None
             return SQLAlchemyIngotStorePartition(
-                partition_uuid, self._params, self._tracker
+                partition_uuid, self._params, self._claim_settings
             )
 
     @override
@@ -1039,48 +1176,49 @@ class SQLAlchemyIngotStore(IngotStore):
 
 
 class _Item(NamedTuple):
-    """A change a batch delivers, and how."""
+    """A change a claim holds."""
 
-    # Where the batch took it from: the window of the log past the position
-    # (_WINDOW), the tombstones due for their second passes (_SECOND), or
-    # the position's failures (_FAILURE).
-    source: str
     seq: int
-    kind: str
-    # For a tombstone, whether the batch delivers its second pass.
+    # For a tombstone, whether the claim delivers its second pass.
     second_pass: bool
-    attempt: int
 
 
-_WINDOW = "window"
+# The lines of work a claim takes from: a position's tombstones due for their
+# second passes, its failures, and its kind's next changes.
 _SECOND = "second"
 _FAILURE = "failure"
-
-# The outcomes a batch's holder reports for its items.
-_DONE = "done"
-_FIRST_PASS_DONE = "first_pass_done"
-_FAILED = "failed"
+_WINDOW = "window"
 
 
 @dataclass(frozen=True)
-class _SQLAlchemyJobBatch(JobBatch):
-    """A claim on one position, whose methods write the store's tables directly."""
+class _Claim:
+    """
+    A claim on one line of one position, and what its batch does with it.
 
-    consumer_name: str
-    claim_number: int
+    A claim of next changes, or of second passes, is open while the position
+    holds its number; a claim of a failure, while the failure does.
+    """
+
     settings: _ClaimSettings = field(repr=False, compare=False)
-    # The numbers the batch read past the position, and the tombstones'
-    # second passes it took: (start, end], each.
-    first_window: tuple[int, int]
-    second_window: tuple[int, int]
+    consumer_name: str
+    partition_uuid: UUID
+    kind: str
+    number: int
+    source: str
+    # The numbers the claim read: (start, end]. The position's cursor moves
+    # through them as the batch ends their changes. Unused for a failure.
+    window: tuple[int, int]
+    # The position's rate when the claim took it.
+    calls_per_minute: int
     items: dict[UUID, _Item] = field(repr=False, compare=False)
     # The items the batch has ended, which it no longer holds.
     ended: set[UUID] = field(default_factory=set, repr=False, compare=False)
-    # Where the batch took the items it has failed from.
-    failed_sources: set[str] = field(default_factory=set, repr=False, compare=False)
+    # The outcomes the batch has reported, each of which changes the
+    # position's rate once.
+    reported: set[bool] = field(default_factory=set, repr=False, compare=False)
 
-    @override
     async def renew(self, *, lease_seconds: int) -> set[UUID]:
+        """Extend the claim's lease; return the incarnations it still holds whose ingots are live."""
         settings = self.settings
         dialect_name = settings.dialect_name
         async with (
@@ -1094,260 +1232,236 @@ class _SQLAlchemyJobBatch(JobBatch):
             if await _take_turn(connection, self.partition_uuid) is None:
                 return set()
             leased_until = _shifted(dialect_name, _now(dialect_name), lease_seconds)
-            renewed = (
-                await connection.execute(
-                    update(PositionRow)
-                    .where(
-                        self._position(),
-                        PositionRow.claim_number == self.claim_number,
-                    )
-                    .values(held_until=leased_until, claimable_at=leased_until)
-                    .returning(PositionRow.partition_uuid)
+            if self.source == _FAILURE:
+                renewal = update(FailureRow).values(
+                    leased_until=leased_until,
+                    claimable_at=_shifted(
+                        dialect_name, leased_until, FailureRow.retry_wait_seconds
+                    ),
                 )
-            ).one_or_none()
-            if renewed is None:
+            else:
+                renewal = update(PositionRow).values(leased_until=leased_until)
+            renewed = await connection.execute(
+                renewal.where(self._is_open()).returning(literal(1))
+            )
+            if renewed.one_or_none() is None:
                 return set()
-            held = {
-                incarnation_uuid: item
-                for incarnation_uuid, item in self.items.items()
-                if incarnation_uuid not in self.ended
+            held = set(self.items) - self.ended
+            if not held:
+                return set()
+            return {
+                row.incarnation_uuid
+                for row in await connection.execute(
+                    select(IngotRow.incarnation_uuid, IngotRow.partition_uuid).where(
+                        _ingots_of(held, is_sqlite=dialect_name == "sqlite")
+                    )
+                )
+                if row.partition_uuid == self.partition_uuid
             }
-            adds = {i for i, item in held.items() if item.kind == _ADD}
-            live = (
-                {
-                    row.incarnation_uuid
-                    for row in await connection.execute(
-                        select(
-                            IngotRow.incarnation_uuid, IngotRow.partition_uuid
-                        ).where(_ingots_of(adds, is_sqlite=dialect_name == "sqlite"))
-                    )
-                    if row.partition_uuid == self.partition_uuid
-                }
-                if adds
-                else set()
-            )
-        return live | {i for i, item in held.items() if item.kind == _DELETE}
 
-    @override
-    async def progress(self, incarnation_uuids: Iterable[UUID]) -> None:
-        stale = await self._end(
-            dict.fromkeys(incarnation_uuids, _FIRST_PASS_DONE),
-            operation="progress_delete_jobs",
-        )
-        self._raise_if_stale(stale)
+    async def end(self, incarnation_uuids: Iterable[UUID], *, succeeded: bool) -> None:
+        """
+        End the items of the incarnations, as done or as failed.
 
-    @override
-    async def complete(self, incarnation_uuids: Iterable[UUID]) -> None:
-        stale = await self._end(
-            dict.fromkeys(incarnation_uuids, _DONE), operation="complete_jobs"
-        )
-        self._raise_if_stale(stale)
-
-    @override
-    async def fail(self, incarnation_uuids: Iterable[UUID]) -> None:
-        stale = await self._end(
-            dict.fromkeys(incarnation_uuids, _FAILED), operation="fail_jobs"
-        )
-        self._raise_if_stale(stale)
-
-    async def _end(self, outcomes: Mapping[UUID, str], *, operation: str) -> set[UUID]:
-        """End the batch's items with their outcomes, move the position past every ended prefix, and release it once every item has ended; return the incarnations the batch did not hold."""
+        Raises JobClaimStaleError for those the claim did not hold, once the
+        others are ended.
+        """
         settings = self.settings
-        stale = {
-            incarnation_uuid
-            for incarnation_uuid, outcome in outcomes.items()
-            if not self._holds(incarnation_uuid, outcome)
-        }
-        ending = {i: o for i, o in outcomes.items() if i not in stale}
-        if not ending:
-            return stale
-        ended = self.ended | set(ending)
-        released = all(i in ended for i in self.items)
-        failed = [self.items[i] for i, outcome in ending.items() if outcome == _FAILED]
-        done = [self.items[i] for i, outcome in ending.items() if outcome != _FAILED]
-        # A done pass of a change retried from a failure, or of a tombstone's
-        # second pass, clears the failure set aside for the change. The
-        # window past the position holds no failures, which are at or behind
-        # it.
-        cleared = sorted(item.seq for item in done if item.source != _WINDOW)
-        # Every second pass the batch has ended, in this call or an earlier
-        # one: the position moves past a tombstone only once those before it
-        # have ended, which may be in a later call than its own.
-        passed = {
-            item.seq
-            for incarnation_uuid, item in self.items.items()
-            if incarnation_uuid in ended and item.kind == _DELETE and item.second_pass
-        }
-        values = self._position_values(ended, failed, done, cleared, released=released)
-        async with (
-            settings.tracker(operation),
-            write_connection(settings.engine) as connection,
-        ):
-            # A dropped partition has no row, and no positions.
-            if await _take_turn(connection, self.partition_uuid) is None:
-                return set(outcomes)
-            # The update acts only under the batch's claim.
-            held = (
-                await connection.execute(
-                    update(PositionRow)
-                    .where(
-                        self._position(),
-                        PositionRow.claim_number == self.claim_number,
+        asked = set(incarnation_uuids)
+        ending = {i for i in asked if i in self.items and i not in self.ended}
+        stale = asked - ending
+        if ending:
+            async with (
+                settings.tracker("complete_jobs" if succeeded else "fail_jobs"),
+                write_connection(settings.engine) as connection,
+            ):
+                # A dropped partition has no row, and no positions.
+                if await _take_turn(connection, self.partition_uuid) is None:
+                    is_open = False
+                elif self.source == _FAILURE:
+                    is_open = await self._end_retry(connection, succeeded=succeeded)
+                else:
+                    is_open = await self._end_first_tries(
+                        connection, ending, succeeded=succeeded
                     )
-                    .values(values)
-                    .returning(PositionRow.partition_uuid)
-                )
-            ).one_or_none()
-            if held is None:
-                return set(outcomes)
-            await self._apply(connection, failed, cleared)
-            # A failure the end sets aside or clears changes when the
-            # position next comes due, so a release that changes its
-            # failures schedules it after.
-            if released and (failed or cleared):
-                await _schedule_position(
-                    connection, settings, self.consumer_name, self.partition_uuid
-                )
-            if passed:
-                await _delete_passed_tombstones(connection, self.partition_uuid, passed)
-        self.ended.update(ending)
-        self.failed_sources.update(item.source for item in failed)
-        return stale
+                if is_open:
+                    await _schedule_position(
+                        connection,
+                        settings,
+                        self.consumer_name,
+                        self.partition_uuid,
+                        self.kind,
+                    )
+            if is_open:
+                self.ended.update(ending)
+                self.reported.add(succeeded)
+            else:
+                stale = asked
+        if stale:
+            raise JobClaimStaleError(self.consumer_name, self.partition_uuid, stale)
 
-    def _position_values(
-        self,
-        ended: set[UUID],
-        failed: Sequence[_Item],
-        done: Sequence[_Item],
-        cleared: Sequence[int],
-        *,
-        released: bool,
-    ) -> dict[str, object]:
-        """What an end writes to the position: where it moves to, its wait, and, for the end that releases it, its hold and when it next comes due."""
+    async def _end_first_tries(
+        self, connection: AsyncConnection, ending: set[UUID], *, succeeded: bool
+    ) -> bool:
+        """End changes on their first try of a pass, move the position past every ended prefix, and release it once every item has ended; return whether the claim was open."""
         settings = self.settings
-        dialect_name = settings.dialect_name
-        first_seq = self._end_of(_WINDOW, ended)
-        second_seq = self._end_of(_SECOND, ended)
-        values: dict[str, object] = {"first_seq": first_seq, "second_seq": second_seq}
-        failed_sources = self.failed_sources | {item.source for item in failed}
-        # The failed call of a change on its first try slows the position.
-        # A call that succeeded, in a claim with no failed call, ends that.
-        wait: SQLColumnExpression[Any] | None = PositionRow.retry_wait_seconds
-        if any(item.source != _FAILURE for item in failed):
-            wait = _slowed_wait(settings, PositionRow.retry_wait_seconds)
-            values["retry_wait_seconds"] = wait
-        elif done and not failed_sources:
-            wait = None
-            values["retry_wait_seconds"] = None
-        if not released:
-            return values
-        # A later renewal or end of this batch finds the claim closed and
-        # acts on nothing. A failed call for changes on their first try is
-        # followed by the position's wait; a failed retry by none.
-        held_until = None
-        if failed_sources - {_FAILURE} and wait is not None:
-            held_until = case(
-                (wait.is_not(None), _shifted(dialect_name, _now(dialect_name), wait))
+        ended = self.ended | ending
+        held = [item.seq for i, item in self.items.items() if i not in ended]
+        cursor = min(held) - 1 if held else self.window[1]
+        second_passes = self.source == _SECOND
+        values: dict[str, object] = {
+            "second_seq" if second_passes else "first_seq": cursor
+        }
+        if succeeded not in self.reported:
+            values["calls_per_minute"] = _changed_rate(settings, succeeded=succeeded)
+        if not held:
+            values.update(claim_number=None, leased_until=None, claim_reach_seq=None)
+        position = (
+            await connection.execute(
+                update(PositionRow)
+                .where(self._is_open())
+                .values(values)
+                .returning(PositionRow.calls_per_minute)
             )
-        values.update(claim_number=None, claim_reach_seq=None, held_until=held_until)
-        # An end that changes the position's failures schedules it after.
-        if not failed and not cleared:
-            due = _due_time(
-                settings,
-                first_seq=literal(first_seq, BigInteger),
-                second_seq=literal(second_seq, BigInteger),
-            )
-            values["claimable_at"] = (
-                due
-                if held_until is None
-                else _latest_present(dialect_name, due, held_until)
-            )
-        return values
-
-    async def _apply(
-        self,
-        connection: AsyncConnection,
-        failed: Sequence[_Item],
-        cleared: Sequence[int],
-    ) -> None:
-        """Set aside the failed items that were on their first try, make the failed one that was a retry due after its wait, and delete the failures of the `cleared` numbers."""
-        dialect_name = self.settings.dialect_name
-        for second_pass in (False, True):
-            first_tries = sorted(
-                item.seq
-                for item in failed
-                if item.source != _FAILURE and (item.source == _SECOND) == second_pass
-            )
-            for chunk in _chunks(first_tries):
+        ).one_or_none()
+        if position is None:
+            return False
+        seqs = sorted(self.items[i].seq for i in ending)
+        if not succeeded:
+            for chunk in _chunks(seqs):
                 await _set_aside(
                     connection,
-                    dialect_name,
+                    settings.dialect_name,
                     self.consumer_name,
                     self.partition_uuid,
+                    self.kind,
                     changes=ChangeRow.seq.in_(chunk),
-                    second_pass=second_pass,
+                    second_pass=second_passes,
                 )
-        retries = sorted(item.seq for item in failed if item.source == _FAILURE)
-        for chunk in _chunks(retries):
-            # The claim that took the retry lengthened its wait.
-            await connection.execute(
+            lowest = settings.lowest_calls_per_minute
+            if position.calls_per_minute <= lowest < self.calls_per_minute:
+                logger.warning(
+                    "Calls of consumer %r for new %s jobs of partition %s keep "
+                    "failing; each runs by itself, at the lowest rate, until a "
+                    "call succeeds",
+                    self.consumer_name,
+                    self.kind,
+                    self.partition_uuid,
+                )
+        elif second_passes:
+            # A tombstone's second pass covers its first, which may have been
+            # set aside.
+            for chunk in _chunks(seqs):
+                await connection.execute(
+                    delete(FailureRow).where(
+                        _failures_of(
+                            self.consumer_name, self.partition_uuid, self.kind
+                        ),
+                        FailureRow.seq.in_(chunk),
+                    )
+                )
+        if second_passes:
+            # Every second pass the batch has ended, in this call or an
+            # earlier one: the position moves past a tombstone only once those
+            # before it have ended, which may be in a later call than its own.
+            await _delete_passed_tombstones(
+                connection, self.partition_uuid, {self.items[i].seq for i in ended}
+            )
+        return True
+
+    async def _end_retry(self, connection: AsyncConnection, *, succeeded: bool) -> bool:
+        """Delete the failure a retry cleared, and raise the position's rate, or make a failed retry due after its wait; return whether the claim was open."""
+        settings = self.settings
+        dialect_name = settings.dialect_name
+        if not succeeded:
+            failed = await connection.execute(
                 update(FailureRow)
-                .where(
-                    FailureRow.consumer_name == self.consumer_name,
-                    FailureRow.partition_uuid == self.partition_uuid,
-                    FailureRow.seq.in_(chunk),
-                )
+                .where(self._is_open())
                 .values(
+                    claim_number=None,
+                    leased_until=None,
                     claimable_at=_shifted(
                         dialect_name,
                         _now(dialect_name),
                         FailureRow.retry_wait_seconds,
-                    )
+                    ),
                 )
+                .returning(FailureRow.seq)
             )
-        for chunk in _chunks(cleared):
+            return failed.one_or_none() is not None
+        cleared = (
             await connection.execute(
-                delete(FailureRow).where(
-                    FailureRow.consumer_name == self.consumer_name,
-                    FailureRow.partition_uuid == self.partition_uuid,
-                    FailureRow.seq.in_(chunk),
-                )
+                delete(FailureRow)
+                .where(self._is_open())
+                .returning(FailureRow.seq, FailureRow.second_pass)
             )
-
-    def _position(self) -> ColumnElement[bool]:
-        """The batch's position."""
-        return and_(
-            PositionRow.consumer_name == self.consumer_name,
-            PositionRow.partition_uuid == self.partition_uuid,
-        )
-
-    def _holds(self, incarnation_uuid: UUID, outcome: str) -> bool:
-        """Whether the batch holds the incarnation's item for the outcome: unended, and a first pass only for a tombstone's first pass."""
-        item = self.items.get(incarnation_uuid)
-        if item is None or incarnation_uuid in self.ended:
+        ).one_or_none()
+        if cleared is None:
             return False
-        if outcome == _FIRST_PASS_DONE:
-            return item.kind == _DELETE and not item.second_pass
+        await connection.execute(
+            update(PositionRow)
+            .where(
+                _at_position(self.consumer_name, self.partition_uuid, self.kind),
+            )
+            .values(calls_per_minute=_changed_rate(settings, succeeded=True))
+        )
+        if cleared.second_pass:
+            await _delete_passed_tombstones(
+                connection, self.partition_uuid, {cleared.seq}
+            )
         return True
 
-    def _end_of(self, source: str, ended: set[UUID]) -> int:
-        """How far the position may move past its window of `source`: to the window's end once every item of it has ended, else to just before the first item still held."""
-        _, end = self.first_window if source == _WINDOW else self.second_window
-        held = [
-            item.seq
-            for incarnation_uuid, item in self.items.items()
-            if item.source == source and incarnation_uuid not in ended
-        ]
-        return min(held) - 1 if held else end
+    def _is_open(self) -> ColumnElement[bool]:
+        """Match the row that holds the claim while it is open."""
+        if self.source == _FAILURE:
+            [item] = self.items.values()
+            return and_(
+                _failures_of(self.consumer_name, self.partition_uuid, self.kind),
+                FailureRow.seq == item.seq,
+                FailureRow.claim_number == self.number,
+            )
+        return and_(
+            _at_position(self.consumer_name, self.partition_uuid, self.kind),
+            PositionRow.claim_number == self.number,
+        )
 
-    def _raise_if_stale(self, stale: set[UUID]) -> None:
-        """Raise for the items the batch no longer held."""
-        if stale:
-            raise JobClaimStaleError(self.consumer_name, self.partition_uuid, stale)
+
+@dataclass(frozen=True)
+class _SQLAlchemyAddJobBatch(AddJobBatch):
+    """A claim on adds."""
+
+    claim: _Claim = field(repr=False, compare=False)
+
+    @override
+    async def renew(self, *, lease_seconds: int) -> set[UUID]:
+        return await self.claim.renew(lease_seconds=lease_seconds)
+
+    @override
+    async def complete(self, incarnation_uuids: Iterable[UUID]) -> None:
+        await self.claim.end(incarnation_uuids, succeeded=True)
+
+    @override
+    async def fail(self, incarnation_uuids: Iterable[UUID]) -> None:
+        await self.claim.end(incarnation_uuids, succeeded=False)
+
+
+@dataclass(frozen=True)
+class _SQLAlchemyDeleteJobBatch(DeleteJobBatch):
+    """A claim on tombstones."""
+
+    claim: _Claim = field(repr=False, compare=False)
+
+    @override
+    async def complete(self, incarnation_uuids: Iterable[UUID]) -> None:
+        await self.claim.end(incarnation_uuids, succeeded=True)
+
+    @override
+    async def fail(self, incarnation_uuids: Iterable[UUID]) -> None:
+        await self.claim.end(incarnation_uuids, succeeded=False)
 
 
 class _Again:
-    """A claim's outcome when the position it took delivered nothing: the claim released it, and another may be due."""
+    """A claim round that delivered nothing, though another position may have work."""
 
 
 _AGAIN = _Again()
@@ -1357,20 +1471,19 @@ async def _claim_position(
     connection: AsyncConnection,
     settings: _ClaimSettings,
     consumer_name: str,
+    kind: str,
     *,
     limit: int,
     lease_seconds: int,
-) -> "_SQLAlchemyJobBatch | _Again | None":
+) -> "tuple[_Claim, _Taken] | _Again | None":
     """
-    Claim the consumer's position that came due first, and take one kind of work through it.
+    Claim work of one line of the consumer's position of the kind that came due first.
 
     The claim takes the turn of the first due position's partition whose
-    turn is free, passing over the partitions whose turns are taken. It
-    takes whichever has been due the longest of: the position's tombstones
-    due for their second passes, one change set aside whose retry is due,
-    and the next changes past the position. It takes up to `limit` changes,
-    or one from a slowed position. Returns None when no due position's turn
-    is free, and `_AGAIN` when the position delivered nothing.
+    turn is free, passing over the partitions whose turns are taken. Of the
+    position's lines that may start a call, it takes the one that has waited
+    the longest. Returns None when no due position's turn is free, and
+    `_AGAIN` when the position delivered nothing.
     """
     dialect_name = settings.dialect_name
     now = _now(dialect_name)
@@ -1383,6 +1496,7 @@ async def _claim_position(
         .join(PartitionRow, PartitionRow.partition_uuid == PositionRow.partition_uuid)
         .where(
             PositionRow.consumer_name == consumer_name,
+            PositionRow.kind == kind,
             PositionRow.claimable_at <= now,
         )
         .order_by(PositionRow.claimable_at)
@@ -1404,104 +1518,117 @@ async def _claim_position(
     ).one_or_none()
     if turn is None:
         return None
-    partition_uuid, claim_number = turn.partition_uuid, turn.last_claim
-    at_position = and_(
-        PositionRow.consumer_name == consumer_name,
-        PositionRow.partition_uuid == partition_uuid,
+    partition_uuid, number = turn.partition_uuid, turn.last_claim
+    at_position = _at_position(consumer_name, partition_uuid, kind)
+    retries_in_flight = (
+        select(func.count())
+        .select_from(FailureRow)
+        .where(
+            _failures_of(consumer_name, partition_uuid, kind),
+            FailureRow.leased_until > now,
+        )
+        .scalar_subquery()
     )
     # The turn keeps the position as this reads it until the transaction
-    # ends. The position is read only if it is still due: another claim may
-    # have taken it before this one took the turn.
+    # ends. It is found by its key alone, and whether it is due is a column: a
+    # condition on the due time would let a plan read the consumer's due
+    # positions instead.
     position = (
         await connection.execute(
             select(
                 PositionRow.first_seq,
                 PositionRow.second_seq,
                 PositionRow.head_seq,
+                PositionRow.calls_per_minute,
+                PositionRow.called_at,
+                PositionRow.retried_at,
                 PositionRow.claim_number,
                 PositionRow.claim_reach_seq,
-                PositionRow.retry_wait_seconds,
-            ).where(at_position, PositionRow.claimable_at <= now)
+                (PositionRow.claimable_at <= now).label("due"),
+                _is_by(now, PositionRow.leased_until).label("lease_passed"),
+                _is_by(now, _paced(dialect_name, PositionRow.called_at)).label(
+                    "may_call"
+                ),
+                and_(
+                    _is_by(now, _paced(dialect_name, PositionRow.retried_at)),
+                    retries_in_flight < settings.max_retries_in_flight,
+                ).label("may_retry"),
+            ).where(at_position)
         )
     ).one_or_none()
-    if position is None:
+    # Another claim may have taken the position's work before this one took
+    # the turn.
+    if position is None or not position.due:
         return _AGAIN
-    if position.claim_number is not None:
+    if position.claim_number is not None and position.lease_passed:
         await _fail_open_claim(
-            connection, settings, consumer_name, partition_uuid, position
+            connection, settings, consumer_name, partition_uuid, kind, position
         )
         return _AGAIN
-    first_seq, second_seq = position.first_seq, position.second_seq
-    if position.retry_wait_seconds is not None:
+    if position.calls_per_minute <= settings.lowest_calls_per_minute:
         limit = 1
-
     taken = _take(
         await _read_changes(
             connection,
             settings,
             consumer_name,
             partition_uuid,
-            first_seq=first_seq,
-            second_seq=second_seq,
-            head_seq=position.head_seq,
+            kind,
+            position,
             limit=limit,
         ),
-        first_seq=first_seq,
-        second_seq=second_seq,
-        head_seq=position.head_seq,
+        position,
         limit=limit,
     )
-    if taken.source is None:
-        await _release_unclaimed(
-            connection,
-            settings,
-            consumer_name,
-            partition_uuid,
-            first_seq=taken.first_end,
-            second_seq=taken.second_end,
-        )
-        return _AGAIN
-    attempt = 1
-    reach = None
+    values: dict[str, object] = {}
+    if taken.reached_head:
+        # Past the numbers whose changes are gone.
+        values["first_seq"] = position.head_seq
     if taken.source == _FAILURE:
-        attempt = await _retry_failure(
+        attempt = await _lease_failure(
             connection,
             settings,
             consumer_name,
             partition_uuid,
+            kind,
             seq=taken.rows[0].seq,
+            number=number,
             lease_seconds=lease_seconds,
         )
-    elif taken.source == _WINDOW:
-        reach = taken.first_end
-    else:
-        reach = taken.second_end
-    leased_until = _shifted(dialect_name, now, lease_seconds)
-    await connection.execute(
-        update(PositionRow)
-        .where(at_position)
-        .values(
-            claim_number=claim_number,
-            claim_reach_seq=reach,
-            held_until=leased_until,
-            claimable_at=leased_until,
+        taken = taken._replace(attempt=attempt)
+        values["retried_at"] = now
+    elif taken.source is not None:
+        values.update(
+            called_at=now,
+            claim_number=number,
+            leased_until=_shifted(dialect_name, now, lease_seconds),
+            claim_reach_seq=taken.end,
         )
+    if values:
+        await connection.execute(update(PositionRow).where(at_position).values(values))
+    await _schedule_position(connection, settings, consumer_name, partition_uuid, kind)
+    if taken.source is None:
+        return _AGAIN
+    return (
+        _Claim(
+            settings=settings,
+            consumer_name=consumer_name,
+            partition_uuid=partition_uuid,
+            kind=kind,
+            number=number,
+            source=taken.source,
+            window=(taken.start, taken.end),
+            calls_per_minute=position.calls_per_minute,
+            items={
+                row.incarnation_uuid: _Item(
+                    seq=row.seq,
+                    second_pass=taken.source == _SECOND or bool(row.second_pass),
+                )
+                for row in taken.rows
+            },
+        ),
+        taken,
     )
-    return _batch(
-        settings,
-        consumer_name,
-        partition_uuid,
-        claim_number=claim_number,
-        attempt=attempt,
-        first_window=(first_seq, taken.first_end),
-        second_window=(second_seq, taken.second_end),
-        taken=taken,
-    )
-
-
-_SECOND_CANDIDATE = "second"
-_FAILURE_CANDIDATE = "failure"
-_WINDOW_CANDIDATE = "window"
 
 
 async def _read_changes(
@@ -1509,130 +1636,112 @@ async def _read_changes(
     settings: _ClaimSettings,
     consumer_name: str,
     partition_uuid: UUID,
+    kind: str,
+    position: Row,
     *,
-    first_seq: int,
-    second_seq: int,
-    head_seq: int,
     limit: int,
 ) -> Sequence[Row]:
     """
-    Read, in one statement, what a claim of a position may take: its tombstones past its second passes and not past its first, its change set aside that came due first, and the next changes past it, each add with its ingot.
+    Read, in one statement, what the position's lines may deliver, each add with its ingot.
 
-    Each part is the next rows of one index: up to `limit` and one more
-    tombstones in number order, each marked whether the second-pass delay
-    has passed since its deletion; the one due failure; and up to `limit`
-    changes past the position in number order. Each row carries the time its
-    work came due. A tombstone at or below the position's second passes was
-    written before the consumer registered, and the position is owed no pass
-    of it. Each change's ingot is found by the incarnation alone.
+    The line of next changes, where it may start a call, offers the
+    tombstones due for their second passes and the next changes of the kind,
+    up to `limit` of each in number order. The line of failures, where it may,
+    offers the one that came due first. Each row carries the time its work
+    came due. Each change's ingot is found by the incarnation alone.
     """
     dialect_name = settings.dialect_name
     now = _now(dialect_name)
 
     def change(
-        source: str, *extra: SQLColumnExpression[Any]
-    ) -> list[SQLColumnExpression[Any]]:
-        return [
+        source: str, due_since: SQLColumnExpression[Any], *, due: ColumnElement[bool]
+    ) -> Select:
+        return select(
             literal(source, String).label("source"),
             ChangeRow.seq,
             ChangeRow.kind,
             ChangeRow.incarnation_uuid,
-            *extra,
-        ]
+            literal(None, Boolean).label("second_pass"),
+            due_since.label("due_since"),
+            due.label("due"),
+        ).where(
+            ChangeRow.partition_uuid == partition_uuid,
+            _kind_is(ChangeRow.kind, kind),
+        )
 
-    no_failure = (
-        literal(None, Boolean).label("second_pass"),
-        literal(None, Integer).label("attempts"),
-    )
-    not_due = literal(None, Boolean).label("due")
-    parts = []
-    if first_seq > second_seq:
-        second_pass_due_at = _shifted(
-            dialect_name, ChangeRow.changed_at, settings.second_pass_delay_seconds
-        )
-        parts.append(
-            select(
-                *change(
-                    _SECOND_CANDIDATE,
-                    *no_failure,
-                    case((second_pass_due_at <= now, True), else_=False).label("due"),
-                    second_pass_due_at.label("due_since"),
+    parts: list[Select] = []
+    if position.claim_number is None and position.may_call:
+        if kind == _DELETE and position.first_seq > position.second_seq:
+            due_at = _shifted(
+                dialect_name, ChangeRow.changed_at, settings.second_pass_delay_seconds
+            )
+            # The tombstones' times follow their numbers, so those due are
+            # the first ones past the position's second passes. Whether each
+            # is due is a column: as a condition it would have the read go on
+            # through every tombstone that is not.
+            parts.append(
+                change(_SECOND, due_at, due=due_at <= now)
+                .where(
+                    ChangeRow.seq > position.second_seq,
+                    ChangeRow.seq <= position.first_seq,
                 )
+                .order_by(ChangeRow.seq)
+                .limit(limit)
+            )
+        if position.head_seq > position.first_seq:
+            parts.append(
+                change(_WINDOW, ChangeRow.changed_at, due=true())
+                .where(ChangeRow.seq > position.first_seq)
+                .order_by(ChangeRow.seq)
+                .limit(limit)
+            )
+    if position.may_retry:
+        # The failure that came due first, and its change, found by its
+        # number: on PostgreSQL in a subquery of its own, where the planner
+        # chooses a plan for that one change.
+        failure = (
+            select(
+                FailureRow.partition_uuid,
+                FailureRow.seq,
+                FailureRow.second_pass,
+                FailureRow.claimable_at,
             )
             .where(
-                ChangeRow.partition_uuid == partition_uuid,
-                _kind_is(ChangeRow.kind, _DELETE),
-                ChangeRow.seq > second_seq,
-                ChangeRow.seq <= first_seq,
+                _failures_of(consumer_name, partition_uuid, kind),
+                FailureRow.claimable_at <= now,
             )
-            .order_by(ChangeRow.seq)
-            .limit(limit + 1)
+            .order_by(FailureRow.claimable_at, FailureRow.seq)
+            .limit(1)
+            .subquery("failure")
         )
-    # The failure that came due first, and its change, found by its number:
-    # on PostgreSQL in a subquery of its own, where the planner chooses a
-    # plan for that one change.
-    due_failure = (
-        select(
-            FailureRow.partition_uuid,
-            FailureRow.seq,
-            FailureRow.second_pass,
-            FailureRow.attempts,
-            FailureRow.claimable_at,
+        of_failure = and_(
+            ChangeRow.partition_uuid == failure.c.partition_uuid,
+            ChangeRow.seq == failure.c.seq,
         )
-        .where(
-            FailureRow.consumer_name == consumer_name,
-            FailureRow.partition_uuid == partition_uuid,
-            FailureRow.claimable_at <= now,
-        )
-        .order_by(FailureRow.claimable_at, FailureRow.seq)
-        .limit(1)
-        .subquery("due_failure")
-    )
-    of_failure = and_(
-        ChangeRow.partition_uuid == due_failure.c.partition_uuid,
-        ChangeRow.seq == due_failure.c.seq,
-    )
-    failed_columns: Sequence[SQLColumnExpression[Any]]
-    if dialect_name == "sqlite":
-        failed_columns = (ChangeRow.seq, ChangeRow.kind, ChangeRow.incarnation_uuid)
-        failure_source = due_failure.join(ChangeRow, of_failure)
-    else:
-        failed = (
-            select(ChangeRow.seq, ChangeRow.kind, ChangeRow.incarnation_uuid)
-            .where(of_failure)
-            .offset(literal_column("0"))
-            .lateral("failed_change")
-        )
-        failed_columns = (failed.c.seq, failed.c.kind, failed.c.incarnation_uuid)
-        failure_source = due_failure.join(failed, true())
-    parts.append(
-        select(
-            literal(_FAILURE_CANDIDATE, String).label("source"),
-            *failed_columns,
-            due_failure.c.second_pass,
-            due_failure.c.attempts,
-            not_due,
-            due_failure.c.claimable_at.label("due_since"),
-        ).select_from(failure_source)
-    )
-    if head_seq > first_seq:
+        columns: Sequence[SQLColumnExpression[Any]]
+        if dialect_name == "sqlite":
+            columns = (ChangeRow.seq, ChangeRow.kind, ChangeRow.incarnation_uuid)
+            source = failure.join(ChangeRow, of_failure)
+        else:
+            failed = (
+                select(ChangeRow.seq, ChangeRow.kind, ChangeRow.incarnation_uuid)
+                .where(of_failure)
+                .offset(literal_column("0"))
+                .lateral("failed_change")
+            )
+            columns = (failed.c.seq, failed.c.kind, failed.c.incarnation_uuid)
+            source = failure.join(failed, true())
         parts.append(
             select(
-                *change(
-                    _WINDOW_CANDIDATE,
-                    *no_failure,
-                    not_due,
-                    ChangeRow.changed_at.label("due_since"),
-                )
-            )
-            .where(
-                ChangeRow.partition_uuid == partition_uuid,
-                ChangeRow.seq > first_seq,
-                ~and_(_kind_is(ChangeRow.kind, _DELETE), ChangeRow.seq <= second_seq),
-            )
-            .order_by(ChangeRow.seq)
-            .limit(limit)
+                literal(_FAILURE, String).label("source"),
+                *columns,
+                failure.c.second_pass,
+                failure.c.claimable_at.label("due_since"),
+                true().label("due"),
+            ).select_from(source)
         )
+    if not parts:
+        return []
     # Each part keeps its own order and limit inside a subquery.
     changes = union_all(*(select(part.subquery()) for part in parts)).subquery(
         "changes"
@@ -1662,177 +1771,100 @@ async def _read_changes(
             .lateral("ingot")
         )
         statement = select(changes, ingot).select_from(changes.outerjoin(ingot, true()))
-    return (await connection.execute(statement)).all()
+    return [row for row in await connection.execute(statement) if row.due]
 
 
 class _Taken(NamedTuple):
-    """The work a claim takes, and how far its position may move once the batch ends it."""
+    """The work a claim takes."""
 
-    # Where the rows are taken from: the tombstones due for their second
-    # passes (_SECOND), the position's failures (_FAILURE), or the log past
-    # the position (_WINDOW). None when nothing is due.
+    # None when nothing is due.
     source: str | None
     rows: list[Row]
-    first_end: int
-    second_end: int
+    # The numbers the rows were read from: (start, end].
+    start: int
+    end: int
+    # Whether no change of the kind is left past the position.
+    reached_head: bool
+    attempt: int = 1
 
 
-def _take(
-    rows: Sequence[Row],
-    *,
-    first_seq: int,
-    second_seq: int,
-    head_seq: int,
-    limit: int,
-) -> _Taken:
+def _take(rows: Sequence[Row], position: Row, *, limit: int) -> _Taken:
     """
-    Choose one kind of the work a claim read, whichever came due first: up to `limit` due second passes, or the one due failure, or up to `limit` changes past the position.
+    Choose one of the kinds of work a claim read: the one that has waited the longest, since it came due or since its line's last claim.
 
-    The tombstones' times follow their numbers, so the due second passes end
-    at the first that is not, and a claim of them may move the position's
-    second passes up to just before it. A claim of the changes past the
-    position may move its first passes to the last one it takes, or to the
-    partition's latest number when it takes every change left. A position
-    with no tombstone left to pass, or no change left past it, moves past
-    the numbers whose changes are gone, whatever the claim takes.
+    Counting from the line's last claim has the two lines take turns while
+    both have work. Among equals a second pass comes first, and then a
+    failure.
     """
     by_source: dict[str, list[Row]] = {}
     for row in sorted(rows, key=lambda row: row.seq):
         by_source.setdefault(row.source, []).append(row)
-    candidates = by_source.get(_SECOND_CANDIDATE, [])
-    second_rows: list[Row] = []
-    second_end = second_seq
-    for row in candidates:
-        if not row.due:
-            second_end = row.seq - 1
-            break
-        if len(second_rows) == limit:
-            second_end = second_rows[-1].seq
-            break
-        second_rows.append(row)
-    else:
-        second_end = first_seq if len(candidates) <= limit else second_rows[-1].seq
-    # A due second pass covers the failed first pass of its tombstone.
-    covered = {row.seq for row in second_rows}
-    failure_rows = [
-        row for row in by_source.get(_FAILURE_CANDIDATE, []) if row.seq not in covered
-    ]
-    window_rows = by_source.get(_WINDOW_CANDIDATE, [])
-    # The earliest due time first; among equals, a second pass before a
-    # retry before the next changes.
-    choices = [
-        (rows_of[0].due_since, rank, source, rows_of)
-        for rank, (source, rows_of) in enumerate(
-            ((_SECOND, second_rows), (_FAILURE, failure_rows), (_WINDOW, window_rows))
-        )
-        if rows_of
-    ]
-    source, taken_rows = None, []
-    if choices:
-        _, _, source, taken_rows = min(choices, key=lambda choice: choice[:2])
-    if source != _SECOND:
-        # Up to just before the first tombstone still owed a second pass.
-        second_end = candidates[0].seq - 1 if candidates else first_seq
-    if len(window_rows) < limit and source in (_WINDOW, None):
-        # The read found fewer than its limit, so nothing is left past the
-        # changes the claim takes.
-        first_end = head_seq
-    elif source == _WINDOW:
-        first_end = window_rows[-1].seq
-    else:
-        first_end = first_seq
-    return _Taken(
-        source=source,
-        rows=taken_rows,
-        first_end=first_end,
-        second_end=max(second_seq, second_end),
+    reached_head = (
+        position.claim_number is None and position.may_call and _WINDOW not in by_source
     )
+    if not by_source:
+        return _Taken(None, [], 0, 0, reached_head)
+
+    def waiting_since(source: str) -> datetime:
+        due_since = by_source[source][0].due_since
+        last = position.retried_at if source == _FAILURE else position.called_at
+        return due_since if last is None else max(due_since, last)
+
+    source = min(
+        (source for source in (_SECOND, _FAILURE, _WINDOW) if source in by_source),
+        key=waiting_since,
+    )
+    read = by_source[source]
+    taken = read[:limit]
+    if source == _SECOND:
+        start, end = position.second_seq, taken[-1].seq
+    elif source == _WINDOW:
+        # A read short of its limit found every change left, so the claim
+        # reaches the kind's latest number.
+        start = position.first_seq
+        end = taken[-1].seq if len(read) >= limit else position.head_seq
+    else:
+        start = end = 0
+    return _Taken(source, taken, start, end, reached_head)
 
 
-async def _retry_failure(
+async def _lease_failure(
     connection: AsyncConnection,
     settings: _ClaimSettings,
     consumer_name: str,
     partition_uuid: UUID,
+    kind: str,
     *,
     seq: int,
+    number: int,
     lease_seconds: int,
 ) -> int:
-    """Count a claim's attempt on the failure it retries and lengthen the failure's wait, which leaves it due after the lease and the wait if the claim never ends; return its attempts."""
+    """
+    Lease a failure to the claim of the number, and count the claim's attempt and lengthen the failure's wait; return its attempts.
+
+    The failure comes due again the wait after the lease, for a claim that
+    never ends.
+    """
     dialect_name = settings.dialect_name
+    now = _now(dialect_name)
     wait = _lengthened_wait(settings, FailureRow.retry_wait_seconds)
     return (
         await connection.execute(
             update(FailureRow)
             .where(
-                FailureRow.consumer_name == consumer_name,
-                FailureRow.partition_uuid == partition_uuid,
+                _failures_of(consumer_name, partition_uuid, kind),
                 FailureRow.seq == seq,
             )
             .values(
                 attempts=FailureRow.attempts + 1,
                 retry_wait_seconds=wait,
-                claimable_at=_shifted(
-                    dialect_name, _now(dialect_name), lease_seconds + wait
-                ),
+                claimable_at=_shifted(dialect_name, now, lease_seconds + wait),
+                claim_number=number,
+                leased_until=_shifted(dialect_name, now, lease_seconds),
             )
             .returning(FailureRow.attempts)
         )
     ).scalar_one()
-
-
-def _batch(
-    settings: _ClaimSettings,
-    consumer_name: str,
-    partition_uuid: UUID,
-    *,
-    claim_number: int,
-    attempt: int,
-    first_window: tuple[int, int],
-    second_window: tuple[int, int],
-    taken: _Taken,
-) -> _SQLAlchemyJobBatch:
-    """Build a claim's batch from the work it took, each job on the attempt given."""
-    assert taken.source is not None
-    items: dict[UUID, _Item] = {}
-    records: list[IngotRecord] = []
-    record_attempts: dict[UUID, int] = {}
-    delete_jobs: list[DeleteJob] = []
-    for row in taken.rows:
-        second_pass = row.kind == _DELETE and (
-            taken.source == _SECOND
-            or (taken.source == _FAILURE and bool(row.second_pass))
-        )
-        items[row.incarnation_uuid] = _Item(
-            source=taken.source,
-            seq=row.seq,
-            kind=row.kind,
-            second_pass=second_pass,
-            attempt=attempt,
-        )
-        if row.kind == _ADD:
-            records.append(_record_from_row(row))
-            record_attempts[row.incarnation_uuid] = attempt
-        else:
-            delete_jobs.append(
-                DeleteJob(
-                    incarnation_uuid=row.incarnation_uuid,
-                    second_pass=second_pass,
-                    attempt=attempt,
-                )
-            )
-    return _SQLAlchemyJobBatch(
-        partition_uuid=partition_uuid,
-        records=records,
-        attempts=record_attempts,
-        delete_jobs=delete_jobs,
-        consumer_name=consumer_name,
-        claim_number=claim_number,
-        settings=settings,
-        first_window=first_window,
-        second_window=second_window,
-        items=items,
-    )
 
 
 async def _fail_open_claim(
@@ -1840,108 +1872,195 @@ async def _fail_open_claim(
     settings: _ClaimSettings,
     consumer_name: str,
     partition_uuid: UUID,
+    kind: str,
     position: Row,
 ) -> None:
     """
-    Fail a claim that never ended: set aside the changes on their first try that it still held, and release its position past them.
+    Fail a claim on a position that never ended, as a failed call: set aside the changes it still held, move the position past them, and halve its rate.
 
-    The claim's lease has passed with the claim open: its worker died, or
-    ran past the lease. A claim of changes on their first try slows the
-    position and is followed by its wait. A claim of a change set aside
-    lengthened that change's wait when it took it.
+    The claim's lease has passed with the claim open: its worker died, or ran
+    past the lease.
     """
-    dialect_name = settings.dialect_name
-    first_seq, second_seq = position.first_seq, position.second_seq
     reach = position.claim_reach_seq
-    held_until: ColumnElement[Any] | None = None
-    values: dict[str, object] = {}
-    if reach is not None:
-        second_passes = reach <= first_seq
-        if second_passes:
-            held = and_(
-                _kind_is(ChangeRow.kind, _DELETE),
-                ChangeRow.seq > second_seq,
-                ChangeRow.seq <= reach,
-            )
-            second_seq = reach
-        else:
-            held = and_(
-                ChangeRow.seq > first_seq,
-                ChangeRow.seq <= reach,
-                ~and_(_kind_is(ChangeRow.kind, _DELETE), ChangeRow.seq <= second_seq),
-            )
-            first_seq = reach
-        await _set_aside(
-            connection,
-            dialect_name,
-            consumer_name,
-            partition_uuid,
-            changes=held,
-            second_pass=second_passes,
-        )
-        wait = _slowed_wait(settings, PositionRow.retry_wait_seconds)
-        held_until = _shifted(dialect_name, _now(dialect_name), wait)
-        values.update(
-            first_seq=first_seq, second_seq=second_seq, retry_wait_seconds=wait
-        )
-    due = _due_time(
-        settings,
-        first_seq=literal(first_seq, BigInteger),
-        second_seq=literal(second_seq, BigInteger),
+    second_passes = kind == _DELETE and reach <= position.first_seq
+    cursor, passed = (
+        ("second_seq", position.second_seq)
+        if second_passes
+        else ("first_seq", position.first_seq)
     )
     await connection.execute(
         update(PositionRow)
-        .where(
-            PositionRow.consumer_name == consumer_name,
-            PositionRow.partition_uuid == partition_uuid,
-        )
+        .where(_at_position(consumer_name, partition_uuid, kind))
         .values(
-            **values,
-            claim_number=None,
-            claim_reach_seq=None,
-            held_until=held_until,
-            claimable_at=(
-                due
-                if held_until is None
-                else _latest_present(dialect_name, due, held_until)
-            ),
+            {
+                cursor: reach,
+                "calls_per_minute": _changed_rate(settings, succeeded=False),
+                "claim_number": None,
+                "leased_until": None,
+                "claim_reach_seq": None,
+            }
         )
     )
-    logger.warning(
-        "A claim of consumer %r in partition %s never ended; each change it "
-        "held is retried by itself.",
+    await _set_aside(
+        connection,
+        settings.dialect_name,
         consumer_name,
+        partition_uuid,
+        kind,
+        changes=and_(ChangeRow.seq > passed, ChangeRow.seq <= reach),
+        second_pass=second_passes,
+    )
+    await _schedule_position(connection, settings, consumer_name, partition_uuid, kind)
+    logger.warning(
+        "A claim of consumer %r on new %s jobs of partition %s never ended; each "
+        "job it held is retried by itself",
+        consumer_name,
+        kind,
         partition_uuid,
     )
 
 
-async def _release_unclaimed(
+async def _schedule_position(
     connection: AsyncConnection,
     settings: _ClaimSettings,
     consumer_name: str,
     partition_uuid: UUID,
-    *,
-    first_seq: int,
-    second_seq: int,
+    kind: str,
 ) -> None:
-    """Move a due position with nothing to deliver to the numbers given, and set when it next comes due."""
+    """
+    Set when the position next comes due, from its row and its failures as they stand.
+
+    Every transaction that changes either does this last. Work that is
+    already due counts as due now, so the position takes its place behind
+    those that came due before.
+    """
+    dialect_name = settings.dialect_name
+    now = _now(dialect_name)
+    may_call_at = _paced(dialect_name, PositionRow.called_at)
+    next_times: list[ColumnElement[Any]] = [
+        case(
+            (
+                PositionRow.first_seq < PositionRow.head_seq,
+                _latest_present(dialect_name, now, may_call_at),
+            )
+        )
+    ]
+    if kind == _DELETE:
+        next_times.append(
+            select(
+                _latest_present(
+                    dialect_name,
+                    _shifted(
+                        dialect_name,
+                        ChangeRow.changed_at,
+                        settings.second_pass_delay_seconds,
+                    ),
+                    now,
+                    may_call_at,
+                )
+            )
+            .where(
+                ChangeRow.partition_uuid == partition_uuid,
+                _kind_is(ChangeRow.kind, _DELETE),
+                ChangeRow.seq > PositionRow.second_seq,
+                ChangeRow.seq <= PositionRow.first_seq,
+            )
+            .order_by(ChangeRow.seq)
+            .limit(1)
+            .scalar_subquery()
+        )
+    # While a claim of next changes is open, its line comes due at the end of
+    # the lease, for the claim that then fails it.
+    next_changes_at = case(
+        (PositionRow.claim_number.is_not(None), PositionRow.leased_until),
+        else_=_least_present(dialect_name, *next_times),
+    )
+    # With as many failures leased as may be, the line comes due when the
+    # first lease ends.
+    leased = FailureRow.leased_until > now
+    retry_at = (
+        select(
+            _latest_present(
+                dialect_name,
+                case(
+                    (
+                        func.count().filter(leased) >= settings.max_retries_in_flight,
+                        func.min(FailureRow.leased_until).filter(leased),
+                    ),
+                    else_=func.min(FailureRow.claimable_at),
+                ),
+                now,
+                _paced(dialect_name, PositionRow.retried_at),
+            )
+        )
+        .where(_failures_of(consumer_name, partition_uuid, kind))
+        .having(func.count() > 0)
+        .scalar_subquery()
+    )
     await connection.execute(
         update(PositionRow)
-        .where(
-            PositionRow.consumer_name == consumer_name,
-            PositionRow.partition_uuid == partition_uuid,
-        )
-        .values(
-            first_seq=first_seq,
-            second_seq=second_seq,
-            held_until=None,
-            claimable_at=_due_time(
-                settings,
-                first_seq=literal(first_seq, BigInteger),
-                second_seq=literal(second_seq, BigInteger),
-            ),
-        )
+        .where(_at_position(consumer_name, partition_uuid, kind))
+        .values(claimable_at=_least_present(dialect_name, next_changes_at, retry_at))
     )
+
+
+def _at_position(
+    consumer_name: str, partition_uuid: UUID, kind: str
+) -> ColumnElement[bool]:
+    """Match the position of the key."""
+    return and_(
+        PositionRow.consumer_name == consumer_name,
+        PositionRow.partition_uuid == partition_uuid,
+        PositionRow.kind == kind,
+    )
+
+
+def _failures_of(
+    consumer_name: str, partition_uuid: UUID, kind: str
+) -> ColumnElement[bool]:
+    """
+    Match the failures of the position of the key.
+
+    The key is given as values: matched to a position's columns instead, it
+    would leave the planner to estimate the failures of an average position,
+    and to read the whole table where one position holds most of it.
+    """
+    return and_(
+        FailureRow.consumer_name == consumer_name,
+        FailureRow.partition_uuid == partition_uuid,
+        FailureRow.kind == kind,
+    )
+
+
+def _is_by(
+    now: ColumnElement[datetime], at: SQLColumnExpression[Any]
+) -> ColumnElement[bool]:
+    """Whether a time has come, as no time has."""
+    return func.coalesce(at <= now, true(), type_=Boolean())
+
+
+def _paced(
+    dialect_name: str, began_at: InstrumentedAttribute[datetime | None]
+) -> ColumnElement[datetime]:
+    """When a line whose latest claim began at `began_at` may start its next call, at its position's rate; NULL before its first."""
+    return _shifted(
+        dialect_name, began_at, literal(60.0, Float) / PositionRow.calls_per_minute
+    )
+
+
+def _changed_rate(settings: _ClaimSettings, *, succeeded: bool) -> ColumnElement[int]:
+    """A position's rate after a call, computed by the database: a success adds to it, and a failed call for next changes halves it, between the store's lowest and highest."""
+    is_sqlite = settings.dialect_name == "sqlite"
+    larger = func.max if is_sqlite else func.greatest
+    smaller = func.min if is_sqlite else func.least
+    rate = PositionRow.calls_per_minute
+    if succeeded:
+        return smaller(
+            settings.highest_calls_per_minute,
+            rate + settings.calls_per_minute_per_success,
+            type_=Integer(),
+        )
+    return larger(settings.lowest_calls_per_minute, rate // 2, type_=Integer())
 
 
 async def _take_turn(connection: AsyncConnection, partition_uuid: UUID) -> Row | None:
@@ -1965,134 +2084,70 @@ async def _take_turn(connection: AsyncConnection, partition_uuid: UUID) -> Row |
 
 
 async def _tell_positions(
-    connection: AsyncConnection, partition_uuid: UUID, *, head_seq: int
+    connection: AsyncConnection,
+    settings: _ClaimSettings,
+    partition_uuid: UUID,
+    kind: str,
+    *,
+    previous_seq: int,
+    head_seq: int,
 ) -> None:
     """
-    Tell each registered consumer's position in the partition the partition's latest number, creating the positions the partition lacks.
+    Tell each registered consumer's position of the kind the number of the partition's latest change of it, creating the positions the partition lacks.
 
-    A position comes due now, or once it is no longer held: at the end of
-    its open claim's lease, or of its wait after a failed call.
+    A position the partition lacks starts after `previous_seq`, the
+    partition's latest number before the changes told of: a consumer without
+    one is owed no earlier change of the kind. A position comes due as soon
+    as its line of next changes may start a call.
     """
-    dialect_name = connection.dialect.name
+    dialect_name = settings.dialect_name
     now = _now(dialect_name)
     dialect_insert = sqlite_insert if dialect_name == "sqlite" else postgresql_insert
     statement = dialect_insert(PositionRow).from_select(
         [
             PositionRow.consumer_name,
             PositionRow.partition_uuid,
+            PositionRow.kind,
             PositionRow.first_seq,
             PositionRow.second_seq,
             PositionRow.head_seq,
+            PositionRow.calls_per_minute,
             PositionRow.claimable_at,
         ],
         # The WHERE keeps SQLite from reading ON CONFLICT as a join's ON.
         select(
             ConsumerRow.consumer_name,
             literal(partition_uuid, Uuid),
-            literal(0, BigInteger),
-            literal(0, BigInteger),
+            literal(kind, String),
+            literal(previous_seq, BigInteger),
+            literal(previous_seq if kind == _DELETE else None, BigInteger),
             literal(head_seq, BigInteger),
+            literal(settings.highest_calls_per_minute, Integer),
             now,
         ).where(true()),
     )
-    free_at = _latest_present(dialect_name, PositionRow.held_until, now)
+    may_call_at = _latest_present(
+        dialect_name,
+        now,
+        case(
+            (PositionRow.claim_number.is_not(None), PositionRow.leased_until),
+            else_=_paced(dialect_name, PositionRow.called_at),
+        ),
+    )
     await connection.execute(
         statement.on_conflict_do_update(
-            index_elements=[PositionRow.consumer_name, PositionRow.partition_uuid],
+            index_elements=[
+                PositionRow.consumer_name,
+                PositionRow.partition_uuid,
+                PositionRow.kind,
+            ],
             set_={
                 "head_seq": statement.excluded.head_seq,
-                "claimable_at": _least(
-                    dialect_name,
-                    func.coalesce(PositionRow.claimable_at, free_at),
-                    free_at,
+                "claimable_at": _least_present(
+                    dialect_name, PositionRow.claimable_at, may_call_at
                 ),
             },
         )
-    )
-
-
-async def _schedule_position(
-    connection: AsyncConnection,
-    settings: _ClaimSettings,
-    consumer_name: str,
-    partition_uuid: UUID,
-) -> None:
-    """Set a released position's due time from its numbers, its failures, and its hold as they stand."""
-    await connection.execute(
-        update(PositionRow)
-        .where(
-            PositionRow.consumer_name == consumer_name,
-            PositionRow.partition_uuid == partition_uuid,
-        )
-        .values(
-            claimable_at=_latest_present(
-                settings.dialect_name,
-                _due_time(
-                    settings,
-                    first_seq=PositionRow.first_seq,
-                    second_seq=PositionRow.second_seq,
-                ),
-                PositionRow.held_until,
-            )
-        )
-    )
-
-
-def _due_time(
-    settings: _ClaimSettings,
-    *,
-    first_seq: SQLColumnExpression[int],
-    second_seq: SQLColumnExpression[int],
-) -> ColumnElement[Any]:
-    """
-    When a position released now next comes due, at the numbers given, or none if no work waits.
-
-    It is the earliest of its work's due times: now if changes wait past
-    its first passes, else when its next second pass or its next failure
-    comes due. Work that is already due counts as due now, so a released
-    position takes its place behind the positions that came due before its
-    release.
-    """
-    dialect_name = settings.dialect_name
-    now = _now(dialect_name)
-    later = func.max if dialect_name == "sqlite" else func.greatest
-    next_tombstone_at = (
-        select(
-            later(
-                _shifted(
-                    dialect_name,
-                    ChangeRow.changed_at,
-                    settings.second_pass_delay_seconds,
-                ),
-                now,
-                type_=DateTime(timezone=True),
-            )
-        )
-        .where(
-            ChangeRow.partition_uuid == PositionRow.partition_uuid,
-            _kind_is(ChangeRow.kind, _DELETE),
-            ChangeRow.seq > second_seq,
-            ChangeRow.seq <= first_seq,
-        )
-        .order_by(ChangeRow.seq)
-        .limit(1)
-        .scalar_subquery()
-    )
-    next_failure_at = (
-        select(later(FailureRow.claimable_at, now, type_=DateTime(timezone=True)))
-        .where(
-            FailureRow.consumer_name == PositionRow.consumer_name,
-            FailureRow.partition_uuid == PositionRow.partition_uuid,
-        )
-        .order_by(FailureRow.claimable_at, FailureRow.seq)
-        .limit(1)
-        .scalar_subquery()
-    )
-    return _least_present(
-        dialect_name,
-        case((first_seq < PositionRow.head_seq, now)),
-        next_tombstone_at,
-        next_failure_at,
     )
 
 
@@ -2101,12 +2156,13 @@ async def _set_aside(
     dialect_name: str,
     consumer_name: str,
     partition_uuid: UUID,
+    kind: str,
     *,
     changes: ColumnElement[bool],
     second_pass: bool,
 ) -> None:
     """
-    Set aside, for the consumer, the partition's changes that `changes` selects, each over any failure the consumer had set aside for it, with its first retry due now.
+    Set aside, for the consumer, the partition's changes of the kind that `changes` selects, each over any failure the consumer had set aside for it, with its first retry due now.
 
     A change the partition no longer holds is not set aside. The partition's
     turn keeps a change from being deleted between the read and the write.
@@ -2116,34 +2172,43 @@ async def _set_aside(
         [
             FailureRow.consumer_name,
             FailureRow.partition_uuid,
+            FailureRow.kind,
             FailureRow.seq,
             FailureRow.second_pass,
             FailureRow.attempts,
-            FailureRow.claimable_at,
             FailureRow.retry_wait_seconds,
+            FailureRow.claimable_at,
         ],
         select(
             literal(consumer_name, String(_CONSUMER_NAME_MAX_BYTES)),
             ChangeRow.partition_uuid,
+            ChangeRow.kind,
             ChangeRow.seq,
             literal(second_pass, Boolean),
             literal(1, Integer),
-            _now(dialect_name),
             literal(0, BigInteger),
-        ).where(ChangeRow.partition_uuid == partition_uuid, changes),
+            _now(dialect_name),
+        ).where(
+            ChangeRow.partition_uuid == partition_uuid,
+            _kind_is(ChangeRow.kind, kind),
+            changes,
+        ),
     )
     await connection.execute(
         statement.on_conflict_do_update(
             index_elements=[
                 FailureRow.consumer_name,
                 FailureRow.partition_uuid,
+                FailureRow.kind,
                 FailureRow.seq,
             ],
             set_={
                 "second_pass": statement.excluded.second_pass,
                 "attempts": statement.excluded.attempts,
-                "claimable_at": statement.excluded.claimable_at,
                 "retry_wait_seconds": statement.excluded.retry_wait_seconds,
+                "claimable_at": statement.excluded.claimable_at,
+                "claim_number": None,
+                "leased_until": None,
             },
         )
     )
@@ -2161,7 +2226,10 @@ async def _delete_passed_tombstones(
     """
     least_second_seq = (
         select(func.min(PositionRow.second_seq))
-        .where(PositionRow.partition_uuid == partition_uuid)
+        .where(
+            PositionRow.partition_uuid == partition_uuid,
+            PositionRow.kind == _DELETE,
+        )
         .scalar_subquery()
     )
     referencing = select(FailureRow.seq).where(
@@ -2390,22 +2458,16 @@ def _shifted(
     return at + literal(timedelta(seconds=1), Interval) * seconds
 
 
-def _least(
-    dialect_name: str, first: ColumnElement[datetime], second: ColumnElement[datetime]
-) -> ColumnElement[datetime]:
-    """The earlier of two times, neither NULL."""
-    smaller = func.min if dialect_name == "sqlite" else func.least
-    return smaller(first, second, type_=DateTime(timezone=True))
-
-
-def _least_present(dialect_name: str, *times: ColumnElement[Any]) -> ColumnElement[Any]:
+def _least_present(
+    dialect_name: str, *times: SQLColumnExpression[Any]
+) -> ColumnElement[Any]:
     """The earliest of the times that are not NULL, or NULL if all are."""
     if dialect_name != "sqlite":
         # PostgreSQL's least() passes over NULLs.
         return func.least(*times, type_=DateTime(timezone=True))
     # SQLite's min() of several arguments is NULL if any is: each pair is
     # compared with each standing in for the other where it is NULL.
-    earliest = times[0]
+    earliest: Any = times[0]
     for time in times[1:]:
         earliest = func.min(
             func.coalesce(earliest, time),
@@ -2432,13 +2494,6 @@ def _latest_present(
             type_=DateTime(timezone=True),
         )
     return latest
-
-
-def _slowed_wait(
-    settings: _ClaimSettings, wait: SQLColumnExpression[Any]
-) -> ColumnElement[int]:
-    """A position's wait in seconds after one more failed call for changes on their first try, computed by the database: none after the call that slows it, then the store's wait."""
-    return case((wait.is_(None), 0), else_=settings.slowed_wait_seconds)
 
 
 def _lengthened_wait(
