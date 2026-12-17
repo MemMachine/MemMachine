@@ -253,6 +253,18 @@ class QdrantConf(MetricsFactoryIdMixin, YamlSerializableMixin, ApiKeyMixin):
         default=False,
         description="Whether to use HTTPS/TLS for Qdrant communication",
     )
+    pool_size: int | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Most connections each client opens to a remote Qdrant; requests "
+            "beyond it wait for a free one. Idle connections are kept up to this "
+            "number instead of 20, so fewer are closed and reopened under load. "
+            "With prefer_grpc, also the number of gRPC channels, on localhost "
+            "too. Over HTTP, no effect on localhost. Unset keeps the client's "
+            "defaults: 100 connections, 20 kept idle, 3 gRPC channels."
+        ),
+    )
     request_timeout_seconds: int = Field(
         default=30,
         gt=0,
