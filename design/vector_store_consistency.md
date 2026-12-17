@@ -37,7 +37,7 @@ from which no caller can read back what it wrote.
 | SQLite (engine-backed) | none; stated | a known bug: the table and the search engine can apply them in different orders (#1468) |
 | sqlite-vec | none; stated | one SQL transaction each |
 | Qdrant, one node | not stated; a write returns once applied, since the store waits for it (see [Qdrant](qdrant_vector_store.md)) | applied in one order |
-| Qdrant, replicated | not stated, and Qdrant documents no bound: a query reads one replica, which can lack a write while its node is cut off from the others | can diverge across replicas under Qdrant's default `weak` ordering (see below) |
+| Qdrant, replicated | not stated, and Qdrant documents no bound: a query reads one replica | can diverge across replicas under Qdrant's default `weak` ordering (see below) |
 | Milvus | at most `common.gracefulTime` (5 s by default) at Bounded, the level of every read; stated | one write-ahead log order |
 
 The measurements and mechanisms are in the [Qdrant](qdrant_vector_store.md)
@@ -109,27 +109,21 @@ store's reads reflect every earlier write, a no-op on Qdrant and one Strong
 read on Milvus.
 
 **Clients are asynchronous.** A library's async client is used whenever one
-exists, except inside a callback that another library runs on a worker thread,
-such as the filter check a search engine makes for each candidate, which
-cannot await; a synchronous client on worker threads holds a thread of the
-process's shared executor for every request's duration, and slow requests then
-starve every other call (measured in the [Milvus](milvus_vector_store.md)
-document).
+exists; a synchronous client on worker threads holds a thread of the process's
+shared executor for every request's duration, and slow requests then starve
+every other call (measured in the [Milvus](milvus_vector_store.md) document).
 
 ## Overlapping writes on replicated Qdrant
 
 Under Qdrant's default `weak` ordering, overlapping writes to one point through
-different nodes can leave replicas disagreeing. `medium` and `strong` prevent
-it at a cost to write throughput (measured in the
-[Qdrant](qdrant_vector_store.md) document), with two exceptions in Qdrant's
-documentation. `medium` "might cause minor inconsistencies in case of leader
-change". And while a shard is copied with the default transfer method, updates
-reach the new replica unordered, whatever the ordering. The contract does not
-promise convergence, so the store keeps the default. A caller that depended on
-the outcome of such writes would need `medium`, or `strong` to rule out the
-leader-change case, and for either a transfer method that keeps order. `strong`
-costs the same as `medium` but makes writes unavailable while a shard's
-permanent leader is down.
+different nodes can leave replicas disagreeing. `medium` and `strong` order
+them through a leader, at a cost to write throughput (measured in the
+[Qdrant](qdrant_vector_store.md) document); `medium`, by Qdrant's
+documentation, "might cause minor inconsistencies in case of leader change".
+The contract does not promise convergence, so the store keeps the default. A
+caller that depended on the outcome of such writes would need `medium`, or
+`strong` if it could not accept those inconsistencies; `strong` costs the same
+but makes writes unavailable while a shard's permanent leader is down.
 
 ## Alternatives considered
 

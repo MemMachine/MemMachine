@@ -22,14 +22,13 @@ registry](partition_registry.md),
   Milvus documents isolation for HNSW indexes; the store's HNSW_SQ is one.
 - **Vector index:** HNSW_SQ, 4-bit codes with FP16 refinement, M=18,
   efConstruction=240: what AUTOINDEX builds on CPU from Milvus 2.6.10
-  (`autoIndex.params.build`, `autoindex_param_nocuda.go`). Naming it builds
-  the same index on every server, whatever its version (2.6.8 and 2.6.9 build
-  float32 HNSW) or `autoIndex.params.build`, unless the server sets
-  `autoIndex.enable`, a setting for Milvus's cloud service. A search sets only
-  `refine_k = 8` and leaves `ef` at knowhere's default, `max(limit, 16)`:
-  knowhere walks the graph on the 4-bit codes keeping `max(ef, limit x
-  refine_k)` candidates, and rescores `limit x refine_k` of them against the
-  FP16 vectors. Neither the index nor the search is configurable.
+  (`autoIndex.params.build`, `autoindex_param_nocuda.go`). Naming it keeps the
+  index from depending on the server's version (2.6.8 and 2.6.9 build float32
+  HNSW) or its `autoIndex.params.build`. A search sets only `refine_k = 8` and
+  leaves `ef` at knowhere's default, `max(limit, 16)`: knowhere walks the
+  graph on the 4-bit codes keeping `max(ef, limit x refine_k)` candidates,
+  and rescores `limit x refine_k` of them against the FP16 vectors. Neither
+  the index nor the search is configurable.
 - **Declared properties:** each has a scalar AUTOINDEX, which Milvus
   resolves by type (on 2.6.24, BITMAP for BOOL, STL_SORT for TIMESTAMPTZ,
   HYBRID otherwise: BITMAP under 100 distinct values, STL_SORT above). A
@@ -185,14 +184,11 @@ AUTOINDEX, without isolation, and read at Session; deleted partitions of 10k to
 rounds stayed flat at about 100 ms to the end of a 1M purge, with at most a 0.3
 s stall for other tenants; one filter-delete of 1M points instead stalled every
 tenant's reads for 3-4 s and writes for 2.5-9 s; it was not measured in the
-store's layout. In that layout, at Bounded, beside searches only (one run
-each), a 1M purge took 100 rounds and 123 s at 6 GB. At 4 GB, Milvus ran into
-its memory quota and refused deletes: one early on, and after 960,000 entities
-every one, until the run gave up after five minutes. In a separate measurement
-(Milvus 2.6.24, 4 CPUs / 5 GB, 1.4M rows, rounds 1 s apart), a round that
-listed and deleted 10,000 keys took a median of 88-106 ms when it listed by the
-partition UUID field and 91 ms when it listed by primary-key range, and listing
-by the field used 16-26% less server CPU.
+store's layout. In a separate measurement (Milvus 2.6.24, 4 CPUs / 5 GB, 1.4M
+rows, rounds 1 s apart), a round that listed and deleted 10,000 keys took a
+median of 88-106 ms when it listed by the partition UUID field and 91 ms when
+it listed by primary-key range, and listing by the field used 16-26% less
+server CPU.
 
 The listing reads at Bounded, like every other read, and is correct there: a
 Bounded read is at most `common.gracefulTime` (5 s by default) behind, far

@@ -210,11 +210,11 @@ search of semantic memory alone resolves no partition.
 
 ### Requests and the check after a write
 
-Apart from a creation and a request to semantic memory alone, a request resolves
-its partition's name before it calls the components, and uses the key from that
-resolution until it ends. When no live partition has the name, a request that
-lists or counts episodes returns no episodes or a count of zero, and a request
-that updates a partition's configuration raises `SessionNotFoundError`.
+A request on an existing partition resolves the partition's name before it calls
+the components, and uses the key from that resolution until it ends. When no
+live partition has the name, a request that lists or counts episodes returns no
+episodes or a count of zero, and a request that updates a partition's
+configuration raises `SessionNotFoundError`.
 
 An add, an update of a partition's configuration, and a creation check after
 their writes that the partition is live, and raise `SessionNotFoundError` when

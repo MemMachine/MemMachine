@@ -904,16 +904,15 @@ differs where a store is remote:
   reach a member by resolving the group's name to the group's UUID and
   building the member's name from it. Unregistering the group's name is one
   transaction. After it, resolving the group's name finds no partition, so no
-  request that begins by resolving it reaches a member. A request that resolved
-  the group earlier, and a handle on a member, still reach members until the
-  group's purge round deletes the members, unless the owner also fences its
-  operations with the group's registration. The members would be deleted by a
-  store of the groups' namespace. When a purge round purges a group's UUID from
-  that store, the store would call `list_partitions` on the members' namespace
-  with the UUID's text as the prefix, delete each member returned with
-  `unregister_uuid`, by its `partition_uuid`, and repeat until a call
-  returns no members. Every call would start at the prefix, so the store
-  would also find a member whose creation was running when the group was
+  request that begins by resolving it reaches a member. The owner would fence
+  its operations on a member with the group's registration as well, so that a
+  request that resolved the group before the deletion fails too. The members
+  would be deleted by a store of the groups' namespace. When a purge round
+  purges a group's UUID from that store, the store would call `list_partitions`
+  on the members' namespace with the UUID's text as the prefix, delete each
+  member returned with `unregister_uuid`, by its `partition_uuid`, and repeat
+  until a call returns no members. Every call would start at the prefix, so the
+  store would also find a member whose creation was running when the group was
   deleted. A group created again under the same name gets a different UUID,
   so the store's calls for the old UUID would return none of the new
   group's members. A deeper hierarchy repeats the same arrangement, and the
@@ -957,9 +956,7 @@ differs where a store is remote:
 
 - **Keep the catalog in the backend.** Neither Qdrant nor Milvus has a
   transaction, so neither can delete a partition's entry and queue its
-  tombstone in one step. Milvus cannot arbitrate a creation either, since an
-  insert does not check for an existing key. On Qdrant, a conditional upsert
-  of one point could, if the creator then read the point back.
+  tombstone in one step.
 - **Process-local locks.** They serialize within one process, and any
   process may serve any partition.
 - **A lock or coordination service** (etcd, ZooKeeper). It would arbitrate,

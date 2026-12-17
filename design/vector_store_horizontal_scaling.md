@@ -79,11 +79,10 @@ behind its choices.
    queues a tombstone. Every operation the owner begins on that partition
    afterward raises, in every process.
 5. **Purge.** Once the retention (a day by default) has passed, sweepers in
-   every process that has used the memory since it started claim tombstones
-   oldest first and purge each partition's records from the owner's stores, a
-   round at a time. The round that finds the purge finished in every store
-   drops the partition from the stores, and the registry deletes its
-   tombstone.
+   every process claim tombstones oldest first and purge each partition's
+   records from the owner's stores, a round at a time. The round that finds
+   the purge finished in every store drops the partition from the stores, and
+   the registry deletes its tombstone.
 
 ## Guarantees by store
 
@@ -99,12 +98,11 @@ behind its choices.
 Event memory's long-term memory configuration names the relational database
 that holds its partition registry (`partition_registry`) and the retention
 before a deleted partition's purge starts (`tombstone_retention_seconds`, a
-day by default). `request_timeout_seconds` (30 s by default) in `QdrantConf`
-and `MilvusConf` bounds each request to Milvus, and to Qdrant over gRPC.
-Over REST, the default, it bounds each step of a Qdrant request: connecting,
-sending, and each wait for data. On a Qdrant or Milvus vector store, event
-memory's retention must be at least 300 seconds plus 10 times the request
-timeout (see [purge](vector_store_purge.md)).
+day by default). `QdrantConf` and `MilvusConf` set the timeout of the
+client's requests to the backend (`request_timeout_seconds`, 30 s by
+default). On a Qdrant or Milvus vector store, event memory's retention must
+be at least 300 seconds plus 10 times the request timeout (see
+[purge](vector_store_purge.md)).
 
 ## Related work
 

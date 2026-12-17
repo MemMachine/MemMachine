@@ -233,9 +233,7 @@ default `weak` write ordering "write operations can be freely reordered",
 while `medium` and `strong` serialize them through a leader. The store sets
 none of these, and creates its native collection with the server's default
 replication factor. It states no replicated read delay, since Qdrant documents
-no bound on it. At 1.19.1 a write that waits returns only after every replica
-its node can reach has applied it or been marked inactive, so a replica lacks
-a returned write only while its node is cut off from the others.
+no bound on it.
 
 Measured on a three-node Qdrant 1.19.1 cluster in Docker (1.5 CPUs / 1.5 GB
 per node; one shard replicated on all three nodes; write consistency factor 1;
