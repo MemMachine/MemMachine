@@ -70,7 +70,9 @@ resources:
 
 
 # Each semantic memory backend these containers can serve, with a table its
-# storage needs.
+# storage needs and whether `prepare` creates that table again once it is
+# dropped. The pgvector backend's tables come from Alembic migrations, which
+# have nothing to apply to a database already at their head.
 _POSTGRES_SEMANTIC_STORAGE = {
     "vector_store": (
         (
@@ -80,10 +82,12 @@ _POSTGRES_SEMANTIC_STORAGE = {
             "  vector_dimensions: 1536\n"
         ),
         "vector_semantic_feature",
+        True,
     ),
     "pgvector": (
         "  storage_backend: pgvector\n  database: postgres_sql\n",
         "feature",
+        False,
     ),
 }
 
@@ -114,7 +118,7 @@ def test_check_on_postgres_and_qdrant(
     pg_container, qdrant_container, tmp_path, monkeypatch, backend
 ):
     pytest.importorskip("qdrant_client", reason="needs the qdrant extra")
-    semantic_storage, semantic_table = _POSTGRES_SEMANTIC_STORAGE[backend]
+    semantic_storage, semantic_table, recreated = _POSTGRES_SEMANTIC_STORAGE[backend]
     qdrant = qdrant_container.get_client()
     # The Qdrant container is shared by the test session, and the stores'
     # collection names are fixed: they are deleted here for a fresh install,
@@ -160,15 +164,22 @@ def test_check_on_postgres_and_qdrant(
         assert _run(monkeypatch, "prepare") == 0
         assert _check(monkeypatch) == 0
 
-        for table in ("episodestore", semantic_table):
-            with contextlib.closing(_Postgres(pg_container, database)) as connection:
-                connection.execute(f'DROP TABLE "{table}" CASCADE')
-            assert _check(monkeypatch) == 3, table
-            assert _run(monkeypatch, "prepare") == 0
-            assert _check(monkeypatch) == 0
+        with contextlib.closing(_Postgres(pg_container, database)) as connection:
+            connection.execute('DROP TABLE "episodestore" CASCADE')
+        assert _check(monkeypatch) == 3
+        assert _run(monkeypatch, "prepare") == 0
+        assert _check(monkeypatch) == 0
 
         qdrant.delete_collection("event_memory")
         assert _check(monkeypatch) == 3
+        assert _run(monkeypatch, "prepare") == 0
+        assert _check(monkeypatch) == 0
+
+        with contextlib.closing(_Postgres(pg_container, database)) as connection:
+            connection.execute(f'DROP TABLE "{semantic_table}" CASCADE')
+        assert _check(monkeypatch) == 3
+        assert _run(monkeypatch, "prepare") == 0
+        assert _check(monkeypatch) == (0 if recreated else 3)
     finally:
         try:
             _run(monkeypatch, "prepare")
