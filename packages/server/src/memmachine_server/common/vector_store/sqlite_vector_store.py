@@ -174,8 +174,7 @@ async def _save_partition_index(
     """
     Save a partition's index to `path`, mark it saved, and delete its applied pending operations.
 
-    If a drop of the partition committed first, this deletes the saved file
-    instead.
+    If the partition's row is gone by then, this deletes the saved file instead.
     """
     await search_engine.save(path)
 
@@ -866,7 +865,7 @@ class SQLiteVectorStore(VectorStore):
         self._sa_metadata.remove(records_table)
         self._search_engines.pop(partition_uuid, None)
 
-        # A save that this drop overtakes unlinks its own file.
+        # A save whose transaction runs after this drop unlinks its own file.
         index_path = self._index_path(partition_uuid)
         if index_path is not None:
             await asyncio.to_thread(index_path.unlink, missing_ok=True)

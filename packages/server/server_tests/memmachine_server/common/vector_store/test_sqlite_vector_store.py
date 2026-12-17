@@ -1884,7 +1884,7 @@ class TestPartitionResources:
         partition = await store.get_partition(partition_uuid)
 
         # Crossing the save threshold saves the index, and the drop commits
-        # while the file is written.
+        # before the file is written.
         await partition.upsert(
             records=[_make_record(vector=_normalize([1.0, 0.0, 0.0]))]
         )

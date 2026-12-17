@@ -59,7 +59,7 @@ at `path` and the save fails, so the store trims nothing.
 
 A temp file that an interrupted save left behind stays until the partition's
 next save or its drop removes it. A load does not remove it, because a
-partition can be opened while a save of it runs. A drop can, because a
+partition can be opened while a save of it runs. A drop removes it, because a
 partition is dropped once no write to it can be in flight.
 
 The previous index stays at `path` until the rename, so a save needs free
@@ -231,9 +231,8 @@ saw fewer states of the disk than on Linux.
 The store keeps one row per partition in a partitions table. The store saves
 first. Then, in one transaction, it marks the partition's index saved in that
 row and deletes from the log the operations the saved index holds. Dropping a
-partition deletes its row. If the partition was dropped while the save ran,
-the transaction finds no row for it, and the store removes the file the save
-published.
+partition deletes its row. If that row is gone, the partition was dropped, and
+the store removes the file the save published.
 
 `prepare`, the store's setup step, runs before a server starts and creates the
 index directory. A directory's entry is held by its parent, so on Linux and
