@@ -23,9 +23,9 @@ assumption of its own:
 > An `upsert` or `delete` is durable once it returns; queries may not
 > reflect it right away. A store that guarantees more states it.
 
-The contract promises only what every store can keep, and a store that keeps
-more says so in its own docstring: if a store states nothing, its callers
-assume that queries can lag a write. The contract says nothing about
+The contract promises only what every store can keep, and a store that
+guarantees more says so in its own docstring: if a store states nothing, its
+callers assume that queries can lag a write. The contract says nothing about
 overlapping writes to one record, so no caller may depend on their outcome. It
 promises no read-your-writes, and a query returns records' UUIDs and scores,
 from which no caller can read back what it wrote.
@@ -37,7 +37,7 @@ from which no caller can read back what it wrote.
 | SQLite (engine-backed) | none; stated | a known bug: the table and the search engine can apply them in different orders (#1468) |
 | sqlite-vec | none; stated | one SQL transaction each |
 | Qdrant, one node | not stated; a write returns once applied, since the store waits for it (see [Qdrant](qdrant_vector_store.md)) | applied in one order |
-| Qdrant, replicated | unbounded, not stated: a query reads one replica | can diverge across replicas under Qdrant's default `weak` ordering (see below) |
+| Qdrant, replicated | not stated, and Qdrant documents no bound: a query reads one replica, which can lack a write while its node is cut off from the others | can diverge across replicas under Qdrant's default `weak` ordering (see below) |
 | Milvus | at most `common.gracefulTime` (5 s by default) at Bounded, the level of every read; stated | one write-ahead log order |
 
 The measurements and mechanisms are in the [Qdrant](qdrant_vector_store.md)
@@ -47,14 +47,14 @@ and [Milvus](milvus_vector_store.md) documents.
 
 Qdrant and Milvus put the cost of a read reflecting every earlier write on
 opposite sides. A Qdrant write returns once applied, so on one node every
-later read reflects it without waiting: 4 clients searched 2,307-2,381 times
-per second (p99 4.0-4.7 ms) beside 4 clients upserting 5 points at a time
-1,000-1,044 times per second, each upsert taking a p50 of 2.2 ms (Qdrant
-1.19.1, 4 CPUs / 4 GB, 300 tenants x 1,000 points of 128 dimensions). A Milvus
-write returns once logged, and a Strong read waits until the query node has
-applied the log up to the read's start: 40-41 searches per second at a p99 of
-6.5 s beside writers in another process (Milvus 2.6.24, 4 CPUs / 5 GB, the
-same tenants and points).
+later read reflects it without waiting: 4 clients searched 1,243-1,414 times
+per second (p99 5.8-7.3 ms) beside 4 clients upserting 5 points at a time
+777-843 times per second, each upsert taking a p50 of 4.3-4.5 ms (Qdrant
+1.19.1 over REST, 4 CPUs / 4 GB, 300 tenants x 1,000 points of 128
+dimensions). A Milvus write returns once logged, and a Strong read waits until
+the query node has applied the log up to the read's start: 8 tasks made 34-37
+searches per second at a p99 of 5.4-6.7 s beside writers in another process
+(Milvus 2.6.24, 4 CPUs / 5 GB, the same tenants and points).
 
 Qdrant's write ordering is not the counterpart of Milvus's Strong. It is a
 write setting: it orders one point's writes the same way on every replica, and
@@ -109,9 +109,11 @@ store's reads reflect every earlier write, a no-op on Qdrant and one Strong
 read on Milvus.
 
 **Clients are asynchronous.** A library's async client is used whenever one
-exists; a synchronous client on worker threads holds a thread of the process's
-shared executor for every request's duration, and slow requests then starve
-every other call (measured in the [Milvus](milvus_vector_store.md)
+exists, except inside a callback that another library runs on a worker thread,
+such as the filter check a search engine makes for each candidate, which
+cannot await; a synchronous client on worker threads holds a thread of the
+process's shared executor for every request's duration, and slow requests then
+starve every other call (measured in the [Milvus](milvus_vector_store.md)
 document).
 
 ## Overlapping writes on replicated Qdrant
@@ -119,12 +121,15 @@ document).
 Under Qdrant's default `weak` ordering, overlapping writes to one point through
 different nodes can leave replicas disagreeing. `medium` and `strong` prevent
 it at a cost to write throughput (measured in the
-[Qdrant](qdrant_vector_store.md) document), except that `medium`, by Qdrant's
-documentation, "might cause minor inconsistencies in case of leader change".
-The contract does not promise convergence, so the store keeps the default. A
-caller that depended on the outcome of such writes would need `medium`, or
-`strong` if it could not accept those inconsistencies; `strong` costs the same
-but makes writes unavailable while a shard's permanent leader is down.
+[Qdrant](qdrant_vector_store.md) document), with two exceptions in Qdrant's
+documentation. `medium` "might cause minor inconsistencies in case of leader
+change". And while a shard is copied with the default transfer method, updates
+reach the new replica unordered, whatever the ordering. The contract does not
+promise convergence, so the store keeps the default. A caller that depended on
+the outcome of such writes would need `medium`, or `strong` to rule out the
+leader-change case, and for either a transfer method that keeps order. `strong`
+costs the same as `medium` but makes writes unavailable while a shard's
+permanent leader is down.
 
 ## Alternatives considered
 
@@ -136,8 +141,8 @@ but makes writes unavailable while a shard's permanent leader is down.
   miss a write another replica has.
 - **A `get` that reads at Strong.** It takes little code, the level on one
   call, but an update that reads back and writes again still has the
-  lost-update race, and the contract would have a clause the stores meet only
-  at Strong's cost.
+  lost-update race, and the contract would have a clause that Milvus meets
+  only at Strong's cost.
 - **Carry write timestamps across processes**, in the registry (a SQL write
   per upsert) or as session tokens returned to API clients (an API change),
   for read-your-writes. No caller needs read-your-writes on search.

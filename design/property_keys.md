@@ -2,9 +2,9 @@
 
 An event carries properties: keys with scalar values that a search can
 filter on. The caller and MemMachine's own components both write them,
-into one space of names that the event memory's segment store and its
-vector store both hold. This document fixes how that space is divided
-between them.
+into one space of names. The event memory's segment store holds an event's
+properties, and its vector store holds those declared to it for filtering.
+This document fixes how that space is divided between them.
 
 ## The rule
 
@@ -14,10 +14,11 @@ component token names the code that writes the key: `em` for the event
 memory, and `ltm` for the long-term memory's event backend. Every other
 key belongs to the user: an identifier under the vector stores' naming
 rule (the *identifier rule*: lowercase letters, digits, and underscores,
-up to a maximum length), stored and filtered exactly as written, so any
-user key can be declared to a vector store as written. The reservation
-covers property keys only; a value, including a session or producer id a
-caller names, may begin with the prefix.
+up to a maximum length), stored exactly as written, so any user key can be
+declared to a vector store as written; a search filter names it `m.<key>` or
+`metadata.<key>`. The reservation covers property keys only; a value,
+including a session or producer id a caller names, may begin with the
+prefix.
 
 A user key is checked against the rule where it enters, before any store
 is written, so a request with an illegal key fails whole and no store
@@ -49,16 +50,15 @@ own keys go to the same stores as user keys, whose naming rule admits
 only the user alphabet. Widening it would take a review of every backend
 for a character each one accepts within its length and other limits.
 
-The prefix is the product's name, distinctive enough that users are
-unlikely to want keys under it, and a reader of stored data can tell at
-once who owns a key without knowing the codebase. A short top-level
-prefix per memory system was rejected, since each system added would
-reserve another short family of names users do want. The prefix is
-reserved as a whole and checked as a prefix, so a field a component adds
-later is protected without a list to update. Within it, each component
-writes under its own token, named for the lowest level that writes the
-key, the store wrapper or the memory type, rather than for a generic data
-model, so no central list of keys is needed. Tokens are short, so keys
+The prefix is the product's name, so it takes no common word from users, and
+a reader of stored data can tell at once who owns a key without knowing the
+codebase. A short top-level prefix per memory system was rejected, since
+each system added would reserve another short family of names users do want.
+The prefix is reserved as a whole and checked as a prefix, so a field a
+component adds later is protected without a list to update. Within it, each
+component writes under its own token, named for the lowest level that writes
+the key, the store wrapper or the memory type, rather than for a generic
+data model, so no central list of keys is needed. Tokens are short, so keys
 stay within the identifier rule's length.
 
 The reservation also leaves the API free in how a caller reaches a

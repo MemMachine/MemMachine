@@ -4,7 +4,7 @@
 
 On PostgreSQL, giving every partition (tenant) its own pair of child tables
 under LIST-partitioned parents, created and dropped by per-tenant DDL,
-produces a family of defects, each diagnosed and measured:
+produces a family of defects:
 
 - `DROP ... CASCADE` of one tenant's child tables removes the store-wide
   parent-level foreign key, ending referential integrity for every other
@@ -19,18 +19,18 @@ produces a family of defects, each diagnosed and measured:
 - PostgreSQL's foreign-key integrity triggers address the partitioned
   parents internally, so writes and deletes keep a per-backend lock spike
   proportional to partition count even with custom plans for the client
-  statements (10 -> 166 -> 10 locks across the generic-plan attempt).
-- Create and delete DDL against the shared parents deadlocks with writers
-  and with each other, in every variant of the layout measured.
+  statements (10 -> 166 -> 10 locks across the generic-plan attempt at 40
+  partitions, #1546).
+- Create and delete DDL against the shared parents can deadlock with writers
+  and with each other (#1544, #1546).
 - Each workaround adds machinery: detach-before-drop, a store-wide
-  management lock, per-partition ORM entities with a memoized cache,
-  statement-cache tuning.
+  management lock, per-partition ORM entities with a memoized cache.
 
-Two scaling requirements rule out every per-tenant-table layout:
-tenant creation must stay cheap up to hundreds of thousands to millions of
-tenants (a per-tenant table costs about 5 catalog relations plus disk
-files, which PostgreSQL does not survive at those counts), and a single
-tenant may hold tens of thousands to tens of millions of rows.
+One scaling requirement rules out every per-tenant-table layout: tenant
+creation must stay cheap up to hundreds of thousands to millions of tenants,
+and a tenant's own pair of tables costs 9 catalog relations, each with a
+file of its own: nine million of each for a million tenants. A single tenant
+may also hold tens of thousands to tens of millions of rows.
 
 ## Design
 
@@ -55,11 +55,12 @@ created again; the store addresses everything by partition UUID.
   last segment key purged.
 - `segment_store_sg` and `segment_store_dv_ln`, the segment and
   derivative-link tables, shared by all tenants and not partitioned. Rows
-  carry no tenant name; they are keyed by the partition's UUID alone, so
-  addressing the wrong tenant is structurally impossible rather than guarded
-  against. Random UUIDs are unique across nodes without coordination, so a
-  tenant's rows move between databases verbatim, and on PostgreSQL a 16-byte
-  UUID also keeps index entries narrower than a composite string key.
+  carry no tenant name; they are keyed by the partition's UUID alone, so a
+  handle reaches only the partition whose UUID it holds, even after the
+  partition's name belongs to a newer one. Random UUIDs are unique across
+  nodes without coordination, so a tenant's rows move between databases
+  verbatim, and on PostgreSQL a 16-byte UUID also keeps index entries
+  narrower than a composite string key of more than 15 bytes.
 
 The link table keeps its foreign key to the segment table (`ON DELETE
 CASCADE`), both sides keyed by partition UUID. The segment table has no
@@ -75,8 +76,8 @@ with a new UUID.
 ### Tenant lifecycle
 
 - **Create**: insert the partition's row with the store's codec config. No
-  DDL, no lock beyond the row. Creating again with the same config changes
-  nothing; a different config raises the config-mismatch error.
+  DDL, no row lock beyond its own. Creating again with the same config
+  changes nothing; a different config raises the config-mismatch error.
 - **Get**: read the partition's row and return a handle on the partition,
   which captures the partition's UUID and the codec.
 - **Delete** is the owner's: deleting the tenant's name in its registry is
@@ -93,32 +94,32 @@ with a new UUID.
   finds the purge finished in every store then calls the drop, which deletes
   the partition's row (see [deletion and
   purge](partition_registry.md#deletion-and-purge)). How much one call does
-  is the store's choice. This store bounds each call so that it does not
-  noticeably degrade concurrent request serving, and every bound below
-  exists for that. The deletion contract is "unreachable immediately, erased
-  asynchronously".
+  is the store's choice. This store bounds each call to limit its effect on
+  concurrent request serving, and every bound below exists for that. The
+  deletion contract is "unreachable immediately, erased asynchronously".
 
   - One transaction per call, committing its progress or nothing, so
     committed progress survives interruption.
   - Segment rows are deleted in batches of up to
     `SQLAlchemySegmentStoreParams.purge_max_segments` per call. A batch
     continues from the partition's cursor: it reads the next keys after
-    `purged_through` in primary-key order, deletes that key range, and,
-    when it found a full batch, records its last key in the same
-    transaction. PostgreSQL keeps deleted rows in the table and its
-    indexes until vacuum, and a batch that started from the partition's
-    first key would step over all of them, making each batch cost in
-    proportion to what was already purged; a batch that continues from
-    the cursor reads no row an earlier batch deleted. A walk from the
-    cursor that reaches the end clears the cursor, and the next call
-    searches from the partition's first key, so a row that lands behind the
-    cursor is found before a call reports that nothing remains. A search
-    from the first key steps over the deleted rows vacuum has not yet
-    removed, so the call that finds the partition empty costs in proportion
-    to them. Link rows are deleted by cascade from their segments, measured
-    faster than deleting them manually at one and at four links per segment.
-    A call's transaction therefore also scales with the links per segment,
-    which the deriver sets and the store cannot reject after derivation.
+    `purged_through` in primary-key order, deletes that key range, and, when
+    it found a full batch, records its last key in the same transaction. The
+    batches from one start at the partition's first key to the end are one
+    *walk*. PostgreSQL keeps deleted rows in the table and its indexes until
+    vacuum, and a batch that started from the partition's first key would
+    step over all of them, making each batch cost in proportion to what was
+    already purged; a batch that continues from the cursor reads no row an
+    earlier batch of the same walk deleted. A walk from the cursor that
+    reaches the end clears the cursor, and the next call searches from the
+    partition's first key, so a row that lands behind the cursor is found
+    before a call reports that nothing remains. A search from the first key
+    steps over the deleted rows vacuum has not yet removed, so the call that
+    finds the partition empty costs in proportion to them. Link rows are
+    deleted by cascade from their segments, measured faster than deleting
+    them manually at one and at four links per segment. A call's transaction
+    therefore also scales with the links per segment, which the deriver sets
+    and the store does not limit.
   - A call returns False if it searched from the partition's first key and
     found nothing, and True otherwise, so a call that returns False proves
     the partition's segments gone from the store. Link rows are deleted with
@@ -151,29 +152,28 @@ reclaimed by the purge, which starts only after the retention.
 
 ### Locking model
 
-Row locks only. `add_segments` locks nothing beyond the rows it writes.
+Row locks only. `add_segments` locks no row beyond those it writes.
 `delete_segments` takes `FOR KEY SHARE` on its partition's row and then deletes
 its segments one statement each in key order, so every deletion takes its
 segment locks in that order. The purge takes `FOR UPDATE` on its partition's
 row, which the purgers, the drop, and the deletions of the same partition
 contend for. No operation on a partition locks a table explicitly, runs DDL, or
-upgrades a lock, which removes the measured deadlock classes at the root. On
-SQLite, for which SQLAlchemy omits locking clauses, every write transaction of
-the store takes the database's write lock at BEGIN (`BEGIN IMMEDIATE`, through
+upgrades a lock, which removes both kinds of deadlock at the root. On SQLite,
+for which SQLAlchemy omits locking clauses, every write transaction on a
+partition takes the database's write lock at BEGIN (`BEGIN IMMEDIATE`, through
 the `enable_sqlite_explicit_begin` setup the store requires of its engine),
 which stands in for the row locks.
 
-A deletion and a purge of one partition lock its segments in different
-orders: the purge deletes a key range in one statement, and PostgreSQL
-locks that statement's rows in the order its plan reads them. Run at once,
-each can hold a segment the other waits for. Their locks on the partition's
-row conflict, so whichever of the two asks for its lock on that row second
-waits for the other to finish before it locks any segment, and neither depends
-on the other's order.
-Measured on PostgreSQL 18 in a forced race, a purge of a 2,000-segment
-partition against deletions of its segments 100 at a time: without the
-deletion's lock on the partition's row, a purge or a deletion failed with a
-deadlock in 14 of 20 rounds; with it, in none of 20.
+A deletion and a purge of one partition can lock its segments in different
+orders: the purge deletes a key range in one statement, and PostgreSQL locks
+that statement's rows in the order its plan reads them. Run at once, each can
+hold a segment the other waits for. Their locks on the partition's row
+conflict, so whichever of the two asks for its lock on that row second waits
+for the other to finish before it locks any segment, and neither depends on
+the other's order. Measured on PostgreSQL 18 in a forced race, a purge of a
+2,000-segment partition against deletions of its segments 100 at a time:
+without the deletion's lock on the partition's row, a purge or a deletion
+failed with a deadlock in 14 of 20 rounds; with it, in none of 20.
 
 A dropped partition has no row to lock. It holds no segments if every write to
 it landed within the retention: the purge rounds drop it only after the
@@ -181,7 +181,7 @@ retention, and only after a purge has found none of its segments. The retention
 is chosen to exceed how long a write can be in flight (see
 [fencing](partition_registry.md#fencing)); only a write that stays in flight
 longer than the retention leaves segments in a dropped partition, where no
-handle reads them. A purge of that partition repeated after the drop, and a
+search reads them. A purge of that partition repeated after the drop, and a
 deletion on it, then lock those segments with no lock on the row before them,
 so a purge can deadlock with another purge or with a deletion; like the write,
 that case is outside this design.
@@ -195,11 +195,12 @@ parameter sets in key order, SQLAlchemy hands them to the driver, and both
 keep the list's order, which neither documents. A client that sent them in
 another order would let two deletions of overlapping segments deadlock,
 which PostgreSQL ends by failing one of them, and the store's
-test of concurrent overlapping deletions fails on such a client. Sending
-each statement in its own round trip would rest on documented behavior
-alone, and was not chosen for its cost: 19 ms against 2.5 for 100 segments
-and 166 against 10 for 1,000, measured on a local PostgreSQL 18.6 with a
-0.34 ms round trip.
+test of concurrent overlapping deletions is there to catch such a client,
+though a run in which the deletions do not overlap passes. Sending each
+statement in its own round trip would rest on documented behavior alone, and
+was not chosen for its cost: 19 ms against 2.5 for 100 segments and 166
+against 10 for 1,000, measured on a local PostgreSQL 18.6 with a 0.34 ms
+round trip.
 
 ### SQLite connections
 
@@ -221,27 +222,30 @@ UUID) costs in proportion to the number of keys on PostgreSQL, whatever the
 partition's size, with one exception given below. It is one statement: the
 keys are one array parameter,
 and each joins a `LATERAL` subquery selecting that key's rows, so the index
-is searched once per key, as an `IN` list searches it under a plan built
-for the partition. The subquery's `OFFSET 0` keeps the planner from merging
-it into the statement; it is a constant, which PostgreSQL plans no node
-for. `delete_segments` runs one `DELETE` per segment on every dialect.
+is searched once per key; an `IN` list under a plan built for the partition
+searches it at most once per key. The subquery's `OFFSET 0` keeps the
+planner from merging it into the statement; it is a constant, which
+PostgreSQL plans no node for. `delete_segments` runs one `DELETE` per
+segment on every dialect.
 
 Given the keys as one `IN` list, PostgreSQL chooses between an index lookup
 per key and one scan of the partition's whole range of an index led by the
 partition UUID, filtered by the list. It prices that scan by the number of
 rows it estimates the partition to hold. In a plan built for the
 statement's parameter values, it has that number for the partitions among
-the column's most common values (100 at the default statistics target),
-and for a partition outside those values it uses the average over all the
-partitions outside them. In the generic plan a prepared statement can
-switch to after five executions, it uses the average over all
+the column's most common values (at most 100 at the default statistics
+target), and for a partition outside those values it uses the average over
+all the partitions outside them. In the generic plan a prepared statement
+can switch to after five executions, it uses the average over all
 partitions. Where most tenants are small, it prices the scan below the
-lookups once the list holds more than a few keys, and on a large tenant
-the scan reads every row the tenant has.
+lookups once the list holds enough keys (first seen at 5 to 500, of the
+counts 1, 2, 5, 20, 100, and 500), and on a large tenant the scan reads
+every row the tenant has.
 
 Measured on PostgreSQL 18.6 (0.6 to 6 million rows, statistics from
 `ANALYZE`, data in memory; times are the server's mean execution time over
-1,500 executions):
+1,500 executions, and over 30 for the generic plans that scan the tenant's
+range):
 
 - With one 100,000-segment tenant among 500,000 tenants of one segment
   each, the generic plan for the segments of 40 events read 100,748 blocks
@@ -262,27 +266,27 @@ Measured on PostgreSQL 18.6 (0.6 to 6 million rows, statistics from
   alone: up to 3 µs of execution per key.
 
 For one key, one lookup in the index on the partition UUID and the key finds
-the key's rows, and no scan of the partition's range is priced below that
-lookup at any estimate. Where the planner estimates the partition at two rows
-or more, it prices the scan above the lookup, so the plan depends on neither
-the partition's size nor the plan mode. It held in every case measured on
-PostgreSQL 18: seven distributions of tenant sizes, 1 to 500 keys, plans
-built for the values and generic plans, with and without statistics, at
-`random_page_cost` 4 and 1.1. It held for three of the distributions on
-PostgreSQL 16 as well. The statement's text is also the same for any number
-of keys, so one prepared statement serves them all.
+the key's rows. Where the planner estimates the partition at two rows or
+more, it prices a scan of the partition's range above that lookup, so the
+plan depends on neither the partition's size nor the plan mode. It held in
+every case measured on PostgreSQL 18: seven distributions of tenant sizes, 1
+to 500 keys, plans built for the values and generic plans, with and without
+statistics, at `random_page_cost` 4 and 1.1. It held for three of the
+distributions on PostgreSQL 16 as well. The statement's text is also the same
+for any number of keys, so one prepared statement serves them all.
 
 The exception is a partition that the planner estimates at one row. The
 planner counts rows in whole numbers, so an estimate below one and a half
 is one row, and a scan of the partition's range of any index led by the
-partition UUID is then priced the same as the lookup. The planner may
+partition UUID is then priced about the same as the lookup. The planner may
 choose the scan, which reads the partition's whole range for each key,
 where the `IN` list reads it once. A statement that names one key outright
 is priced the same way, and each `DELETE` of `delete_segments` is such a
-statement. The estimate is that low where almost every partition holds one
-row. Measured on PostgreSQL 18.6 under generic plans, with one
-10,000-segment partition among 1,000,000 partitions of one segment each (an
-estimate of 1.3 to 1.4 rows per partition):
+statement. One large partition among many of one row can raise the estimate
+above that, as in the first distribution above. Measured on PostgreSQL 18.6
+under generic plans, with one 10,000-segment partition among 1,000,000
+partitions of one segment each (an estimate of 1.3 to 1.4 rows per
+partition):
 
 - The seed read of 20 segments read 202,060 blocks against 10,103 for the
   `IN` list, the link read for 20 derivative UUIDs 199,720 against 9,986,
@@ -294,8 +298,9 @@ estimate of 1.3 to 1.4 rows per partition):
   segment in the primary key's index was priced the same as a scan of the
   partition's range in either of the segment table's two other indexes.
   With the estimate set to 1.6, both scans were priced above the lookup.
-- With 600,000 partitions of one segment and 200,000 of two (an estimate of
-  1.7 to 1.8), every statement kept its lookup.
+- With the 10,000-segment partition among 600,000 partitions of one segment
+  and 200,000 of two (an estimate of 1.7 to 1.8), every statement kept its
+  lookup.
 - Setting the `n_distinct` of the partition UUID column for an estimate of
   five rows per partition gave every statement its lookup in the table of
   1,000,000 one-segment partitions, and gave the scan to plans built for
@@ -306,12 +311,12 @@ estimate of 1.3 to 1.4 rows per partition):
   against 80. The statistics are left as `ANALYZE` computes them.
 
 Against an `IN` list under a plan built for the partition, the statement
-reads the same blocks up to 100 keys spread over a large tenant and about a
-third more at 500, in the same time to a third more. It costs more where
-the list's one scan passes the keys together: up to about two and a half
-times the time where the keys are neighbors in the index, and, for a tenant
-of 48 segments, whose whole range is one page, 44 µs against 17 for 40 keys
-and 0.3 ms against 0.03 for 500.
+reads at most 6% more blocks for up to 100 keys spread over a large tenant
+and about a third more at 500, in the same time to a third more. It costs
+more where the list's one scan passes the keys together: up to about two and
+a half times the time where the keys are neighbors in the index, and, for a
+tenant of 48 segments, whose whole range is one page, 44 µs against 17 for
+40 keys and 0.3 ms against 0.03 for 500.
 
 Rewrites that keep the keys as one list (`= ANY` of an array, a plain join
 to the unnested array) leave the planner the same choice, and it chose the
@@ -330,19 +335,19 @@ guarantees. None of them changes what the statement returns.
   the partition, with the exception above. That is its cost model, measured
   here on PostgreSQL 16 and 18.
 
-Were any of them to change, a read by a list of keys could again cost in
-proportion to the partition.
+Were the first or the third to change, a read by a list of keys could again
+cost in proportion to the partition.
 
 ## Alternatives considered
 
 Measured 2026-08-31 (raw asyncpg, 40 tenants x 2000 row-pairs; scaled runs
 with a 500k-pair tenant among 50 small tenants; pgvector:pg16, 2 CPUs):
 
-| layout | ingest | seed read | tenant create | tenant delete | catalog cost |
-|---|---|---|---|---|---|
-| `PARTITION OF` children | 8.7-9.2k pairs/s | 0.43-0.46 ms | ~12 ms DDL | O(1) + detach | ~5 relations/tenant |
-| standalone child tables | 8.0-8.4k pairs/s | 0.38-0.41 ms | ~6 ms DDL | O(1) | ~5 relations/tenant |
-| shared tables | 15k pairs/s | 0.21 ms | 0.006 ms | O(1) logical | none |
+| layout | ingest | seed read | tenant create | tenant delete |
+|---|---|---|---|---|
+| `PARTITION OF` children | 8.7-9.2k pairs/s | 0.43-0.46 ms | ~12 ms DDL | O(1) + detach |
+| standalone child tables | 8.0-8.4k pairs/s | 0.38-0.41 ms | ~6 ms DDL | O(1) |
+| shared tables | 15k pairs/s | 0.21 ms | 0.006 ms | O(1) logical |
 
 At scale (1M pairs, big-tenant reads): shared 0.41 ms seed / 0.23 ms window
 vs per-tenant 0.46 / 0.36. The serving path is point lookups and short
@@ -350,25 +355,21 @@ index ranges, which do not suffer from tenants interleaving in a shared
 heap. Batched deletion measured faster on the shared layout (147k vs 93k
 rows/s). Per-tenant tables win only small-tenant removal latency (9 ms drop
 vs 58 ms row delete), which does not justify their catalog cost at the
-required tenant counts. Both per-tenant options also keep the lock spike
-that the integrity triggers of a parent-level foreign key cause, or need
-dialect-conditional constraints on the shared models to avoid doubled
-foreign keys.
+required tenant counts.
 
-This is the industry's pool model: O(1) logical deletion via a registry
-plus asynchronous batched reclamation. O(1) physical drops exist only in
-per-tenant-resource (silo) architectures, which the tenant-count
+The shared layout is the industry's pool model, with O(1) logical deletion
+through a registry and asynchronous batched reclamation. On PostgreSQL, an
+O(1) physical drop needs tables of the tenant's own, which the tenant-count
 requirement excludes.
 
 ## Consequences
 
 - No partitioned parents, per-tenant DDL, detach machinery, store-wide
-  management lock, per-partition ORM entities or their cache, or
-  compiled-statement-cache tuning. A generic plan references one table,
-  so its locks do not grow with the tenant count. It prices a statement
-  for an average tenant, so the statements whose best plan depends on the
-  tenant's size take a form with one plan (see [lookups by
-  key](#lookups-by-key)), and no plan-mode tuning is needed.
+  management lock, or per-partition ORM entities and their cache. A generic
+  plan references one table, so its locks do not grow with the tenant count.
+  It prices a statement for an average tenant, so the reads by a list of
+  keys take a form with one plan (see [lookups by key](#lookups-by-key)),
+  and no plan-mode tuning is needed.
 - Replication and sharding: three ordinary tables. Logical replication
   covers new tenants automatically (they are rows, not relations), and
   moving a tenant's rows between nodes is an indexed row copy: they keep

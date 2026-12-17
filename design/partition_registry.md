@@ -3,13 +3,13 @@
 ## Problem
 
 A memory system keeps each tenant's records in several stores, and the
-backends of some stores hold records and nothing that can arbitrate between
-processes. Qdrant and Milvus have no transactions and no unique constraints,
-and Qdrant's conditional write (`update_filter`) skips a write whose
-condition is not met and returns no error, so a writer cannot learn that it
-lost (see [isolation](vector_store_isolation.md)). A catalog of partitions,
-each holding one tenant's records, cannot decide anything across processes when
-it is kept inside such a backend with process-local locks around it:
+backends of some stores hold records and nothing that can arbitrate a change of
+more than one record between processes. Qdrant and Milvus have no transactions
+and no unique constraints. A Qdrant upsert can carry a condition, but it
+decides one point at a time, and it returns no error when it skips a point (see
+[isolation](vector_store_isolation.md)). A catalog of partitions, each holding
+one tenant's records, cannot decide anything across processes when it is kept
+inside such a backend with process-local locks around it:
 
 - **Creation races.** Create is a read, then a write. Two processes creating
   the same name both succeed: Qdrant's upsert lets the last writer win, and
@@ -76,8 +76,9 @@ starts empty in every store.
   partition's records from every store, and records the outcome on the
   claim.
 - A claim holds its tombstone for a *lease*. A *backoff*, which grows with
-  each attempt without progress, delays the tombstone's next claim after a
-  failed round, or after the lease of a claim that its round did not end.
+  each attempt without progress, up to a maximum, delays the tombstone's
+  next claim after a failed round, or after the lease of a claim that its
+  round did not end.
 - A store's purge of a partition is *finished* once a purge call has
   searched all the storage the partition shares with other partitions and
   found none of its records. A round records *progress* when it ends without
@@ -87,23 +88,23 @@ starts empty in every store.
   (`require_current`), made before or after an operation.
 - A *handle* is an object bound to one partition. The registry returns three
   kinds, `Reservation`, `Registration`, and `TombstoneClaim` (see
-  [Handles](#handles)), and each store returns its own handle on a UUID.
+  [Handles](#handles)), and a store may return its own handle on a UUID.
 
 ### Roles
 
-- **The registry** belongs to one partition namespace, whose name is chosen
-  by whoever builds the namespace's owner. It arbitrates creation, returns a
-  live partition's registration by its name or its UUID, lists the
-  namespace's partitions by name prefix, deletes a partition by its name or
-  its UUID in one transaction that queues its tombstone, and hands out claims
-  on due tombstones under leases, with backoff. It is the catalog: it holds
-  partition names, UUIDs, and tombstones, has no reference to the stores,
-  calls no owner code, and holds none of the owner's resources, so an owner
-  may partition stores or any other resource by its partitions' UUIDs.
-  `PartitionRegistry` (`common/partition_registry/`) is the ABC: its methods
-  that take a name or a listing's arguments validate them. `prepare`,
-  `startup`, and `claim_tombstone` are an implementation's own, and every
-  other public method calls a step an implementation supplies.
+- **The registry** belongs to one partition namespace, whose name it is given
+  when it is built. It arbitrates creation, returns a live partition's
+  registration by its name or its UUID, lists the namespace's partitions by
+  name prefix, deletes a partition by its name or its UUID in one transaction
+  that queues its tombstone, and hands out claims on due tombstones under
+  leases, with backoff. It is the catalog: it holds partition names, UUIDs,
+  and tombstones, has no reference to the stores, calls no owner code, and
+  holds none of the owner's resources, so an owner may partition stores or
+  any other resource by its partitions' UUIDs. `PartitionRegistry`
+  (`common/partition_registry/`) is the ABC: its methods that take a name or
+  a listing's arguments validate them. `prepare`, `startup`, and
+  `claim_tombstone` are an implementation's own, and every other public
+  method calls a step an implementation supplies.
   `SQLAlchemyPartitionRegistry` is its one implementation. It supports
   PostgreSQL and SQLite 3.35 or newer (for `RETURNING`), and its params
   refuse any other dialect or an older SQLite.
@@ -120,18 +121,18 @@ starts empty in every store.
   manager over the same stores, run by the registry's builder.
 - **The owner** is the memory system. It holds its stores and the
   namespace's registry, builds its partition manager over them, creates,
-  gets, and deletes partitions through the manager, builds its handle on a
-  live partition from the partition's registration and its stores' handles
-  on the registration's UUID, and fences its operations.
+  gets, and deletes partitions through the manager, reaches a live partition's
+  records in its stores under the UUID of the partition's registration, and
+  fences its operations.
 - **A store** is a `PartitionedStore`: it holds records under partition
   UUIDs, creates the storage a partition keeps for itself, purges a deleted
   partition's records from storage shared with other partitions, and drops
   the partition's own storage, each when a partition manager calls it. How a
-  partition's records are read and written is the store's own: each store
-  returns its own handle on a UUID. Nothing in the registry assumes how a
-  backend lays records out. Qdrant and Milvus keep every partition of a store
-  in one native collection, so a partition has no storage of its own to
-  create or drop. The SQLite vector stores create tables for each partition
+  partition's records are read and written is the store's own: the segment store
+  and the vector stores each return a handle on a UUID. Nothing in the registry
+  assumes how a backend lays records out. Qdrant and Milvus keep every partition
+  of a store in one native collection, so a partition has no storage of its own
+  to create or drop. The SQLite vector stores create tables for each partition
   when they create it and drop the tables when they drop it. A store on a
   backend with a unit per tenant (a Pinecone or turbopuffer namespace, a
   Chroma collection, or a Weaviate tenant) would make the partition's unit
@@ -143,16 +144,17 @@ starts empty in every store.
   registry's `prepare` when it prepares storage, and the registry's
   `startup` before the registry serves; a registry built to prepare storage
   is not started. It runs the namespace's purge rounds on a partition
-  manager of its own over the owner's stores, and hands the registry to
-  whoever builds the owner over the same stores. The owner does not start or
-  stop the registry it is given, since the builder controls that lifecycle.
+  manager of its own over the owner's stores, and hands the registry to the
+  owner, or to whoever builds the owner; the owner uses the same stores. The
+  owner does not start or stop the registry it is given, since the builder
+  controls that lifecycle.
 
-A namespace is chosen by whoever builds its owner, so a library user may
-give several owners namespaces of their own, such as several event memories
-per tenant. The registries of every namespace share two tables (see
-[Tables](#tables)), so several owners keep their registries in one database,
-and two registry objects under one namespace on one database are one
-registry.
+A registry is given its namespace when it is built, and an owner takes a
+registry that is already built, so a library user may give several owners
+namespaces of their own, such as several event memories per tenant. The
+registries of every namespace share two tables (see [Tables](#tables)), so
+several owners keep their registries in one database, and two registry
+objects under one namespace on one database are one registry.
 
 Any partition manager of a namespace, in any process, may run the namespace's
 purge rounds, and a round purges only the stores its manager was given, so a
@@ -257,14 +259,15 @@ partitions, is safe to repeat and to run on two processes at once, and returns
 otherwise. `drop_partition` removes the storage the partition keeps for itself,
 with any records still in it, and is idempotent. A store that keeps a
 partition's records in storage of the partition's own finds nothing to purge and
-removes them when it drops the partition. Each store also returns its own handle
-on a partition's UUID, typed for the store, which reads and writes that
-partition's records and checks nothing about whether the partition is live: the
-segment store returns `None` when it has no such partition, and the vector
-stores return a handle without checking.
+removes them when it drops the partition. The segment store and the vector
+stores also each return a handle on a partition's UUID, typed for the store,
+which reads and writes that partition's records and checks nothing about whether
+the partition is live: the segment store returns `None` when it has no such
+partition, and the vector stores return a handle without checking.
 
 A store deletes a partition's records and storage when a purge round calls
-it, after the retention, so a write still in flight at the deletion lands
+it, after the retention, which is chosen to outlast any write in flight (see
+[Fencing](#fencing)), so a write still in flight at the deletion lands
 before the purge and is reclaimed by it, even on a backend that creates
 storage on first write.
 
@@ -277,8 +280,8 @@ partitions by UUID.
 - **By name.** `reserve`, `resolve`, and `unregister` take a name, and
   `list_partitions` takes a name prefix and a name to continue after. The
   registry refuses an invalid name with `ValueError` before reading or
-  writing anything, so no backend sees one, and a caller's identifier can be
-  the name as it is.
+  writing anything, so no backend sees one, and a caller's identifier that
+  is a valid name can be the name as it is.
 - **By UUID.** `resolve_uuid` and `unregister_uuid` take a UUID. A UUID
   selects at most one partition of the registry's namespace: a deleted
   partition's UUID, another namespace's, and an unknown one find and delete
@@ -324,8 +327,8 @@ table pair per namespace, keeps the schema static.
 
 | Column | Type | Role |
 |---|---|---|
-| `partition_namespace`, `partition_name` | string, primary key | The name the partition is registered under, in its namespace. The primary key arbitrates creation, and `list_partitions` reads a contiguous run of it. `partition_name` is sorted by its UTF-8 bytes: PostgreSQL needs the `C` collation on the column for that, and SQLite's default collation already compares bytes. |
-| `partition_uuid` | UUID, unique | The partition registered under the name. Its records carry it, and `resolve_uuid` and `unregister_uuid` find the partition by it. |
+| `partition_namespace`, `partition_name` | string, primary key | The name the partition is registered under, in its namespace. The primary key arbitrates creation, and `list_partitions` reads a contiguous run of it. `partition_name` is sorted by its UTF-8 bytes: PostgreSQL needs the `C` collation on the column and a database whose encoding is UTF8 for that, and SQLite's default collation already compares bytes. |
+| `partition_uuid` | UUID, unique | The partition registered under the name. Every store holds the partition's records under it, and `resolve_uuid` and `unregister_uuid` find the partition by it. |
 | `live` | boolean | Whether the partition's reservation is confirmed. A pending partition holds its name; `resolve` and `resolve_uuid` return a registration for a live partition and raise `PartitionPendingError` for a pending one, and `list_partitions` returns both. |
 | `registered_at` | timestamp | When the partition was registered, on the database clock. An operator finds a partition stuck pending by it, and `PartitionPendingError` carries it. |
 
@@ -404,11 +407,11 @@ and returns by the row's state: a `Registration` for a live partition, and
 `PartitionPendingError`, which carries the partition's UUID and its
 `registered_at`. An owner gets a handle this way: the name is resolved to a
 live partition's UUID once, when the handle is built, and the owner then
-gets its stores' handles on the UUID. The stores create a partition before
-it is confirmed, so if a store finds nothing under a UUID that `resolve`
-returned, the partition was deleted after the read and dropped from that
-store. The owner then returns `None`, since no partition held the name once
-the deletion committed.
+reaches its stores' records under the UUID. The stores create a partition
+before it is confirmed, so if a store finds nothing under a UUID that
+`resolve` returned, the partition was deleted after the read and dropped
+from that store. The owner then returns `None`, since no partition held the
+name once the deletion committed.
 
 **`resolve_uuid(partition_uuid)`** reads the row that carries the UUID in
 the registry's namespace once (`_resolve_uuid`), with the same outcomes as
@@ -555,8 +558,8 @@ namespace's queue.
   registry once, so getting a partition takes one registry call, and each
   fence check takes another.
 - **What the owner gains.** An owner's handle on a tenant is built from one
-  registration and its stores' handles on the registration's UUID, and its
-  fence is one call.
+  registration, whose UUID every store's records are under, and its fence is one
+  call.
 
 ### Creation
 
@@ -580,8 +583,8 @@ one. A lookup of the partition before the confirmation raises
   cancel raises `PartitionAlreadyConfirmedError` on a live partition and
   leaves it registered. The cancel runs in a shielded task, so task
   cancellation of the creation does not cut it short. A partition whose
-  cancel fails, or whose creating process stopped, stays pending until it
-  is deleted like any other.
+  cancel fails, or whose creating process stopped, stays pending until it is
+  deleted like any other, unless the cancel had committed.
 - A partition is confirmed after every store has created it, so a partition
   whose storage cannot be created does not become live. Whatever a failed or
   interrupted creation leaves is recoverable: the partition's purge rounds
@@ -621,9 +624,9 @@ partition pending, and `PartitionCreateAttemptsExhaustedError` otherwise.
 ### Fencing
 
 A handle is bound to the partition whose registration it was built from.
-Every operation on the handle begun after that partition is deleted raises
-`PartitionDeletedError`, and a partition created again under the same name
-is a new partition the old handle cannot reach.
+Every operation on the handle with valid arguments that begins after that
+partition is deleted raises `PartitionDeletedError`, and a partition created
+again under the same name is a new partition the old handle cannot reach.
 
 The owner fences each of its operations with the partition's registration:
 an operation that writes calls `require_current` before and after its
@@ -631,8 +634,9 @@ writes, one that reads calls it before its reads, and one that deletes calls
 it after its deletes. For event memory, an encode writes, a query reads, and
 a forget deletes.
 
-- The check before an operation runs once its inputs are validated; an
-  operation with nothing to send (no records, no query vectors) checks too.
+- The check before an operation follows the owner's own validation of its
+  inputs; an operation with nothing to send (no events to encode or forget)
+  checks too.
 - The check after a write makes a write that completed to a partition
   deleted meanwhile raise instead of reporting success.
 - A delete is checked once, after it runs: it adds nothing a purge must
@@ -641,22 +645,23 @@ a forget deletes.
 - A handle reaches the registry through its registration.
 - A read is not checked afterward. A deleted partition's records stay until
   a purge round claims its tombstone, after the retention, so a read in
-  flight when the deletion commits returns a snapshot from before the
-  deletion, the result it would have returned had it run a moment earlier,
+  flight when the deletion commits still finds the partition's records and
+  returns what it would have returned had the partition not been deleted,
   and no state partway through a deletion.
-- Stores, SQL ones included, check nothing themselves. No lock spans a
-  store's call or transaction, on the registry or in a process.
+- Stores, SQL ones included, check nothing themselves. No lock on the
+  registry, and no lock within a process, is held across a store's call or
+  transaction.
 
 A write can still land in a deleted partition: between its two checks, or
-after its process died before the second check. No store refuses it and no
-handle reads it, so the purge reclaims it, which is why a tombstone waits
-out a retention before its purge starts. The retention is chosen to exceed
-how long a write can be in flight after the check before it. That time has
-three parts: the operation's own work before it writes, such as segmenting,
-deriving, and embedding an encode's events; the time the client allows the
-write, such as a remote store's request timeout or, on PostgreSQL, the
-driver's `command_timeout`; and the time a backend can take, after the client
-stops waiting, to apply a write it has received (see
+after its process died before the second check. No store refuses it, and no
+query begun after the deletion returns it, so the purge reclaims it, which is
+why a tombstone waits out a retention before its purge starts. The retention is
+chosen to exceed how long a write can be in flight after the check before it.
+That time has three parts: the operation's own work before it writes, such as
+segmenting, deriving, and embedding an encode's events; the time the client
+allows the write, such as a remote store's request timeout or, on PostgreSQL,
+the driver's `command_timeout`; and the time a backend can take, after the
+client stops waiting, to apply a write it has received (see
 [purge](vector_store_purge.md#tombstones)). The server's configuration checks
 the retention against one of these parts, a Qdrant or Milvus store's request
 timeout (see [Event memory on the registry](#event-memory-on-the-registry));
@@ -685,20 +690,22 @@ tombstone, freeing the UUID. When a store raises, the round records the claim's
 `fail`, so the registry's backoff applies, and raises the store's error. The SQL
 registry retries a tombstone whose rounds keep failing without end, at most the
 longest backoff after each failure, and `reserve` rejects the tombstone's UUID
-until a round completes it. A round whose task is canceled, or whose process
-dies, ends no claim: its attempt counts, and the tombstone is claimable again
-once the lease and then the backoff have passed. A store keeps whatever progress
-its purge needs between calls in storage that its drop removes, such as the
-segment store's cursor in the partition's row of `segment_store_pt`.
+until a round completes it. When a round's task is canceled, or its process
+dies, before the round ends its claim, the claim stays as it is: its attempt
+counts, and the tombstone is claimable again once the lease and then the backoff
+have passed. A store keeps whatever progress its purge needs between calls in
+storage that its drop removes, such as the segment store's cursor in the
+partition's row of `segment_store_pt`.
 
 A tombstone's lease and backoff are stored as one `claimable_at`, the
 earliest time a claim may take it again: a claim sets it to the claim's
 lease end plus the backoff for its attempt, a failure sets it to the end of
 the backoff, and progress clears it. The retention stays its own condition,
 computed from `enqueued_at` when the claim runs, so a change to it reaches
-every queued tombstone and no retry schedule can shorten it. The claim reads
-one index range, oldest deletion first, and skips tombstones whose
-`claimable_at` has not passed.
+every queued tombstone and no retry schedule can shorten it. The index on
+(`partition_namespace`, `enqueued_at`) lets the claim read one range, oldest
+deletion first; the claim skips tombstones whose `claimable_at` has not
+passed.
 
 After a tombstone's insert, its writes are the claims on it and the ends of
 those claims. A claim advances `claim_generation`. Each end of a claim is
@@ -816,10 +823,10 @@ differs where a store is remote:
   every store proves the partition's records gone from shared storage, so the
   registry tracks no per-store progress.
 - **The manager takes the owner's stores as one iterable.** Each step runs
-  on every store in it, so an owner cannot leave a store out of one step,
-  and the rule for running a step on several stores is written once. The
-  owner gets each store's handle itself, on a registration's UUID, since
-  each store's handle has its own type (see "The manager returning typed
+  on every store in it, so a manager cannot skip one of its stores in a step,
+  and the rule for running a step on several stores is written once. Where a
+  store returns a handle, the owner gets it itself, on a registration's UUID,
+  since each store's handle has its own type (see "The manager returning typed
   handles" under [Handles and lookups](#handles-and-lookups)).
 - **A later step of a sequence that an earlier call began is a method of the
   handle that call returned.** The handle carries what the earlier call
@@ -896,12 +903,14 @@ differs where a store is remote:
   same length, so that text is the group's prefix as it is. A request would
   reach a member by resolving the group's name to the group's UUID and
   building the member's name from it. Unregistering the group's name is one
-  transaction. After it, resolving the group's name finds no partition, so
-  no request can build a member's name, and every member is unreachable at
-  once. The members would then be deleted by a store of the groups'
-  namespace. When a purge round purges a group's UUID from that store, the
-  store would call `list_partitions` on the members' namespace with the
-  UUID's text as the prefix, delete each member returned with
+  transaction. After it, resolving the group's name finds no partition, so no
+  request that begins by resolving it reaches a member. A request that resolved
+  the group earlier, and a handle on a member, still reach members until the
+  group's purge round deletes the members, unless the owner also fences its
+  operations with the group's registration. The members would be deleted by a
+  store of the groups' namespace. When a purge round purges a group's UUID from
+  that store, the store would call `list_partitions` on the members' namespace
+  with the UUID's text as the prefix, delete each member returned with
   `unregister_uuid`, by its `partition_uuid`, and repeat until a call
   returns no members. Every call would start at the prefix, so the store
   would also find a member whose creation was running when the group was
@@ -913,22 +922,17 @@ differs where a store is remote:
   returns at most that many partitions. The read asks for names inside the
   prefix's range, in the order of the primary key, so the database can
   serve it from the primary key without reading the rest of the namespace.
-  The database's planner chooses how to run the read. Measured on PostgreSQL
-  18 with 600,000 to 800,000 partitions, it read the first `limit` rows of
-  the range in order, or, when it expected the range to hold few rows, the
-  whole range, which it then sorted. When a call returns fewer partitions
-  than its limit, no partitions remain in its range after the ones it
-  returned.
+  The database's planner chooses how to run the read. When a call returns fewer
+  partitions than its limit, no partitions remain in its range after the ones
+  it returned.
 - **The order of names is declared on the name column.** `list_partitions`
   computes a prefix's range in the order of the names' UTF-8 bytes and reads
   that range from the primary key, so the primary key has to be in that
   order. On PostgreSQL the column is declared with the `C` collation, and
   the primary key's index and every comparison of names use it. On a name
-  column that has another collation, the names with a prefix are not one
-  range of the primary key, and `list_partitions` returns wrong results.
-  Measured on PostgreSQL 18 with the column in the database's collation,
-  `en_US.utf8`, one call returned none of the names with its prefix, and
-  another returned a name without its prefix. `prepare` leaves a table that
+  column whose collation sorts names in another order, such as `en_US.utf8`,
+  the names with a prefix are not always one range of the primary key, and
+  `list_partitions` can return wrong results. `prepare` leaves a table that
   exists as it is.
 - **A `ListedPartition` is data, not a handle.** It reports whether the
   partition was live at the moment of the read that listed it, and it has no
@@ -951,14 +955,17 @@ differs where a store is remote:
 
 ### Catalog placement
 
-- **Keep the catalog in the backend.** Neither Qdrant nor Milvus can
-  arbitrate a create, a delete, or a claim.
+- **Keep the catalog in the backend.** Neither Qdrant nor Milvus has a
+  transaction, so neither can delete a partition's entry and queue its
+  tombstone in one step. Milvus cannot arbitrate a creation either, since an
+  insert does not check for an existing key. On Qdrant, a conditional upsert
+  of one point could, if the creator then read the point back.
 - **Process-local locks.** They serialize within one process, and any
   process may serve any partition.
 - **A lock or coordination service** (etcd, ZooKeeper). It would arbitrate,
   but it would add a stateful dependency for a problem the deployment's
   relational database, which every SQL-backed component already requires,
-  solves with a primary key.
+  solves with a primary key and a transaction.
 - **Each store keeps its own catalog.** Each store is safe on its own, and a
   memory spanning several composes them by name, with the problems above.
 - **The segment store mints for the other stores.** It is the same design
@@ -981,16 +988,16 @@ differs where a store is remote:
 ### Lifecycle
 
 - **Each owner sequences creation and purge itself**, holding the
-  reservation and the claim. Every owner then repeats both sequences and
-  their shielded cancel, and one that misses or reorders a step, such as
-  confirming before every store has created the partition, leaves the
-  stores out of step.
+  reservation and the claim. Every owner then repeats both sequences and the
+  cancel after a failed or canceled creation, and one that misses or
+  reorders a step, such as confirming before every store has created the
+  partition, leaves the stores out of step.
 - **The registry runs the owner's steps**, taking the owner's creation and
   purge round as callbacks on each call, or bound once when it is built. The
-  registry then calls out to owner code, and its create method differs from
-  every other method by taking a callback. A callback bound at construction
-  closes over the owner's stores, which the owner also holds, with nothing
-  able to check that the two match.
+  registry then calls out to owner code, and, with callbacks on each call,
+  its methods that create and purge differ from the others by taking a
+  callback. A callback bound at construction closes over the owner's stores,
+  which the owner also holds, with nothing able to check that the two match.
 - **The registry over the owner's store.** The registry is built over one
   `PartitionedStore`, runs its steps itself, and carries the store's handle
   in each registration; an owner with several stores composes them into one
@@ -1027,9 +1034,10 @@ differs where a store is remote:
   catalog row under a shared lock while it writes, so a deletion would wait
   out its writes and no SQL write would land late. With the registry's
   tables in the same database, the store would do so through a predicate the
-  registry supplies. It would save the check after a write and prevent late
-  SQL writes, at the cost of a second liveness mechanism and of placing the
-  registry in that database (see [Comparison with a catalog in the stores'
+  registry supplies. It would prevent late SQL writes and, for an owner
+  whose stores are all in that database, save the check after a write, at
+  the cost of a second liveness mechanism and of placing the registry in
+  that database (see [Comparison with a catalog in the stores'
   database](#comparison-with-a-catalog-in-the-stores-database)).
 - **Namespaces fixed by each memory system.** A library user could then run
   no more than one owner of each memory system per registry database.
@@ -1087,9 +1095,10 @@ differs where a store is remote:
   Deleting the pending partition with `unregister_uuid`, by the UUID
   `PartitionPendingError` carries, and creating it again does the same: a
   lookup of a partition before its confirmation raises, so a pending
-  partition holds no records, and the retry loses only the UUID, which
-  nothing depends on. Returning the reservation would also need guarantees
-  the registry does not give:
+  partition holds only what its creation wrote. The retry loses the UUID,
+  which nothing depends on, and what the first creation wrote, in place of
+  which the new creation writes its own. Returning the reservation would also
+  need guarantees the registry does not give:
   - The registry cannot tell a creation that is running from one that
     stopped, so a second holder of the reservation would act beside a
     creation that may still be running. A creation's own `confirm` could
@@ -1105,12 +1114,12 @@ differs where a store is remote:
     method would return the reservation alone, for a capability that
     deletion and creation already give.
 
-  S3 handles stopped multipart uploads the same way: a client with permission
-  lists incomplete uploads and aborts them by upload id, and a lifecycle rule
-  aborts those not completed within a number of days. PostgreSQL lets a session
-  other than the one that prepared a transaction commit it, because the prepared
-  transaction holds all of its work durably; a pending partition holds no such
-  record of its stores' creations.
+  A stopped multipart upload in S3 is given up the same way: a client with
+  permission aborts it by its upload ID. S3 also lets another client complete
+  the upload, and PostgreSQL lets a session other than the one that prepared a
+  transaction commit it, because S3 keeps the uploaded parts and PostgreSQL the
+  prepared transaction's work; a pending partition holds no such record of its
+  stores' creations.
 
 ### Listing
 
@@ -1131,22 +1140,24 @@ differs where a store is remote:
   not find that member, and the member would outlive its group.
 - **An index that each owner keeps on top of the registry:** a table of its
   partitions' names that the owner writes itself, apart from the partition
-  manager's steps. Such a table can be kept complete and accurate, with
-  three mechanisms. The owner writes a partition's row before it reserves
-  the partition's name, so that the table has pending partitions. The owner
-  checks every row against the registry on each read, so that a read returns
-  registered partitions alone. The owner deletes a row after its partition
-  is deleted. The table can also hold whatever else the owner selects by,
-  such as an attribute or a creation time, which a name prefix cannot
-  express. Every owner that lists its partitions would build the table and
-  all three mechanisms. In a hierarchy, every level would build them, and
-  the store that deletes a group's members would find the members in that
-  table, so a member that the table lacks would outlive its group. A
-  registry operation that resolves many names in one call would reduce the
-  number of registry reads such an owner makes on each read of its table.
-  The owner would build and maintain the table all the same.
-  `list_partitions` gives an owner that selects by name a complete list
-  without the table or its mechanisms, and an owner that selects by
+  manager's steps. Such a table can be kept complete and accurate with three
+  mechanisms, if it has a row for each creation and not for each name. With
+  one row per name, a deletion that removes its row late removes the row of
+  a partition created since under the same name. The owner writes a
+  creation's row before it reserves the partition's name, so that the table
+  has pending partitions. The owner checks every row against the registry on
+  each read, so that a read returns registered partitions alone. The owner
+  deletes a row after its partition is deleted. The table can also hold
+  whatever else the owner selects by, such as an attribute or a creation
+  time, which a name prefix cannot express. Every owner that lists its
+  partitions would build the table and all three mechanisms. In a hierarchy,
+  every level would build them, and the store that deletes a group's members
+  would find the members in that table, so a member that the table lacks
+  would outlive its group. A registry operation that resolves many names in
+  one call would reduce the number of registry reads such an owner makes on
+  each read of its table. The owner would build and maintain the table all
+  the same. `list_partitions` gives an owner that selects by name a complete
+  list without the table or its mechanisms, and an owner that selects by
   something else can keep such a table beside it.
 - **A group column beside the namespace**, with partitions listed by
   equality on it. This needs no prefix matching. It gives every owner
@@ -1160,21 +1171,17 @@ differs where a store is remote:
 - **Matching the prefix with a pattern** (`LIKE`). PostgreSQL turns a prefix
   pattern into a range of the primary key, as `list_partitions` does itself,
   if the column has the `C` collation and the planner knows the pattern's
-  value. A prepared statement's generic plan does not know the value.
-  Measured on PostgreSQL 18, the database then filtered the names of the
-  namespace one at a time until it had `limit` matches, which for a group
-  smaller than `limit` is every name of the namespace. On SQLite a pattern
-  matches ASCII letters without regard to case, so it returns names that
-  do not start with the prefix. A pattern also needs the wildcard
-  characters in the caller's prefix escaped. Selecting the range directly
-  gives the same result on both databases under every plan.
+  value. A prepared statement's generic plan does not know the value, so it
+  has no range to read and checks the names of the namespace one at a time.
+  On SQLite a pattern matches ASCII letters without regard to case, so it
+  returns names that do not start with the prefix. A pattern also needs the
+  wildcard characters in the caller's prefix escaped. Selecting the range
+  directly gives the same result on both databases under every plan.
 - **Naming the collation in each query** (`partition_name COLLATE "C"`),
   with the column left in the database's collation. Every comparison in the
   query would then be by bytes, whatever collation the column has. The
   primary key's index is in the column's collation, so PostgreSQL cannot use
-  it to read a range in another one. Measured on PostgreSQL 18 with 100,000
-  names in the namespace, such a query read every row and sorted the ones
-  that matched.
+  it to read a range in another one.
 - **An opaque continuation token in place of `after`.** A token could carry
   more than a name, for example a position after the last member of a
   group, or the snapshot to read, and the registry could change what a
@@ -1188,14 +1195,13 @@ differs where a store is remote:
   bound, chosen by code that does not know the caller's use.
 - **A default limit.** A service that enforces a maximum on its callers can
   use that maximum as the default. The registry enforces no maximum, so a
-  default would be an arbitrary number. A caller that makes a listing also
-  has to know each call's limit, because a call that returns fewer
-  partitions than its limit is how the caller learns that the listing has
-  ended.
-- **A negative limit treated as zero.** A negative limit comes from a
-  mistake in the caller's arithmetic. An empty result would look like a
-  prefix with no partitions, and the mistake would go unnoticed. Raising
-  reports it.
+  default would be an arbitrary number. Passing the limit also tells the
+  caller when a listing has ended: at a call that returns fewer partitions
+  than the limit. A caller that did not know the limit would need one more
+  call, which returns none.
+- **A negative limit treated as zero.** A negative limit is a mistake in the
+  caller. An empty result would look like a prefix with no partitions, and
+  the mistake would go unnoticed. Raising reports it.
 - **A delimiter argument that collapses names into groups**, so that a call
   returns each group once in place of each of the group's members. No owner
   in this design needs it, so `list_partitions` takes none. The tables would
@@ -1213,14 +1219,14 @@ differs where a store is remote:
 
 ## Consequences
 
-- An owner's operation reads the registry once, or twice when it writes,
+- A fenced operation reads the registry once, or twice when it writes,
   however many stores it calls; getting a partition reads it once. Each of
   these reads is one indexed read on the registry's database.
 - A deleted tenant's records stay in the stores until its purge, after the
   retention; they are unreachable from the deletion's commit.
 - A store's partitions are created by its owner's partition manager, purged
   and dropped by the purge rounds of a manager over the same stores, and
-  read and written through the handles its owner gets from the store.
+  read and written by its owner.
 - Stores address partitions by UUID.
 - A call to `list_partitions` reads the registry at most once and returns at
   most `limit` partitions from the prefix's range of the primary key. A
