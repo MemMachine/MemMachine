@@ -20,6 +20,7 @@ from memmachine_server.common.configuration.episodic_config import (
     DeclarativeLongTermMemoryConf,
     EventLongTermMemoryConf,
 )
+from memmachine_server.common.data_types import ExternalServiceAPIError
 from memmachine_server.common.episode_store.episode_model import EpisodeType
 from memmachine_server.common.errors import (
     ConfigurationError,
@@ -699,6 +700,22 @@ def test_search_memories(client, mock_memmachine):
         response = client.post("/api/v2/memories/search", json=payload)
         assert response.status_code == 404
         assert response.json()["detail"]["message"] == "Project does not exist"
+
+        # A provider's failure, raised directly or from a task group
+        provider_error = ExternalServiceAPIError(
+            "Giving up creating embeddings due to non-retryable AuthenticationError"
+        )
+        for error in (
+            provider_error,
+            ExceptionGroup("unhandled errors in a TaskGroup", [provider_error]),
+        ):
+            mock_search.reset_mock()
+            mock_search.side_effect = error
+            response = client.post("/api/v2/memories/search", json=payload)
+            assert response.status_code == 500
+            detail = response.json()["detail"]
+            assert detail["exception"] == "ExternalServiceAPIError"
+            assert "AuthenticationError" in detail["internal_error"]
 
 
 def test_search_memories_with_set_metadata(client, mock_memmachine):
