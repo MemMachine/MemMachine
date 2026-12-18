@@ -51,6 +51,7 @@ from memmachine_server.episodic_memory.event_memory.segment_store import (
 from memmachine_server.episodic_memory.event_memory.segment_store.sqlalchemy_segment_store import (
     BaseSegmentStore,
     DerivativeLinkRow,
+    ForgottenDerivativeRow,
     PartitionRow,
     SegmentRow,
     SQLAlchemySegmentStore,
@@ -1074,21 +1075,46 @@ async def test_delete_segments_partial(
 
 @pytest.mark.asyncio
 async def test_add_segments_failing_partway_writes_nothing(
-    partition: SQLAlchemySegmentStorePartition,
+    store: SQLAlchemySegmentStore,
 ) -> None:
-    """An add whose link rows are rejected keeps none of its segments either."""
-    taken = uuid4()
-    await partition.add_segments({_seg(): [taken]})
-    rejected = [_seg(ts_offset_seconds=1), _seg(ts_offset_seconds=2)]
+    """An add whose link rows are refused keeps none of its segments either."""
+    partition = await _created(store, uuid4())
+    kept = _seg()
+    await partition.add_segments(_links(kept))
+    refused = [_seg(ts_offset_seconds=1), _seg(ts_offset_seconds=2)]
 
-    with pytest.raises(IntegrityError):
-        await partition.add_segments({rejected[0]: [uuid4()], rejected[1]: [taken]})
+    def _refuse_links(_conn, _cursor, statement, *_args) -> None:
+        if statement.startswith(f"INSERT INTO {DerivativeLinkRow.__tablename__}"):
+            raise RuntimeError("injected link failure")
 
-    assert await _row_counts(partition, partition._partition_uuid) == (1, 1)
+    event.listen(store._engine.sync_engine, "before_cursor_execute", _refuse_links)
+    try:
+        with pytest.raises(RuntimeError, match="injected link failure"):
+            await partition.add_segments({segment: [uuid4()] for segment in refused})
+    finally:
+        event.remove(store._engine.sync_engine, "before_cursor_execute", _refuse_links)
+
+    assert await _row_counts(store, partition._partition_uuid) == (1, 1)
     assert (
-        await partition.get_segment_contexts([segment.uuid for segment in rejected])
+        await partition.get_segment_contexts([segment.uuid for segment in refused])
         == {}
     )
+
+
+@pytest.mark.asyncio
+async def test_adding_segments_again_keeps_them_as_they_are(
+    store: SQLAlchemySegmentStore,
+) -> None:
+    """A segment, or a derivative UUID of a segment, the partition holds already is kept."""
+    partition = await _created(store, uuid4())
+    segment = _seg()
+    derivative_uuid = uuid4()
+    await partition.add_segments({segment: [derivative_uuid]})
+
+    await partition.add_segments({segment: [derivative_uuid]})
+    await partition.add_segments({segment: [derivative_uuid, uuid4()]})
+
+    assert await _row_counts(store, partition._partition_uuid) == (1, 2)
 
 
 @pytest.mark.asyncio
@@ -2055,3 +2081,109 @@ async def _assert_handles_match_model(
             if derivatives
         }
         assert set(await handle.get_segment_contexts(expected)) == set(expected)
+
+
+# Deleting events
+
+
+async def _kept_count(store: SQLAlchemySegmentStore, partition_uuid: UUID) -> int:
+    """The partition's count of derivative UUIDs kept for deleted events."""
+    async with store._create_session() as session:
+        return (
+            await session.execute(
+                select(func.count())
+                .select_from(ForgottenDerivativeRow)
+                .where(ForgottenDerivativeRow.partition_uuid == partition_uuid)
+            )
+        ).scalar_one()
+
+
+@pytest.mark.asyncio
+async def test_deleting_events_can_keep_their_derivative_uuids(
+    store: SQLAlchemySegmentStore,
+) -> None:
+    partition = await _created(store, uuid4())
+    forgotten, kept = uuid4(), uuid4()
+    first, second = (
+        _seg(event_uuid=forgotten, index=0),
+        _seg(event_uuid=forgotten, index=1),
+    )
+    first_links, second_links = [uuid4(), uuid4()], [uuid4()]
+    other = _seg(event_uuid=kept)
+    await partition.add_segments(
+        {first: first_links, second: second_links, other: [uuid4()]}
+    )
+    forgotten_links = {*first_links, *second_links}
+
+    deleted = await partition.delete_events([forgotten], keep_derivative_uuids=True)
+
+    assert deleted == forgotten_links
+    assert await partition.get_segment_uuids_by_event_uuids([forgotten]) == {}
+    assert await partition.get_derivative_uuids_by_event_uuids([forgotten]) == (
+        forgotten_links
+    )
+    assert await partition.get_segment_uuids_by_event_uuids([kept]) == {
+        kept: [other.uuid]
+    }
+
+    # A write that lands after the first deletion is found with the kept
+    # UUIDs, and the last deletion removes both.
+    late = _seg(event_uuid=forgotten, index=0)
+    late_link = uuid4()
+    await partition.add_segments({late: [late_link]})
+    assert await partition.get_derivative_uuids_by_event_uuids([forgotten]) == {
+        *forgotten_links,
+        late_link,
+    }
+
+    deleted = await partition.delete_events([forgotten], keep_derivative_uuids=False)
+
+    assert deleted == {*forgotten_links, late_link}
+    assert await partition.get_derivative_uuids_by_event_uuids([forgotten]) == set()
+    assert await _kept_count(store, partition._partition_uuid) == 0
+    assert await partition.delete_events([], keep_derivative_uuids=False) == set()
+
+
+@pytest.mark.asyncio
+async def test_a_purge_deletes_the_kept_derivative_uuids(
+    store: SQLAlchemySegmentStore,
+) -> None:
+    partition = await _created(store, uuid4())
+    event_uuid = uuid4()
+    await partition.add_segments(
+        {_seg(event_uuid=event_uuid, index=i): [uuid4()] for i in range(3)}
+    )
+    await partition.delete_events([event_uuid], keep_derivative_uuids=True)
+    assert await _kept_count(store, partition._partition_uuid) == 3
+
+    while await store.purge_partition(partition._partition_uuid):
+        pass
+
+    assert await _kept_count(store, partition._partition_uuid) == 0
+
+
+@pytest.mark.asyncio
+async def test_deletions_of_overlapping_events_do_not_deadlock(
+    store: SQLAlchemySegmentStore,
+) -> None:
+    if store._engine.dialect.name != "postgresql":
+        pytest.skip("SQLite serializes writers")
+    partition = await _created(store, uuid4())
+
+    for _ in range(10):
+        event_uuids = [uuid4() for _ in range(300)]
+        await partition.add_segments(
+            {
+                _seg(event_uuid=event_uuid, index=i): [uuid4()]
+                for event_uuid in event_uuids
+                for i in range(2)
+            }
+        )
+        # Overlapping deletions of different sizes, so their events come in
+        # different orders.
+        await asyncio.gather(
+            partition.delete_events(event_uuids[:200], keep_derivative_uuids=True),
+            partition.delete_events(event_uuids[100:], keep_derivative_uuids=True),
+            partition.delete_events(event_uuids[50:250:3], keep_derivative_uuids=False),
+        )
+        assert await partition.get_segment_uuids_by_event_uuids(event_uuids) == {}

@@ -289,6 +289,31 @@ async def test_an_encode_that_outlives_its_partition_raises(
 
 
 @pytest.mark.asyncio
+async def test_an_encode_whose_partition_is_deleted_while_it_embeds_writes_nothing(
+    event_memory: EventMemory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check runs after the slow steps, right before the writes."""
+    partition = await _created(event_memory)
+    embed = partition._embedder.ingest_embed
+
+    async def deleted_meanwhile(inputs, max_attempts=1):
+        embeddings = await embed(inputs, max_attempts)
+        await event_memory.delete_partition(NAME)
+        return embeddings
+
+    monkeypatch.setattr(partition._embedder, "ingest_embed", deleted_meanwhile)
+    add_segments = MagicMock()
+    monkeypatch.setattr(
+        partition._segment_store_partition, "add_segments", add_segments
+    )
+
+    with pytest.raises(PartitionDeletedError):
+        await partition.encode_events([_event("remember the milk")])
+    add_segments.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_a_name_created_again_names_a_new_partition_that_starts_empty(
     event_memory: EventMemory,
     segment_store: SQLAlchemySegmentStore,
