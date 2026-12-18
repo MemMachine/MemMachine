@@ -575,6 +575,9 @@ class MemMachineClient:
         one of those fails, and 200 with status `degraded` when only an
         optional one does.
 
+        The URL is fixed when the client is created: setting `base_url`
+        afterwards does not move the health check to the new server.
+
         Args:
             timeout: Request timeout in seconds (uses client default if not provided)
 
