@@ -182,12 +182,7 @@ class SqlAlchemyEpisodeStore(EpisodeStorage):
             ) from err
 
     async def validate_prepared(self) -> None:
-        try:
-            await validate_tables(self._engine, BaseEpisodeStore.metadata)
-        except (OperationalError, socket.gaierror) as err:
-            raise ConfigurationError(
-                "Failed to connect to the database while checking that it is prepared, please check your configuration."
-            ) from err
+        await validate_tables(self._engine, BaseEpisodeStore.metadata)
 
     async def startup(self) -> None:
         await self.validate_prepared()
