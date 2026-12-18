@@ -231,6 +231,10 @@ class ResourceNotReadyError(MemMachineError):
         super().__init__(message)
 
 
+class EpisodicMemoryDisabledError(ResourceNotReadyError):
+    """The requested search requires episodic memory on a deployment that disables it."""
+
+
 class EpisodicMemoryManagerClosedError(MemMachineError):
     """Exception raised when operating on a closed EpisodicMemory instance."""
 

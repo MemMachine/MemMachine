@@ -27,6 +27,8 @@ from typing import Any, Literal
 from unittest.mock import MagicMock
 
 import pytest
+from memmachine_common.api import MemoryType
+from memmachine_common.api.spec import SearchMemoriesSpec
 
 from memmachine_server.common.configuration import (
     Configuration,
@@ -63,6 +65,8 @@ from memmachine_server.main.memmachine import (
     MemMachine,
     prepare_memmachine_partition_registry,
 )
+from memmachine_server.server.api_v2.exceptions import RestError
+from memmachine_server.server.api_v2.router import search_memories
 from server_tests.memmachine_server.common.reranker.fake_embedder import FakeEmbedder
 from server_tests.memmachine_server.semantic_memory.storage.in_memory_semantic_storage import (
     InMemorySemanticStorage,
@@ -542,8 +546,6 @@ _SEMANTIC = {"db_semantic", "db_semantic_config"}
             ConfigurationError,
             id="event-no_segment_store",
         ),
-        # Episodic memory refuses every request while `enabled` is false or
-        # null; omitting the key leaves its default, true.
         pytest.param(
             {
                 "backend": "event",
@@ -611,8 +613,40 @@ async def test_unset_and_resolved_settings_reach_exactly_the_required_stores(
         assert add_refusal is None
         assert search_refusal is None
     else:
-        # Refused whatever the stores do. An add still writes the episode
+        # A refused add still writes the episode
         # store and creates the project first, so the required stores are
         # still the ones reached.
         assert isinstance(add_refusal, refusal)
-        assert isinstance(search_refusal, refusal)
+        if refusal is ResourceNotReadyError and configuration.semantic_memory.enabled:
+            assert search_refusal is None
+            assert reached_by_search >= _SEMANTIC
+        else:
+            assert isinstance(search_refusal, refusal)
+
+
+@pytest.mark.asyncio
+async def test_episodic_only_search_reports_disabled_memory(
+    tmp_path,
+):
+    configuration = _configuration(
+        tmp_path,
+        backend="event",
+        long_term_memory_enabled=None,
+        episodic_enabled=False,
+        semantic_enabled=True,
+    )
+    spec = SearchMemoriesSpec(
+        org_id="org",
+        project_id="project",
+        query="Where is my bicycle?",
+        types=[MemoryType.Episodic],
+        agent_mode=True,
+    )
+    resources = ResourceManagerImpl(configuration)
+    try:
+        with pytest.raises(RestError) as error:
+            await search_memories(spec, MemMachine(configuration, resources))
+        assert error.value.status_code == 422
+        assert "Episodic memory is disabled" in str(error.value.detail)
+    finally:
+        await resources.close()
