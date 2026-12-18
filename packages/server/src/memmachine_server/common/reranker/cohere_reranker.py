@@ -120,7 +120,7 @@ class CohereReranker(Reranker):
     async def _send_rerank_request(
         self, query: str, documents: list[str]
     ) -> cohere.V2RerankResponse:
-        """Send one rerank request for the query and documents as given."""
+        """Call the rerank API once for the query and documents as given."""
         return await self._client.rerank(
             model=self._model,
             query=query,

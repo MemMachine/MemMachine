@@ -156,11 +156,17 @@ async def test_request_is_sent_once_more_when_the_connection_drops(error, caplog
     }
     assert second_request == first_request
     assert [
-        record.getMessage()
+        (record.levelname, record.getMessage())
         for record in caplog.records
         if record.name == CohereReranker.__module__
     ] == [
-        f"Retrying rerank with Cohere model rerank-v3.5 once after {type(error).__name__}"
+        (
+            "INFO",
+            (
+                "Retrying rerank with Cohere model rerank-v3.5 once after "
+                f"{type(error).__name__}"
+            ),
+        )
     ]
 
 
