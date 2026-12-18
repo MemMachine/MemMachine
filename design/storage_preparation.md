@@ -59,13 +59,23 @@ Graph stores have neither `startup` nor `validate_prepared`.
 
 ## What is validated
 
-- **A SQL store** compares its database with the tables its code declares, by
-  table and column name. It accepts tables and columns the code does not
-  declare: several stores share a database, and a column another version added
-  does not by itself stop this one from serving. It does not compare column
-  types, constraints, indexes, or collations, so a database that differs only
-  in those passes. The SQL lease lock's fencing counter is a row that
-  `prepare` inserts, so the lease lock also requires that row.
+- **A SQL store** compares its database with the tables its code declares,
+  and accepts only an exact match. Each declared table must have exactly the
+  declared columns, each of the declared type, nullability, and collation,
+  with a default exactly where one is declared, and exactly the declared
+  primary key, foreign keys, unique constraints, check constraints, and
+  indexes. Alembic's `compare_metadata` compares the types, nullability,
+  indexes, unique constraints, and foreign keys; the store compares the rest.
+  Defaults are compared by whether they exist, not by their expressions:
+  Alembic compares an expression by running it in the database, which fails
+  on a PostgreSQL `json` column. Tables the code does not declare are not
+  compared, since several stores share a database.
+- **A change that another version made to what a store compares is
+  refused**, since each store accepts only an exact match. Whether an older
+  version should start on a database that a newer version changed, as a
+  rolling upgrade would need, is open (#2026).
+- **The SQL lease lock** also requires its fencing counter, a row that
+  `prepare` inserts.
 - **A vector store** compares its dimensions, metric, and declared
   properties, by type, and accepts only an exact match. Qdrant and Milvus
   report their collection's schema. The SQLite stores keep vectors and

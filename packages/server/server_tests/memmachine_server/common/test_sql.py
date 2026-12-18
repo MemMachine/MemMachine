@@ -1,10 +1,23 @@
 """Tests for the shared SQL engine setup, transactions, and table validation."""
 
 import contextlib
+from typing import Any
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import Column, Integer, MetaData, Table, event, text
+from sqlalchemy import (
+    CheckConstraint,
+    Column,
+    ForeignKey,
+    Index,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    UniqueConstraint,
+    event,
+    text,
+)
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import AsyncAdaptedQueuePool, StaticPool
@@ -259,13 +272,18 @@ async def test_an_engine_on_in_memory_sqlite_is_refused(url):
         await engine.dispose()
 
 
-def _metadata(**columns_by_table: tuple[str, ...]) -> MetaData:
+def _metadata(**columns_by_table: tuple[Any, ...]) -> MetaData:
+    """Tables of an integer primary key `id` and the given columns, as names of nullable integer columns or as schema items."""
     metadata = MetaData()
-    for table_name, column_names in columns_by_table.items():
+    for table_name, items in columns_by_table.items():
         Table(
             table_name,
             metadata,
-            *(Column(name, Integer, primary_key=True) for name in column_names),
+            Column("id", Integer, primary_key=True),
+            *(
+                Column(item, Integer) if isinstance(item, str) else item
+                for item in items
+            ),
         )
     return metadata
 
@@ -276,10 +294,8 @@ async def _create(engine, metadata: MetaData) -> None:
 
 
 @pytest.mark.asyncio
-async def test_validate_tables_accepts_tables_and_columns_it_does_not_declare(
-    sqlalchemy_engine,
-):
-    await _create(sqlalchemy_engine, _metadata(ct_a=("x", "y"), ct_b=("z",)))
+async def test_validate_tables_accepts_tables_it_does_not_declare(sqlalchemy_engine):
+    await _create(sqlalchemy_engine, _metadata(ct_a=("x",), ct_b=("w",)))
 
     await validate_tables(sqlalchemy_engine, _metadata(ct_a=("x",)))
 
@@ -301,8 +317,138 @@ async def test_validate_tables_names_every_missing_column(sqlalchemy_engine):
     await _create(sqlalchemy_engine, _metadata(ct_a=("x",), ct_b=("z",)))
 
     with pytest.raises(
-        NotPreparedError, match=r"missing the columns ct_a\.y, ct_b\.w:"
+        NotPreparedError,
+        match=r"column ct_a\.y is missing; column ct_b\.w is missing",
     ):
         await validate_tables(
             sqlalchemy_engine, _metadata(ct_a=("x", "y"), ct_b=("w", "z"))
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("created", "declared", "difference"),
+    [
+        pytest.param(
+            _metadata(ct_a=("x",)),
+            _metadata(ct_a=(Column("x", String(20)),)),
+            r"column ct_a\.x is INTEGER, not VARCHAR\(20\)",
+            id="type",
+        ),
+        pytest.param(
+            _metadata(ct_a=(Column("x", Integer, nullable=False, server_default="0"),)),
+            _metadata(ct_a=("x",)),
+            r"column ct_a\.x refuses NULL, which this version may write",
+            id="not-null",
+        ),
+        pytest.param(
+            _metadata(ct_a=("x",)),
+            _metadata(ct_a=(Column("x", Integer, nullable=False),)),
+            r"column ct_a\.x accepts NULL, which this version refuses",
+            id="nullable",
+        ),
+        pytest.param(
+            _metadata(ct_a=("x",)),
+            _metadata(ct_a=(Column("x", Integer, server_default="0"),)),
+            r"column ct_a\.x has no default",
+            id="default",
+        ),
+        pytest.param(
+            _metadata(ct_a=("x",)),
+            _metadata(ct_a=("x", Index("ix_ct_a_x", "x"))),
+            r"index ix_ct_a_x on ct_a is missing",
+            id="index",
+        ),
+        pytest.param(
+            _metadata(ct_a=("x",)),
+            _metadata(ct_a=("x", UniqueConstraint("x", name="uq_ct_a_x"))),
+            r"unique constraint on ct_a \(x\) is missing",
+            id="unique-constraint",
+        ),
+        pytest.param(
+            _metadata(ct_a=(), ct_b=("a_id",)),
+            _metadata(ct_a=(), ct_b=(Column("a_id", Integer, ForeignKey("ct_a.id")),)),
+            r"foreign key on ct_b \(a_id\) to ct_a is missing",
+            id="foreign-key",
+        ),
+        pytest.param(
+            _metadata(ct_a=("x",)),
+            _metadata(ct_a=(Column("x", Integer, primary_key=True),)),
+            r"the primary key of ct_a is not \(id, x\)",
+            id="primary-key",
+        ),
+        pytest.param(
+            _metadata(ct_a=("x",)),
+            _metadata(ct_a=("x", CheckConstraint("x > 0", name="ck_ct_a_x"))),
+            r"check constraint ck_ct_a_x on ct_a is missing",
+            id="check-constraint",
+        ),
+        pytest.param(
+            _metadata(ct_a=("x", "y")),
+            _metadata(ct_a=("x",)),
+            r"column ct_a\.y is not declared",
+            id="undeclared-column",
+        ),
+        pytest.param(
+            _metadata(ct_a=(Column("x", Integer, server_default="0"),)),
+            _metadata(ct_a=("x",)),
+            r"column ct_a\.x has a default, which this version does not declare",
+            id="undeclared-default",
+        ),
+        pytest.param(
+            _metadata(ct_a=("x", Index("ix_ct_a_x", "x"))),
+            _metadata(ct_a=("x",)),
+            r"index ix_ct_a_x on ct_a is not declared",
+            id="undeclared-index",
+        ),
+        pytest.param(
+            _metadata(ct_a=("x", UniqueConstraint("x", name="uq_ct_a_x"))),
+            _metadata(ct_a=("x",)),
+            r"unique constraint on ct_a \(x\) is not declared",
+            id="undeclared-unique-constraint",
+        ),
+        pytest.param(
+            _metadata(ct_a=(), ct_b=(Column("a_id", Integer, ForeignKey("ct_a.id")),)),
+            _metadata(ct_a=(), ct_b=("a_id",)),
+            r"foreign key on ct_b \(a_id\) to ct_a is not declared",
+            id="undeclared-foreign-key",
+        ),
+        pytest.param(
+            _metadata(ct_a=("x", CheckConstraint("x > 0", name="ck_ct_a_x"))),
+            _metadata(ct_a=("x",)),
+            r"check constraint ck_ct_a_x on ct_a is not declared",
+            id="undeclared-check-constraint",
+        ),
+    ],
+)
+async def test_validate_tables_refuses_a_table_that_differs(
+    sqlalchemy_engine, created, declared, difference
+):
+    await _create(sqlalchemy_engine, created)
+
+    with pytest.raises(NotPreparedError, match=difference):
+        await validate_tables(sqlalchemy_engine, declared)
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("created", "declared", "difference"),
+    [
+        pytest.param(None, "C", "has the collation default, not C", id="missing"),
+        pytest.param("C", None, "has the collation C, not default", id="undeclared"),
+    ],
+)
+async def test_validate_tables_refuses_another_collation(
+    sqlalchemy_pg_engine, created, declared, difference
+):
+    await _create(
+        sqlalchemy_pg_engine,
+        _metadata(ct_a=(Column("x", String(20, collation=created)),)),
+    )
+
+    with pytest.raises(NotPreparedError, match=rf"column ct_a\.x {difference}"):
+        await validate_tables(
+            sqlalchemy_pg_engine,
+            _metadata(ct_a=(Column("x", String(20, collation=declared)),)),
         )
