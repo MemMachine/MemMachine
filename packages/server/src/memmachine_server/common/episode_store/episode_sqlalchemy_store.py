@@ -4,6 +4,7 @@ import logging
 import socket
 from collections.abc import Iterable
 from datetime import UTC
+from itertools import batched
 from typing import Any, TypeVar, overload
 from uuid import UUID
 
@@ -62,6 +63,8 @@ from memmachine_server.common.sql import write_session
 from memmachine_server.common.utils import ensure_tz_aware
 
 logger = logging.getLogger(__name__)
+
+_MAX_IN_LIST_SIZE = 10_000
 
 _EPISODE_PG_ENUM = pg_dialect.ENUM(
     *(member.name for member in EpisodeType),
@@ -262,13 +265,13 @@ class SqlAlchemyEpisodeStore(EpisodeStorage):
         if not ids:
             return []
 
-        stmt = select(Episode).where(Episode.uid.in_(ids))
-
+        episodes: list[EpisodeE] = []
         async with self._create_session() as session:
-            result = await session.execute(stmt)
-            rows = result.scalars().all()
-
-        return [row.to_typed_model() for row in rows]
+            for batch in batched(ids, _MAX_IN_LIST_SIZE):
+                stmt = select(Episode).where(Episode.uid.in_(batch))
+                rows = await session.scalars(stmt)
+                episodes.extend(row.to_typed_model() for row in rows)
+        return episodes
 
     @overload
     def _apply_episode_filter(
@@ -443,10 +446,9 @@ class SqlAlchemyEpisodeStore(EpisodeStorage):
     @validate_call
     @timed("delete_episodes")
     async def delete_episodes(self, episode_ids: list[UUID]) -> None:
-        stmt = delete(Episode).where(Episode.uid.in_(episode_ids))
-
         async with write_session(self._session_factory) as session:
-            await session.execute(stmt)
+            for batch in batched(episode_ids, _MAX_IN_LIST_SIZE):
+                await session.execute(delete(Episode).where(Episode.uid.in_(batch)))
 
     async def delete_episode_messages(
         self,
