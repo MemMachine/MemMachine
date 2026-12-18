@@ -36,6 +36,7 @@ from memmachine_server.common.episode_store import (
 )
 from memmachine_server.common.errors import (
     ConfigurationError,
+    EpisodicMemoryDisabledError,
     InvalidArgumentError,
     ResourceNotFoundError,
     ResourceNotReadyError,
@@ -1438,7 +1439,13 @@ class MemMachine:
         semantic_task: Task | None = None
 
         property_filter = parse_filter(search_filter) if search_filter else None
-        if MemoryType.Episodic in target_memories:
+        search_semantic = self._should_dispatch_to_semantic_memory(target_memories)
+        wants_episodic = MemoryType.Episodic in target_memories
+        search_episodic = wants_episodic and self._conf.episodic_memory.enabled
+        if wants_episodic and not (search_episodic or search_semantic):
+            raise EpisodicMemoryDisabledError("Episodic memory is disabled")
+
+        if search_episodic:
             retrieval_agent = await self._get_retrieval_agent() if agent_mode else None
             episodic_task = asyncio.create_task(
                 self._search_episodic_memory(
@@ -1452,7 +1459,7 @@ class MemMachine:
                 )
             )
 
-        if self._should_dispatch_to_semantic_memory(target_memories):
+        if search_semantic:
             semantic_session = await self._resources.get_semantic_session_manager()
 
             async def _collect_semantic_results() -> list[SemanticFeature]:
