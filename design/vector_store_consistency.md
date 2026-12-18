@@ -143,6 +143,7 @@ but makes writes unavailable while a shard's permanent leader is down.
   per upsert) or as session tokens returned to API clients (an API change),
   for read-your-writes.
 - **Per-handle guarantee timestamps on Milvus**, so a tenant waits only for
-  its own writes: pymilvus does not return a write's timestamp from its client
-  API and documents a caller's guarantee timestamp as valid only at the
-  `Customized` level, and the timestamp lives in one process.
+  its own writes: pymilvus's `MilvusClient` and `AsyncMilvusClient`, which
+  the store uses, return no write's timestamp, pymilvus documents a caller's
+  guarantee timestamp as valid only at the `Customized` level, and the
+  timestamp lives in one process.
