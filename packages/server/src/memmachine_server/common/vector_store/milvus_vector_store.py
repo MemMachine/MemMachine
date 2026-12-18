@@ -421,7 +421,8 @@ class MilvusVectorStoreParams(VectorStoreParams):
         max_varchar_length (int):
             Bytes a declared string property can hold: the length of its
             VARCHAR field, at most the server's proxy.maxVarCharLength
-            (default: 65535).
+            (default: 65535). Must stay the value the collection was prepared
+            with.
         purge_batch_size (int):
             The most entities one `purge_partition` call lists and deletes, at
             most the server's quotaAndLimits.limits.maxQueryResultWindow
@@ -443,7 +444,8 @@ class MilvusVectorStoreParams(VectorStoreParams):
         gt=0,
         description=(
             "Bytes a declared string property can hold: the length of its "
-            "VARCHAR field, at most the server's proxy.maxVarCharLength"
+            "VARCHAR field, at most the server's proxy.maxVarCharLength. Must "
+            "stay the value the collection was prepared with."
         ),
     )
     purge_batch_size: int = Field(
@@ -651,6 +653,36 @@ class MilvusVectorStore(VectorStore):
                     f"what this store needs: {'; '.join(differences)}."
                 )
 
+    @staticmethod
+    def _field_difference(
+        *,
+        name: str,
+        field: Mapping[str, Any] | None,
+        data_type: DataType,
+        length: int | None,
+        primary: bool,
+        partition_key: bool,
+        nullable: bool,
+        is_declared: bool,
+    ) -> str | None:
+        if field is None:
+            return f"the field {name} is missing"
+        if (
+            field["type"] != data_type
+            or bool(field.get("is_primary")) != primary
+            or bool(field.get("is_partition_key")) != partition_key
+            or bool(field.get("nullable")) != nullable
+        ):
+            return f"the field {name} is not defined as this store needs"
+        if length is not None:
+            actual_length = int(field.get("params", {}).get("max_length", 0))
+            if actual_length != length:
+                expected = (
+                    f"max_varchar_length {length}" if is_declared else str(length)
+                )
+                return f"the field {name} holds {actual_length} bytes, not {expected}"
+        return None
+
     def _collection_differences(
         self,
         description: Mapping[str, Any],
@@ -692,21 +724,18 @@ class MilvusVectorStore(VectorStore):
             partition_key,
             nullable,
         ) in required.items():
-            field = fields.get(name)
-            if field is None:
-                differences.append(f"the field {name} is missing")
-                continue
-            params = field.get("params", {})
-            if (
-                field["type"] != data_type
-                or (length is not None and int(params.get("max_length", 0)) != length)
-                or bool(field.get("is_primary")) != primary
-                or bool(field.get("is_partition_key")) != partition_key
-                or bool(field.get("nullable")) != nullable
-            ):
-                differences.append(
-                    f"the field {name} is not defined as this store needs"
-                )
+            difference = self._field_difference(
+                name=name,
+                field=fields.get(name),
+                data_type=data_type,
+                length=length,
+                primary=primary,
+                partition_key=partition_key,
+                nullable=nullable,
+                is_declared=name in declared_fields,
+            )
+            if difference is not None:
+                differences.append(difference)
         dimensions = fields.get(_VECTOR_FIELD, {}).get("params", {}).get("dim")
         if (
             dimensions is not None

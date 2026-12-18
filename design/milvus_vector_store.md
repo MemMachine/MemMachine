@@ -49,8 +49,9 @@ registry](partition_registry.md),
   (10,000 unless configured, within
   `quotaAndLimits.limits.maxQueryResultWindow`); both are settings, not
   constants. A native collection keeps the VARCHAR length it was created
-  with, so a changed `max_varchar_length` applies to native collections
-  created afterward. A declared property's field name is its key, at most 32
+  with, so `max_varchar_length` must stay the value the collection was
+  prepared with; validation refuses a changed value. A declared property's
+  field name is its key, at most 32
   bytes, under `_p_`, within `proxy.maxNameLength` (255 unless configured).
 - **Preparation converges:** `prepare` creates the collection and its indexes
   (named by their fields) only when missing.

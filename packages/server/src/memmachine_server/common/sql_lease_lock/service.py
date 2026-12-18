@@ -183,11 +183,12 @@ class SQLLeaseLockService:
 
     async def validate_prepared(self) -> None:
         """
-        Validate that the tables and the fencing counter `prepare` creates exist, changing nothing.
+        Validate that the tables `prepare` creates match their declarations and the fencing counter exists, changing nothing.
 
         Raises:
             NotPreparedError:
-                If a table, a column, or the counter is missing.
+                If a table is missing or differs from its declaration, or the
+                counter is missing.
         """
         await self._store.validate_prepared()
 

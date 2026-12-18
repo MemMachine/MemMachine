@@ -395,6 +395,80 @@ def test_a_setting_that_is_not_positive_is_refused(setting):
         )
 
 
+@pytest.mark.asyncio
+async def test_a_collection_with_another_max_varchar_length_names_the_lengths():
+    client = AsyncMock(spec=AsyncMilvusClient)
+    client.has_collection.return_value = True
+    client.list_indexes.return_value = ["vector", "_p_name"]
+    client.describe_collection.return_value = {
+        "fields": [
+            {
+                "name": "id",
+                "type": DataType.VARCHAR,
+                "params": {"max_length": 73},
+                "is_primary": True,
+                "is_partition_key": False,
+                "nullable": False,
+            },
+            {
+                "name": "record_uuid",
+                "type": DataType.VARCHAR,
+                "params": {"max_length": 36},
+                "is_primary": False,
+                "is_partition_key": False,
+                "nullable": False,
+            },
+            {
+                "name": "partition_key",
+                "type": DataType.VARCHAR,
+                "params": {"max_length": 36},
+                "is_primary": False,
+                "is_partition_key": True,
+                "nullable": False,
+            },
+            {
+                "name": "vector",
+                "type": DataType.FLOAT_VECTOR,
+                "params": {"dim": VECTOR_DIM},
+                "is_primary": False,
+                "is_partition_key": False,
+                "nullable": False,
+            },
+            {
+                "name": "_p_name",
+                "type": DataType.VARCHAR,
+                "params": {"max_length": 65535},
+                "is_primary": False,
+                "is_partition_key": False,
+                "nullable": True,
+            },
+        ],
+        "properties": {"partitionkey.isolation": "True"},
+    }
+    client.describe_index.return_value = {
+        "metric_type": "COSINE",
+        "index_type": "HNSW_SQ",
+        "M": "18",
+        "efConstruction": "240",
+        "sq_type": "SQ4U",
+        "refine": "True",
+        "refine_type": "FP16",
+    }
+    store = MilvusVectorStore(
+        _params(
+            client,
+            store_schema=_schema(indexed_properties={"name": str}),
+            max_varchar_length=1024,
+        )
+    )
+
+    with pytest.raises(
+        NotPreparedError,
+        match="the field _p_name holds 65535 bytes, not max_varchar_length 1024",
+    ):
+        await store.validate_prepared()
+
+
 @pytest_asyncio.fixture
 async def partition(store):
     partition = await _created(store)
@@ -1949,3 +2023,18 @@ class TestValidatePrepared(ValidatePreparedContract):
             await store.validate_prepared()
         await store.prepare()
         await store.startup()
+
+    @pytest.mark.asyncio
+    async def test_a_collection_with_another_max_varchar_length_is_refused(self, store):
+        other = MilvusVectorStore(
+            _params(store._client, max_varchar_length=MAX_VARCHAR_LENGTH * 2)
+        )
+
+        with pytest.raises(
+            NotPreparedError,
+            match=(
+                f"the field _p_name holds {MAX_VARCHAR_LENGTH} bytes, "
+                f"not max_varchar_length {MAX_VARCHAR_LENGTH * 2}"
+            ),
+        ):
+            await other.validate_prepared()

@@ -290,7 +290,7 @@ class MilvusConf(MetricsFactoryIdMixin, YamlSerializableMixin, WithValueFromEnv)
             "Bytes a declared string property can hold: the length of its "
             "VARCHAR field. Milvus refuses a length above its "
             "proxy.maxVarCharLength, 65535 unless the server sets it otherwise. "
-            "A native collection keeps the length it was created with."
+            "Must stay the value the collection was prepared with."
         ),
     )
     purge_batch_size: int = Field(

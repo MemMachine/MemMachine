@@ -171,9 +171,8 @@ async def validate_tables(engine: AsyncEngine, metadata: MetaData) -> None:
     if differences:
         raise NotPreparedError(
             f"The tables in the database {engine.url.database!r} differ from what "
-            f"this version of MemMachine needs: {'; '.join(differences)}. If "
-            "`memmachine-server prepare` does not correct them, start from a new "
-            "database."
+            f"this version of MemMachine needs: {'; '.join(differences)}. Correct "
+            "them by hand, or restore a database this version prepared."
         )
 
 

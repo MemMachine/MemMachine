@@ -72,7 +72,7 @@ class SQLLeaseStore:
             await conn.execute(statement.on_conflict_do_nothing(index_elements=["id"]))
 
     async def validate_prepared(self) -> None:
-        """Validate that the lock and fencing counter tables, and the counter, exist."""
+        """Validate that the lock and fencing counter tables match their declarations and the counter exists."""
         await validate_tables(self._engine, _metadata)
         async with self._engine.connect() as conn:
             counter = await conn.scalar(

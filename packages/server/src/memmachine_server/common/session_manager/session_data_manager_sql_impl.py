@@ -162,7 +162,7 @@ class SessionDataManagerSQL(SessionDataManager):
             await conn.run_sync(Base.metadata.create_all)
 
     async def validate_prepared(self) -> None:
-        """Validate that the session tables exist."""
+        """Validate that the database holds the session tables as declared."""
         await validate_tables(self._engine, Base.metadata)
 
     async def startup(self) -> None:
