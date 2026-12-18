@@ -491,7 +491,7 @@ its purge deletes them.
 |---|---|---|
 | `consumer_name`, `partition_uuid`, `kind`, `seq` | string, UUID, string, integer; primary key | The change a consumer set aside, read only through its position. References the position and the change, and cascades from each; an index on (`partition_uuid`, `seq`) serves the change's cascade and the check whether a failure still references a tombstone. |
 | `second_pass` | boolean | For a tombstone, whether the pass that failed is its second. |
-| `attempts` | integer | The attempts on the change since its last progress: each failed call for next changes or second passes that held it, and each claim of its retry, an open one included. |
+| `attempts_without_progress` | integer | The attempts on the change since its last progress: each failed call for next changes or second passes that held it, and each claim of its retry, an open one included. |
 | `retry_wait_seconds` | integer | The wait after its latest failed retry. |
 | `claimable_at` | timestamp | When a claim may retry it: under an open claim, its wait after the end of the lease. |
 | `claim_number` | integer, nullable | The number of the claim that holds it, which every renewal and end of its batch matches; NULL under none. |

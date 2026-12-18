@@ -379,7 +379,9 @@ class FailureRow(BaseIngotStore):
     # The attempts on the change since its last progress: each failed call
     # for next changes or second passes that held it, and each claim of its
     # retry, an open one included.
-    attempts: MappedColumn[int] = mapped_column(Integer, nullable=False)
+    attempts_without_progress: MappedColumn[int] = mapped_column(
+        Integer, nullable=False
+    )
     # The wait in seconds after its latest failed retry, lengthened by each.
     retry_wait_seconds: MappedColumn[int] = mapped_column(BigInteger, nullable=False)
     # When a claim may retry it. Under an open claim, its wait after the end
@@ -414,7 +416,9 @@ class FailureRow(BaseIngotStore):
             "(claim_number IS NULL) = (leased_until IS NULL)",
             name="ingot_store_fl__claim",
         ),
-        CheckConstraint("attempts >= 1", name="ingot_store_fl__attempts"),
+        CheckConstraint(
+            "attempts_without_progress >= 1", name="ingot_store_fl__attempts"
+        ),
         CheckConstraint("retry_wait_seconds >= 0", name="ingot_store_fl__wait"),
         # Serves the cascade from a change, and the check whether a failure
         # still references a tombstone.
@@ -1981,13 +1985,13 @@ async def _lease_failure(
                 FailureRow.seq == seq,
             )
             .values(
-                attempts=FailureRow.attempts + 1,
+                attempts_without_progress=FailureRow.attempts_without_progress + 1,
                 retry_wait_seconds=wait,
                 claimable_at=_shifted(dialect_name, now, lease_seconds + wait),
                 claim_number=number,
                 leased_until=_shifted(dialect_name, now, lease_seconds),
             )
-            .returning(FailureRow.attempts)
+            .returning(FailureRow.attempts_without_progress)
         )
     ).scalar_one()
 
@@ -2361,7 +2365,7 @@ async def _set_aside(
             FailureRow.kind,
             FailureRow.seq,
             FailureRow.second_pass,
-            FailureRow.attempts,
+            FailureRow.attempts_without_progress,
             FailureRow.retry_wait_seconds,
             FailureRow.claimable_at,
         ],
@@ -2390,7 +2394,7 @@ async def _set_aside(
             ],
             set_={
                 "second_pass": statement.excluded.second_pass,
-                "attempts": FailureRow.attempts + 1,
+                "attempts_without_progress": FailureRow.attempts_without_progress + 1,
                 "claimable_at": statement.excluded.claimable_at,
                 "claim_number": None,
                 "leased_until": None,
