@@ -194,9 +194,7 @@ another order would let two deletions of overlapping segments deadlock,
 which PostgreSQL ends by failing one of them, and the store's
 test of concurrent overlapping deletions is there to catch such a client.
 Sending each statement in its own round trip would rest on documented
-behavior alone, and was not chosen for its cost: 19 ms against 2.5 for 100
-segments and 166 against 10 for 1,000, measured on a local PostgreSQL 18.6
-with a 0.34 ms round trip.
+behavior alone, and was not chosen for its cost.
 
 ### SQLite connections
 

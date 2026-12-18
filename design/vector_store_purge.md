@@ -17,9 +17,9 @@ issued when the partition is deleted, has three defects:
 - Nothing records the intent to delete, so a deletion that fails or stops
   part way leaves records that nothing deletes.
 
-However it runs, the deletion of a large partition must not significantly slow
-the backend's other operations; each store's way of deleting is chosen by that
-measure (see [Per-backend rounds](#per-backend-rounds)).
+However it runs, the deletion of a large partition must not affect the
+performance of the backend's other operations; each store's way of deleting is
+chosen by that measure (see [Per-backend rounds](#per-backend-rounds)).
 
 ## Design
 
@@ -256,8 +256,7 @@ The resource manager's sweepers each run at most one round a second.
 - **Delete immediately, by filter.** Rejected for the
   three defects above.
 - **Order the claim by failures first**, sinking a failing tombstone behind
-  untried ones. Rejected: when no untried tombstone is due, finding the next
-  one reads every tombstone that is not yet due. The backoff gives the
+  untried ones. Rejected: the backoff gives the
   tombstones behind it their turn without reordering the queue.
 - **Compute the lease and the backoff when a claim is decided**, from a
   recorded `claimed_at` and `last_failed_at`, so a changed lease or backoff
