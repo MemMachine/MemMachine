@@ -1,89 +1,34 @@
 ---
 title: "Project API"
-description: "Reference for managing isolated memory namespaces"
+description: "Python client methods for creating and managing projects."
 icon: "folder"
 ---
 
-The `client.projects` namespace allows you to manage the lifecycle of projects. A Project serves as a strict security and data boundary; memories from one project cannot be accessed by another.
+Projects are identified by an organization ID and a project ID. The Python client provides project operations directly on `MemMachineClient` and returns a `Project` object.
 
-## Project Lifecycle
-
-### `create`
-Initializes a new project within an organization. If the project already exists, it returns the existing project details.
+## Create and retrieve projects
 
 ```python
-project = client.projects.create(
-    org_id="my_org",
-    project_id="my_project",
-    description="Main memory store for our customer support agent",
-    metadata={"environment": "production"}
+project = client.create_project(
+    org_id="my-org",
+    project_id="support-agent",
+    description="Memory for the support agent",
 )
+
+existing = client.get_project("my-org", "support-agent")
+project = client.get_or_create_project("my-org", "support-agent")
+projects = client.list_projects("my-org")
 ```
 
-| **Parameter** | **Type** | **Description**                                       |
-| ------------- | -------- | ----------------------------------------------------- |
-| `org_id`      | `str`    | Organization identifier.                              |
-| `project_id`  | `str`    | Unique project identifier within the org.             |
-| `description` | `str`    | Optional text describing the project.                 |
-| `metadata`    | `dict`   | Optional key-value pairs for organizational labeling. |
+`create_project` accepts `org_id`, `project_id`, an optional description, and optional configuration choices such as `backend`, `embedder`, and `reranker`. `get_project` retrieves one project. `get_or_create_project` returns the project if it exists or creates it otherwise. `list_projects` lists projects for one organization.
 
-### `get`
+## The `Project` object
 
-Retrieves the details of an existing project.
+`Project` exposes its `org_id`, `project_id`, `description`, `config`, and `live` attributes. `live` indicates whether project creation has completed.
 
-```python
-project = client.projects.get(org_id="my_org", project_id="my_project")
-```
+- `project.memory(metadata=...)` creates a `Memory` object scoped to the project and optional context metadata.
+- `project.get_episode_count()` returns the episode count reported by the server.
+- `project.refresh()` reloads the project data from the server.
+- `project.delete()` requests deletion of the project.
 
-| **Parameter** | **Type** | **Description**          |
-| ------------- | -------- | ------------------------ |
-| `org_id`      | `str`    | Organization identifier. |
-| `project_id`  | `str`    | Project identifier.      |
-
-### `delete`
-
-Permanently removes a project and all associated episodic and semantic data.
-
-<Warning>
-This action is irreversible. All vector embeddings, relational tags, and chat history associated with this project will be destroyed.
-</Warning>
-
-| **Parameter** | **Type** | **Description**          |
-| ------------- | -------- | ------------------------ |
-| `org_id`      | `str`    | Organization identifier. |
-| `project_id`  | `str`    | Project identifier.      |
-
-------
-
-## Project Inspection
-
-### `get_episode_count`
-
-Returns the total number of episodic memory entries stored in the project.
-
-```python
-count = client.projects.get_episode_count("my_org", "my_project")
-print(f"Project has {count} memories.")
-```
-
-### `list_all`
-
-Lists all project IDs belonging to a specific organization.
-
-```python
-projects = client.projects.list_all(org_id="my_org")
-```
-
-------
-
-## The Project Object
-
-When you use `client.projects.get()` or `create()`, you receive a `Project` instance. This object contains the following attributes:
-
-| **Attribute**   | **Type** | **Description**                                        |
-| --------------- | -------- | ------------------------------------------------------ |
-| `org_id`        | `str`    | The organization ID this project belongs to.           |
-| `project_id`    | `str`    | The unique ID for this project.                        |
-| `description`   | `str`    | The project's description.                             |
-| `configuration` | `dict`   | The specific LLM/Embedder config used by this project. |
-| `live`          | `bool`   | Whether the project's creation had completed: `False` for a pending project. |
+The server enforces organization and project IDs on memory requests. Use the same IDs when creating, retrieving, and using a project.

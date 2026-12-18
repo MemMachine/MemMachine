@@ -1,78 +1,53 @@
 ---
-title: "Memory Types & Models" 
-description: "Reference for the atomic Enums and Pydantic models used by the MemMachine server." 
+title: "Memory Types and Models"
+description: "Shared API enums and data models used by the MemMachine client and server."
 icon: "cube"
 ---
 
-The server utilizes a standardized set of types and models to ensure that data is validated and typed consistently across the **Service** and **Router** layers. These types are the "Source of Truth" for how the server interprets incoming requests.
+The `memmachine_common.api` package defines enums shared by the Python client and server. Request and response models are defined in `memmachine_common.api.spec`.
 
-## API Enumerations
-
-Enums are used to route logic within the service layer and categorize data in the persistent stores.
+## Enums
 
 ### `MemoryType`
-Defined in `memmachine_common.api`, this enum determines which store and service logic a request should target.
 
-| Member | Value | Description |
-| :--- | :--- | :--- |
-| `Episodic` | `"episodic"` | Targets session-based conversational stores. |
-| `Semantic` | `"semantic"` | Targets the structured knowledge graph and tag stores. |
+`MemoryType` identifies the two memory kinds accepted by the API:
+
+| Member | Value |
+| --- | --- |
+| `MemoryType.Episodic` | `"episodic"` |
+| `MemoryType.Semantic` | `"semantic"` |
 
 ### `EpisodeType`
-Used within episodic memory to distinguish between different kinds of events.
 
-| Member | Value | Description |
-| :--- | :--- | :--- |
-| `MESSAGE` | `"message"` | Represents a standard conversational exchange (User/Assistant). |
+`EpisodeType` currently defines one value:
 
----
+| Member | Value |
+| --- | --- |
+| `EpisodeType.MESSAGE` | `"message"` |
 
-## Core Specification Models (DTOs)
+### `ContentType`
 
-The server relies on Pydantic models defined in `spec.py` to validate and parse incoming data.
+The shared API spec defines `ContentType.STRING` (`"string"`) for episode content.
 
-### `MemoryMessage`
-The primary unit of ingestion for Episodic memory.
+## Episode models
 
-```python
-class MemoryMessage(BaseModel):
-    content: str        # The raw text of the message
-    producer: str       # The ID of the human or agent creator
-    produced_for: str   # The recipient ID
-    timestamp: datetime # Standardized UTC timestamp
-    role: str           # e.g., "user", "assistant", or "system"
-    metadata: dict      # Custom JSON metadata
-```
+`EpisodeEntry` is the payload model used when creating an episode. It includes `content` and `producer_id`; `producer_role`, `produced_for_id`, `episode_type`, `metadata`, and `created_at` are optional.
 
+An `Episode` returned in list responses also includes its `uid`, `session_key`, `created_at`, producer fields, `content_type`, and optional filterable metadata. Search responses use `EpisodeResponse`, which extends `EpisodeEntry` with `uid` and an optional score.
 
+`MemoryMessage` is another shared input model. Its `content` is required; `producer`, `produced_for`, `timestamp`, `role`, `metadata`, and `episode_type` have defaults. It is not the server's persisted episode schema.
 
-### `SemanticFeature`
+## Semantic search result model
 
-The standardized output format for knowledge retrieved from the Semantic store.
+`SemanticFeature` represents a semantic result with these fields:
 
-| **Field**         | **Type** | **Description**                                        |
-| ----------------- | -------- | ------------------------------------------------------ |
-| **`id`**          | `str`    | Unique UUID for the semantic tag.                      |
-| **`category_id`** | `str`    | The parent category this tag belongs to.               |
-| **`value`**       | `str`    | The actual knowledge value (e.g., "Likes Spicy Food"). |
-| **`metadata`**    | `dict`   | Contextual data regarding the source of the knowledge. |
+| Field | Meaning |
+| --- | --- |
+| `set_id` | Optional semantic set ID |
+| `category` | Category name |
+| `tag` | Tag name |
+| `feature_name` | Feature name |
+| `value` | Feature value |
+| `metadata` | Metadata containing optional `citations`, `id`, and `other` fields |
 
-------
-
-## Content and Serialization
-
-### `ContentType` (Enum)
-
-Specifies the format of data stored within an entry.
-
-| **Member** | **Value**  | **Description**                              |
-| ---------- | ---------- | -------------------------------------------- |
-| `STRING`   | `"string"` | The content is a standard UTF-8 text string. |
-
-<Note> While the current implementation primarily uses `STRING`, the server architecture is designed to support future serialization of vector embeddings or binary objects without altering the core schema. </Note>
-
-------
-
-## Legacy Structures
-
-<Warning> The `GroupConfiguration` and `MemoryContext` objects from v1 are deprecated in the v2 API. The server now uses an **Org/Project/Session** hierarchy for secure data isolation, which is managed via the `_WithOrgAndProj` base model in `spec.py`. </Warning>
+The server's request models, such as `CreateSemanticSetTypeSpec` and `AddSemanticTagSpec`, are also defined in `spec.py`. They include the organization and project identifiers required by those API requests.

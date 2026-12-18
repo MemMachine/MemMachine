@@ -1,104 +1,51 @@
 ---
 title: "Configuration API"
-description: "Reference for managing runtime resources and memory settings"
+description: "Python client methods for reading and updating server configuration."
 icon: "gear"
 ---
 
-The `client.config` namespace provides programmatic access to the system's underlying resources and memory behavior. Use this to manage model providers, vector stores, and the specific toggles for Episodic and Semantic subsystems.
+Call `client.config()` to get a `Config` object. Configuration methods are on that object; `client.config` is not a namespace.
 
-## System Configuration
-
-### `get_full_config`
-Retrieves the entire current configuration of the MemMachine server, including active resources and default settings.
+## Read configuration
 
 ```python
-config = client.config.get_full_config()
-print(config["episodic_memory"]["enabled"])
+config = client.config()
+current = config.get_config()
+resources = config.get_resources()
 ```
-------
 
-## Memory Subsystem Updates
+`get_config` returns the server configuration response. `get_resources` returns the configured resource status response.
 
-These methods allow you to modify how memory behaves without restarting the server. Only the fields you provide will be updated.
+## Update memory configuration
 
-### `update_episodic`
-
-Configures the behavior of the episodic memory stream.
-
-| **Parameter** | **Type** | **Description**                                              |
-| ------------- | -------- | ------------------------------------------------------------ |
-| `enabled`     | `bool`   | Master toggle for all episodic operations.                   |
-| `long_term`   | `bool`   | Enable/disable vector-based retrieval for older memories.    |
-| `short_term`  | `bool`   | Enable/disable the sliding-window buffer of recent interactions. |
-
-### `update_long_term`
-
-Updates the infrastructure used for long-term storage.
+The configuration client has read and update methods for episodic, long-term, short-term, and semantic memory. Update methods accept optional fields; omitted fields are not included in the update request.
 
 ```python
-client.config.update_long_term(
-    vector_store="chroma",
-    embedder="openai-small",
-    reranker="cohere-v3"
+config.update_episodic_memory_config(
+    enabled=True,
+    long_term_memory_enabled=True,
+)
+
+config.update_long_term_memory_config(
+    backend="event",
+    vector_store="event_vector_store",
+    segment_store="profile_storage",
 )
 ```
 
-| **Parameter**  | **Type** | **Description**                                              |
-| -------------- | -------- | ------------------------------------------------------------ |
-| `vector_store` | `str`    | The name of the configured vector store resource.            |
-| `embedder`     | `str`    | The name of the configured embedder resource.                |
-| `reranker`     | `str`    | (Optional) The name of a reranker for high-precision search. |
+Other methods include `get_episodic_memory_config`, `get_long_term_memory_config`, `get_short_term_memory_config`, `update_short_term_memory_config`, `get_semantic_memory_config`, and `update_semantic_memory_config`.
 
-------
+## Manage resources
 
-## Resource Management
-
-### `add_embedder`
-
-Registers a new embedding model provider.
+`Config` can add or delete embedders and language models and retry failed resource initialization:
 
 ```python
-client.config.add_embedder(
-    name="openai-v3",
+config.add_embedder(
+    name="openai-small",
     provider="openai",
-    config={"api_key": "sk-...", "model": "text-embedding-3-small"}
+    config={"api_key": "...", "model": "text-embedding-3-small"},
 )
+config.retry_embedder("openai-small")
 ```
 
-### `add_language_model`
-
-Registers a new LLM provider for summarization and semantic extraction.
-
-| **Parameter** | **Type** | **Description**                                |
-| ------------- | -------- | ---------------------------------------------- |
-| `name`        | `str`    | Unique identifier for this resource.           |
-| `provider`    | `str`    | Provider type (e.g., `"openai"`, `"bedrock"`). |
-| `config`      | `dict`   | Provider-specific credentials and settings.    |
-
-------
-
-## Resource Health & Recovery
-
-### `retry_reranker`
-
-Attempts to re-initialize a reranker resource that has moved into a `FAILED` state.
-
-```python
-response = client.config.retry_reranker(name="cohere-v3")
-if response.success:
-    print("Reranker is now READY")
-```
-
-### `retry_language_model`
-
-Attempts to re-initialize a failed LLM provider.
-
-| **Parameter** | **Type** | **Description**                          |
-| ------------- | -------- | ---------------------------------------- |
-| `name`        | `str`    | The name of the language model to retry. |
-
-------
-
-<Tip>
-Before updating a memory subsystem to use a new resource (like a new Embedder), ensure the resource has been added via `add_embedder` and is in a `READY` state.
-</Tip>
+The corresponding methods are `delete_embedder`, `add_language_model`, `delete_language_model`, `retry_language_model`, and `retry_reranker`. See the [Python client API](./client_api) for client construction and lifecycle.

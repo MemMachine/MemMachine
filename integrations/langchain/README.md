@@ -316,7 +316,7 @@ agent = initialize_agent(
 
 1. **Connection Error**: Ensure MemMachine server is running at the specified URL
    ```bash
-   curl http://localhost:8080/health
+   curl http://localhost:8080/api/v2/ready
    ```
 
 2. **Import Error**: Install required dependencies

@@ -1,76 +1,39 @@
 ---
 title: "Episodic Memory"
-description: "Server-side implementation of session-based conversational memory."
+description: "Server-side API for storing and searching episodes."
 icon: "brain"
 ---
 
-The **Episodic Memory** module manages the "stream" of interactions for a specific session. It orchestrates the flow of data between the incoming API requests and the underlying vector and relational databases.
+`EpisodicMemory` operates on episodes associated with one session key. It can use short-term memory, long-term memory, or both. When enabled, an instance must have at least one of those stores.
 
-## The Ingestion Pipeline
+## Adding and deleting episodes
 
-When the server receives an `AddMemoriesSpec` from the SDK, it triggers a transformation pipeline within the service layer.
+`add_memory_episodes` sends each batch to the configured short-term and long-term stores concurrently. If an episode has metadata and no `filterable_metadata`, the method copies metadata values supported by the vector-store property type into `filterable_metadata` before writing.
 
-### Data Mapping: SDK to Server
-The server maps the high-level `MemoryMessage` from the client into a persistent **`EpisodeEntry`**. This process includes:
+`delete_episodes` deletes the requested episode IDs from each configured store. The method does not require both stores to be configured.
 
-- **Producer Mapping:** The SDK's `producer` field is mapped to the internal `producer_id`.
-- **Role Assignment:** Validates the `producer_role` (e.g., "user", "assistant").
-- **Timestamp Normalization:** Converts various incoming date formats into a standardized `AwareDatetime` (UTC).
-- **Metadata Casting:** Raw JSON payloads are cast to `dict[str, JsonValue]` for storage compatibility.
+## Querying
 
+`query_memory` can query both stores or select one with `QueryMode`:
 
+| Mode | Stores queried |
+|---|---|
+| `BOTH` | Short-term and long-term memory |
+| `SHORT_TERM_ONLY` | Short-term memory |
+| `LONG_TERM_ONLY` | Long-term memory |
 
----
+The response keeps short-term and long-term results in separate fields. Short-term results include episodes and any episode summaries returned by that store; long-term results include episodes.
 
-## Memory Configuration
+## `EpisodicMemoryParams`
 
-The server allows for granular control over how episodic data is handled through two distinct sub-modules:
+| Field | Meaning |
+|---|---|
+| `session_key` | Key associated with this episodic memory instance. |
+| `metrics_factory` | Supplies the metrics recorded by the instance. |
+| `short_term_memory` | Optional short-term store. |
+| `long_term_memory` | Optional long-term store. |
+| `enabled` | Whether the instance performs memory operations. When enabled, at least one store is required. |
 
-### 1. Short-Term Memory (STM)
-- **Responsibility:** Manages the immediate context window.
-- **Server Logic:** Controls the retrieval of the most recent N episodes to provide "sliding window" context for LLM prompts.
-- **Operations:** `configure_short_term_memory` allows the server to toggle STM usage or adjust window sizes.
+## Episode data
 
-### 2. Long-Term Memory (LTM)
-- **Responsibility:** Manages the persistent, vector-indexed history of a session.
-- **Server Logic:** Handles the "summarization" loop, where older episodic memories are condensed to save space while retaining semantic meaning.
-- **Operations:** `configure_long_term_memory` enables or disables the backend vector-search retrieval for historical context.
-
----
-
-## Internal Server Classes
-
-### `EpisodicMemoryParams`
-This dataclass defines the environment for a memory instance.
-
-| Attribute | Type | Description |
-| :--- | :--- | :--- |
-| `session_key` | `str` | The key the session's data is stored under. MemMachine passes the string of the project's partition UUID. |
-| `long_term_memory` | `LongTermMemory` | The backend vector store instance for this session. |
-| `short_term_memory` | `ShortTermMemory` | The backend relational/cache store for the context window. |
-| `metrics_factory` | `MetricsFactory` | Telemetry provider for monitoring ingestion rates. |
-
-### `EpisodeEntry` (Internal Model)
-Unlike the SDK's `Episode`, the server's `EpisodeEntry` includes internal tracking fields:
-
-```python
-# Internal server-side structure
-class EpisodeEntry:
-    content: str
-    producer_id: str
-    produced_for_id: str
-    producer_role: str
-    created_at: datetime
-    metadata: dict[str, JsonValue]
-    episode_type: EpisodeType # Defaults to MESSAGE
-```
-
-
-
-## Lifecycle Management
-
-Episodic memory instances are **stateful** but **cached**.
-
-1. **Creation:** When an API request arrives for a new session, the `EpisodicMemoryManager` instantiates the episodic sub-system.
-2. **Reference Counting:** The server tracks how many active requests are utilizing a specific session instance.
-3. **Cleanup:** Once the reference count drops to zero and the `max_life_time` is exceeded, the server flushes caches and closes database connections to conserve resources.
+`EpisodeEntry` is the payload used to create a stored episode. It contains `content`, `producer_id`, and `producer_role`; it can also include `produced_for_id`, `episode_type`, `metadata`, and `created_at`. The stored `Episode` also has a UID, session key, content type, and optional filterable metadata.

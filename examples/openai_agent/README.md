@@ -34,7 +34,7 @@ From the repository root, the quickest way is:
 Then verify it is up:
 
 ```bash
-curl -s http://localhost:8080/health
+curl -s http://localhost:8080/api/v2/ready
 ```
 
 ## Install dependencies
@@ -142,7 +142,7 @@ and then formats key parts of the response:
 
 - **Memory scope**: this example uses `project.memory()` with no `user_id`, `agent_id`, or `session_id`, so all runs share a single default context. In a real app, pass identifiers to isolate memory per user/session:
 
-	- `project.memory(user_id=..., agent_id=..., session_id=...)`
+	- `project.memory(metadata={"user_id": ..., "agent_id": ..., "session_id": ...})`
 
 - **Tracing**: `set_tracing_disabled(True)` is called so you don’t need extra tracing configuration.
 
@@ -150,7 +150,7 @@ and then formats key parts of the response:
 
 ## Troubleshooting
 
-- `Connection error to MemMachine`: ensure `MEMMACHINE_BASE_URL` points to a running server and `curl http://localhost:8080/health` returns OK.
+- `Connection error to MemMachine`: ensure `MEMMACHINE_BASE_URL` points to a running server and `curl http://localhost:8080/api/v2/ready` returns a healthy status.
 - `Missing API key`: set `QWEN_API_KEY` (or `DASHSCOPE_API_KEY`).
 - `ModuleNotFoundError: agents`: install the OpenAI Agents SDK package that provides the `agents` module (see “Install dependencies”).
 

@@ -1,110 +1,65 @@
 ---
 title: "Client API"
-description: "High-level API reference for the Namespaced MemMachineClient"
+description: "Python client methods for projects, memory, configuration, and health checks."
 icon: "code"
 ---
 
-`MemMachineClient` is the primary interface for managing episodic and semantic memory. The client is organized into logical **Namespaces** to improve discoverability and match the modular backend architecture.
+`MemMachineClient` is the entry point for the Python client. Project operations are methods on the client; memory operations use a `Project`'s `memory` method.
 
-## Initialization
-
-The client manages a persistent HTTP session, handles authentication, and provides global timeout settings for all sub-client requests.
+## Initialize the client
 
 ```python
 from memmachine_client import MemMachineClient
 
 client = MemMachineClient(
     base_url="http://localhost:8080",
-    api_key="your-api-key-here",
-    timeout=30.0
+    api_key="your-api-key",  # optional
+    timeout=30,
+    max_retries=3,
 )
 ```
 
-### Parameters
+`base_url` is required. `timeout` is the default request timeout in seconds. `max_retries` sets the retry count for the client's HTTP session.
 
-| **Parameter** | **Type**     | **Default**               | **Description**                                       |
-| ------------- | ------------ | ------------------------- | ----------------------------------------------------- |
-| `base_url`    | `str`        | `"http://localhost:8080"` | The root URL of your MemMachine server.               |
-| `api_key`     | `str | None` | `None`                    | Optional bearer token for authenticated environments. |
-| `timeout`     | `float`      | `30.0`                    | Global request timeout in seconds.                    |
+## Projects
 
-------
-
-## Namespaces
-
-The client is divided into specialized sub-clients. Accessing these allows you to perform operations specific to those domains.
-
-| **Namespace**     | **Accessor**      | **Purpose**                                                |
-| ----------------- | ----------------- | ---------------------------------------------------------- |
-| **Projects**      | `client.projects` | Create, delete, and list isolated memory namespaces.       |
-| **Memories**      | `client.memories` | Ingest episodic messages and perform hybrid searches.      |
-| **Semantic**      | `client.semantic` | Manage the "Knowledge Graph" (Sets, Categories, and Tags). |
-| **Configuration** | `client.config`   | Manage LLMs, Embedders, and runtime memory settings.       |
-| **System**        | `client.system`   | Monitor health, metrics, and server versioning.            |
-
-------
-
-## Core Client Methods
-
-While most operations live in namespaces, the root client provides session management and raw request capabilities.
-
-### `request`
-
-Make an authenticated HTTP request using the client's internal session.
+The client provides `create_project`, `get_project`, `get_or_create_project`, and `list_projects` methods. For example:
 
 ```python
-response = client.request(method="GET", path="/health")
+project = client.get_or_create_project(
+    org_id="my-org",
+    project_id="support-agent",
+)
+memory = project.memory(metadata={"user_id": "alice"})
 ```
 
-| **Parameter** | **Type** | **Description**                                            |
-| ------------- | -------- | ---------------------------------------------------------- |
-| `method`      | `str`    | HTTP verb (e.g., `"POST"`, `"GET"`, `"PUT"`, `"DELETE"`).  |
-| `path`        | `str`    | The endpoint path (e.g., `"/projects"`).                   |
-| `**kwargs`    | `any`    | Additional arguments passed to the underlying HTTP client. |
+`Project.memory` returns a `Memory` object scoped to the project's organization and project IDs. The optional metadata is applied to memory operations created by that object.
 
-### `close`
+## Memory
 
-Cleanly shut down the HTTP connection pool. This is called automatically if using the client as a context manager.
+Use `Memory.add` to add an episode and `Memory.search` to search. Search returns a `SearchResult` model; its `content` contains episodic and semantic results when those types are available.
 
 ```python
-client.close()
+memory.add("I prefer vegetarian meals", role="user")
+result = memory.search("What meals should I suggest?")
+
+episodic = result.content.episodic_memory
+if episodic is not None:
+    for episode in episodic.short_term_memory.episodes:
+        print(episode.content)
 ```
 
-### `health_check`
+The `Memory` class also provides `delete_episodic` and `delete_semantic` methods for deleting by memory ID. See the [memory API](./memory_api) for the available arguments and result types.
 
-A convenience method to check that the server is ready to serve requests. It requests `/api/v2/ready`.
+## Configuration and system checks
 
-```python
-status = client.health_check()
-```
+`client.config()` returns a `Config` object for supported configuration operations. `client.health_check()` requests `/api/v2/ready` and returns the server's readiness response. `client.get_metrics()` returns the Prometheus metrics text.
 
-**Returns:**
-
-A dictionary containing `status`, `service`, `version`, and `stores`, the result of checking each database the memory configuration uses and whether it is required. A required database is one a default add or search on a new project reaches. Raises `requests.RequestException` when a required database does not answer, because the server then answers 503. When only an optional database fails, the server answers 200 and `status` is `degraded`.
-
-------
-
-## Usage Patterns
-
-### Context Manager (Recommended)
-
-Using a context manager ensures that connections are released even if an error occurs.
+Use the client as a context manager to close its HTTP session when finished:
 
 ```python
 with MemMachineClient(base_url="http://localhost:8080") as client:
-    project = client.projects.get("my_org", "my_proj")
-    # client.close() is called automatically here
+    project = client.get_project("my-org", "support-agent")
 ```
 
-### Error Handling
-
-The SDK raises custom `RestError` exceptions for API-level validation or logic errors, allowing for granular error catching.
-
-```python
-from memmachine_client.exceptions import RestError
-
-try:
-    client.projects.delete("org", "non_existent_proj")
-except RestError as e:
-    print(f"Server returned {e.code}: {e.message}")
-```
+For an advanced HTTP request, `client.request(method, url, ...)` accepts a full URL and returns a `requests.Response`. The client raises `requests` exceptions for HTTP and transport failures.

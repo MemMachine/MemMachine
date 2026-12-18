@@ -106,8 +106,10 @@ The script generates a `migration_stats_{run_id}.json` file in the `output/` dir
 You can query your MemMachine instance directly to see if the new memories appear in your project.
 
 ```bash
-# Example: List the last 5 episodic memories added
-curl -X GET "http://localhost:8080/v1/orgs/{orgId}/projects/{projectId}/memories?limit=5&type=episodic"
+# Example: List the first 5 episodic memories in a project
+curl -X POST "http://localhost:8080/api/v2/memories/list" \
+  -H "Content-Type: application/json" \
+  -d '{"org_id":"my-org","project_id":"my-project","type":"episodic","page_size":5,"page_num":0}'
 ```
 </Step>
 <Step title="Review the Trace (Optional)">

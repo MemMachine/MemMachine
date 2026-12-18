@@ -74,29 +74,34 @@ Once started, you can access:
 - **MemMachine API**: http://localhost:8080
 - **Qdrant Dashboard** (`event`): http://localhost:6333/dashboard
 - **Neo4j Browser** (`declarative`): http://localhost:7474
-- **Health Check**: http://localhost:8080/health
-- **Metrics**: http://localhost:8080/metrics
+- **Readiness Check**: http://localhost:8080/api/v2/ready
+- **Metrics**: http://localhost:8080/api/v2/metrics
 
 ### 5. Test the Setup
 ```bash
-# Test health endpoint
-curl http://localhost:8080/health
+# Test readiness endpoint
+curl http://localhost:8080/api/v2/ready
 
-# Test memory storage
-curl -X POST "http://localhost:8080/v1/memories" \
+# Create a project
+curl -X POST "http://localhost:8080/api/v2/projects" \
   -H "Content-Type: application/json" \
   -d '{
-    "session": {
-      "group_id": "test-group",
-      "agent_id": ["test-agent"],
-      "user_id": ["test-user"],
-      "session_id": "test-session-123"
-    },
-    "producer": "test-user",
-    "produced_for": "test-user",
-    "episode_content": "Hello, this is a test message",
-    "episode_type": "text",
-    "metadata": {"test": true}
+    "org_id": "test-org",
+    "project_id": "test-project"
+  }'
+
+# Add a memory to the project
+curl -X POST "http://localhost:8080/api/v2/memories" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "org_id": "test-org",
+    "project_id": "test-project",
+    "messages": [{
+      "content": "Hello, this is a test message",
+      "producer": "test-user",
+      "role": "user",
+      "metadata": {"user_id": "test-user", "session_id": "test-session-123"}
+    }]
   }'
 ```
 

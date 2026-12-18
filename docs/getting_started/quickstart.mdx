@@ -71,10 +71,10 @@ Before installing MemMachine, ensure you have the following prerequisites:
     Once the script completes, your MemMachine server should be running. You can verify it by checking the health endpoint:
 
     ```bash
-    curl http://localhost:8080/health
+    curl http://localhost:8080/api/v2/ready
     ```
 
-    You should receive a response indicating the server status is healthy.
+    You should receive a JSON readiness response. A `healthy` status means all checked stores answered; `degraded` means only optional stores failed.
   </Step>
 </Steps>
 

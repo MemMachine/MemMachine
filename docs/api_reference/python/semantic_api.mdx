@@ -1,120 +1,38 @@
 ---
 title: "Semantic API"
-description: "Reference for managing structured Knowledge Sets, Categories, and Tags"
+description: "Python client methods for semantic memory and its sets, categories, and tags."
 icon: "diagram-project"
 ---
 
-The `client.semantic` namespace manages the structured "Knowledge Graph" of your projects. Unlike episodic memory, which is a stream of events, semantic memory is used for organized facts, user preferences, and entity relationships.
+Semantic-memory operations are methods on the `Memory` object returned by `project.memory(...)`; there is no separate `client.semantic` namespace. The object supplies the organization and project IDs for each request.
 
-## Semantic Sets
+## Set types
 
-Sets are the top-level containers for structured data within a project (e.g., a "User Preferences" set or a "Product Catalog" set).
-
-### `create_set_type`
-Defines a new type of semantic set that can be instantiated.
+`create_semantic_set_type` defines a set type from its ordered `metadata_tags` and can also take a name, description, and `is_org_level` flag. It returns the created set type ID. Use `list_semantic_set_types` to list set types and `delete_semantic_set_type` to delete one by ID. `get_semantic_set_id` gets or creates a set ID from the metadata-tag keys and optional set metadata; `list_semantic_set_ids` lists sets.
 
 ```python
-client.semantic.create_set_type(
-    org_id="my_org",
-    project_id="my_proj",
-    name="UserPreferences",
-    description="Stores long-term user habits and settings"
+set_type_id = memory.create_semantic_set_type(
+    metadata_tags=["user_id"],
+    name="User profile",
+    description="Facts associated with a user",
 )
 ```
 
-| **Parameter** | **Type** | **Description**                        |
-| ------------- | -------- | -------------------------------------- |
-| `org_id`      | `str`    | Organization identifier.               |
-| `project_id`  | `str`    | Project identifier.                    |
-| `name`        | `str`    | Unique name for the set type.          |
-| `description` | `str`    | Optional summary of the set's purpose. |
+## Categories and tags
 
-------
+The client provides methods to retrieve, add, disable, and delete semantic categories, and to add and delete semantic tags:
 
-## Categories
+- `get_semantic_category(...)`
+- `add_semantic_category(set_id=..., category_name=..., prompt=..., description=...)`
+- `add_semantic_category_template(...)`
+- `list_semantic_category_templates(...)`
+- `disable_semantic_category(...)`
+- `delete_semantic_category(...)`
+- `add_semantic_tag(category_id=..., tag_name=..., tag_description=...)`
+- `delete_semantic_tag(...)`
 
-Categories live inside Sets and define specific schemas for the data being stored.
+`get_semantic_category` takes a category ID and returns the category or `None` if it is not found. `add_semantic_category`, `add_semantic_category_template`, and `add_semantic_tag` return the ID they create. `delete_semantic_category` and `delete_semantic_tag` take an ID; `disable_semantic_category` takes a set ID and category name.
 
-### `add_category`
+## Semantic features
 
-Adds a new category to an existing semantic set.
-
-```python
-client.semantic.add_category(
-    org_id="my_org",
-    project_id="my_proj",
-    set_id="set_123",
-    name="DietaryRestrictions",
-    template_id="v1_template"
-)
-```
-
-| **Parameter** | **Type** | **Description**                          |
-| ------------- | -------- | ---------------------------------------- |
-| `org_id`      | `str`    | Organization identifier.                 |
-| `project_id`  | `str`    | Project identifier.                      |
-| `set_id`      | `str`    | The ID of the parent Set.                |
-| `name`        | `str`    | Name of the category.                    |
-| `template_id` | `str`    | Optional schema template for validation. |
-
-------
-
-## Tags
-
-Tags are the individual "facts" or "labels" stored within a category.
-
-### `add_tag`
-
-Adds a specific semantic tag to a category.
-
-```python
-client.semantic.add_tag(
-    org_id="my_org",
-    project_id="my_proj",
-    category_id="cat_456",
-    value="Vegetarian",
-    metadata={"confidence": 0.98}
-)
-```
-
-| **Parameter** | **Type** | **Description**                              |
-| ------------- | -------- | -------------------------------------------- |
-| `org_id`      | `str`    | Organization identifier.                     |
-| `project_id`  | `str`    | Project identifier.                          |
-| `category_id` | `str`    | The ID of the parent Category.               |
-| `value`       | `str`    | The actual tag content (e.g., "Vegetarian"). |
-| `metadata`    | `dict`   | Optional key-value pairs for the tag.        |
-
-------
-
-## Retrieval
-
-### `get_features`
-
-Retrieves all semantic features (sets, categories, and tags) associated with a project or specific filter.
-
-| **Parameter** | **Type** | **Default**  | **Description**                        |
-| ------------- | -------- | ------------ | -------------------------------------- |
-| `org_id`      | `str`    | **Required** | Organization identifier.               |
-| `project_id`  | `str`    | **Required** | Project identifier.                    |
-| `filter_dict` | `dict`   | `None`       | Filter by specific tags or categories. User metadata keys must be prefixed with `m.` / `metadata.`. Unknown or misspelled fields return a 400 error. |
-
-------
-
-## Deletion
-
-### `delete_tag`
-
-Removes a specific tag from a category.
-
-```python
-client.semantic.delete_tag(
-    org_id="my_org",
-    project_id="my_proj",
-    tag_id="tag_789"
-)
-```
-
-<Warning>
-Deleting a Set Type will recursively delete all Categories and Tags associated with it. This action cannot be undone.
-</Warning>
+Use `add_feature`, `get_feature`, and `update_feature` to manage semantic features. `Memory.search` can return semantic results in `SearchResult.content.semantic_memory`; see the [memory API](./memory_api) for search and filter behavior.

@@ -40,7 +40,7 @@ From the repo root, you can start MemMachine using the provided compose helper:
 Once it’s running, verify:
 
 ```bash
-curl -s http://localhost:8080/health
+curl -s http://localhost:8080/api/v2/ready
 ```
 
 ## Install Dependencies
@@ -97,7 +97,7 @@ The script runs two short conversations:
 - This script uses `project.memory()` with no explicit `user_id` / `session_id`. For real applications, you typically want per-user/per-session isolation, e.g.:
 
   ```python
-  mem = project.memory(user_id="user123", session_id="session456")
+  mem = project.memory(metadata={"user_id": "user123", "session_id": "session456"})
   ```
 
 - If you see connection errors, confirm the server is running and `MEMMACHINE_BASE_URL` is reachable.

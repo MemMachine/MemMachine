@@ -46,13 +46,13 @@ sequenceDiagram
 
     Note over App, SDK: Initialization
     App->>SDK: Init MemMachineClient(base_url)
-    App->>SDK: create_project(org="my-org", project="agent-1")
+    App->>SDK: create_project(org_id="my-org", project_id="agent-1")
     SDK->>API: POST /api/v2/projects
     API->>DB: Create Project Record
     API-->>SDK: 200 OK (Project Config)
 
     Note over App, SDK: Runtime Operation
-    App->>SDK: project.memory(user="alice", agent="bot")
+    App->>SDK: project.memory(metadata={user_id: "alice", agent_id: "bot"})
     App->>SDK: memory.add("I like pizza")
     SDK->>API: POST /api/v2/memories
     API->>DB: Store Episode & Update Semantic Profile
@@ -132,28 +132,16 @@ def main():
 
     print(f"Query: {query}")
     print("Results found:")
-    for idx, item in enumerate(results.get('episodic_memory', [])):
-        print(f"[{idx+1}] {item['content']} (Role: {item['producer_role']})")
+    episodic = results.content.episodic_memory
+    if episodic is not None:
+        for item in episodic.short_term_memory.episodes:
+            print(f"{item.content} (Role: {item.producer_role})")
 
 if __name__ == "__main__":
     main()
 ```
 
-The expected output from running the above Hello World script should look like this:
-```bash title="Hello World Expected Output"
-python sample.py
-Initializing Project...
-Connected to Project: acme-corp/support-bot-v1
-Adding memories...
-
-Searching for context...
-Query: What should I suggest for dinner?
-Results found:
-[1] I am strictly vegetarian and I love spicy food. (Role: user)
-[2] Noted, I will recommend vegetarian spicy options. (Role: assistant)
-[3] I am strictly vegetarian and I love spicy food. (Role: user)
-[4] Noted, I will recommend vegetarian spicy options. (Role: assistant)
-```
+The search result is a `SearchResult` model. The returned episodes depend on the server's configured short-term and long-term stores.
 
 ## Explore the API
 
@@ -205,4 +193,4 @@ The **Memory** object is a transient interface bound to a specific *context*. It
 **Key Methods:**
 - `add(content, role, ...)`: Stores a new memory episode.
 - `search(query, ...)`: Semantically searches for relevant memories.
-- `delete()`: Deletes memories matching specific criteria.
+- `delete_episodic()` and `delete_semantic()`: Delete episodic or semantic memories by ID.

@@ -129,29 +129,31 @@ project = client.get_project(org_id="my-org", project_id="my-project")
 ```python
 # Create a memory interface for a specific context
 memory = project.memory(
-    user_id="user123",  # User identifier (stored in metadata)
-    agent_id="agent456",  # Agent identifier (stored in metadata)
-    session_id="session789",  # Session identifier (stored in metadata)
-    group_id="group1",  # Optional: Group identifier (stored in metadata)
+    metadata={
+        "user_id": "user123",
+        "agent_id": "agent456",
+        "session_id": "session789",
+        "group_id": "group1",
+    },
 )
 
 # Add memories
 # Note: Default values when not specified:
-# - role defaults to "user"
-# - producer defaults to user_id (if set) or "user"
-# - produced_for defaults to agent_id (if set) or "agent"
-# - episode_type defaults to "text" (stored in metadata)
-# - metadata defaults to {} (empty dict, but context fields like user_id are auto-added)
+# - role defaults to an empty string
+# - producer defaults to "user" on the server
+# - produced_for defaults to an empty string
+# - episode_type defaults to "message" on the server
+# - metadata defaults to {}; project.memory metadata is merged into add metadata
 # - timestamp is automatically set to current time
 memory.add(
     content="I prefer Python over JavaScript",
-    role="user",  # Optional, defaults to "user"
+    role="user",  # Optional, defaults to an empty string
     metadata={"type": "preference"},  # Optional, defaults to {}
 )
 
 memory.add(
     content="I understand you prefer Python",
-    role="assistant",  # Optional, defaults to "user"
+    role="assistant",  # Optional, defaults to an empty string
 )
 
 # Search memories
@@ -160,18 +162,15 @@ memory.add(
 # - expand_context defaults to 0
 # - score_threshold defaults to None
 # - agent_mode defaults to False
-# - filter_dict defaults to None (but context filters from user_id/agent_id/session_id are auto-applied)
+# - filter_dict defaults to None (metadata filters from project.memory context are applied)
 results = memory.search(
     query="What are the user's preferences?",
     limit=10,  # Optional, defaults to 10
 )
 
-# Results structure:
-# {
-#     "episodic_memory": [...],      # List of episodic memory results
-#     "episode_summary": [...],      # Summaries of episodes
-#     "semantic_memory": [...]       # List of semantic memory results
-# }
+# Search returns a SearchResult model. Episodic results are at
+# results.content.episodic_memory; semantic results are at
+# results.content.semantic_memory.
 ```
 
 ### Memory Operations
@@ -189,7 +188,7 @@ memory.delete_semantic(semantic_ids=["sem1", "sem2"])
 
 # Get current context
 context = memory.get_context()
-# Returns: {"org_id": "...", "project_id": "...", "user_id": "...", ...}
+# Returns: {"org_id": "...", "project_id": "...", "metadata": {...}}
 ```
 
 ## REST API Usage Examples
@@ -408,7 +407,7 @@ curl -X POST "http://localhost:8080/api/v2/memories/semantic/delete" \
 Check if the MemMachine server is running and healthy:
 
 ```bash
-curl -X GET "http://localhost:8080/health"
+curl -X GET "http://localhost:8080/api/v2/ready"
 ```
 
 **Response**: Returns server health status.
@@ -418,7 +417,7 @@ curl -X GET "http://localhost:8080/health"
 Get Prometheus metrics (useful for monitoring):
 
 ```bash
-curl -X GET "http://localhost:8080/metrics"
+curl -X GET "http://localhost:8080/api/v2/metrics"
 ```
 
 **Response**: Returns Prometheus-formatted metrics.
@@ -449,7 +448,7 @@ project = client.get_project(org_id="my-org", project_id="chatbot-project")
 
 def handle_user_message(user_id: str, session_id: str, message: str):
     # Create memory context for this user/session
-    memory = project.memory(user_id=user_id, session_id=session_id)
+    memory = project.memory(metadata={"user_id": user_id, "session_id": session_id})
 
     # Store user message
     memory.add(content=message, role="user")
@@ -474,7 +473,7 @@ def handle_user_message(user_id: str, session_id: str, message: str):
 ```python
 def handle_group_message(group_id: str, user_id: str, message: str):
     memory = project.memory(
-        group_id=group_id, user_id=user_id, session_id=f"group-{group_id}"
+        metadata={"group_id": group_id, "user_id": user_id, "session_id": f"group-{group_id}"}
     )
 
     # Store message
@@ -491,73 +490,32 @@ def handle_group_message(group_id: str, user_id: str, message: str):
 
 ```python
 def learn_user_preference(user_id: str, preference: str, category: str):
-    memory = project.memory(user_id=user_id)
+    memory = project.memory(metadata={"user_id": user_id})
 
-    # Store preference as semantic memory
+    # Store the preference as an episode with searchable metadata.
     memory.add(
         content=preference,
         role="user",
-        episode_type="semantic",  # Store in semantic memory
         metadata={"category": category, "type": "preference"},
     )
 
 
 def get_user_preferences(user_id: str, category: str = None):
-    memory = project.memory(user_id=user_id)
+    memory = project.memory(metadata={"user_id": user_id})
 
     query = f"user preferences"
     if category:
         query += f" about {category}"
 
     results = memory.search(query=query, limit=20)
-    return results["semantic_memory"]
+    return results.content.semantic_memory
 ```
 
 ## Data Types and Structures
 
-### Message Structure
+`Memory.add()` accepts message content, role, producer and recipient identifiers, an optional episode type, metadata, and timestamp. It returns a list of `AddMemoryResult` objects, each with a `uid`.
 
-```python
-{
-    "content": str,  # Required: The message content
-    "producer": str,  # Optional: Who created this (defaults to "user")
-    "produced_for": str,  # Optional: Who this is for (defaults to "")
-    "role": str,  # Optional: "user", "assistant", or "system" (defaults to "")
-    "timestamp": str,  # Optional: ISO 8601 timestamp (defaults to current time in UTC)
-    "metadata": dict,  # Optional: Additional metadata (defaults to {})
-}
-```
-
-### Search Results Structure
-
-```python
-{
-    "episodic_memory": [  # List of episodic memory results
-        {
-            "content": str,
-            "producer": str,
-            "produced_for": str,
-            "role": str,
-            "timestamp": str,
-            "metadata": dict,
-            # ... other fields
-        }
-    ],
-    "episode_summary": [  # Summaries of episodes
-        {
-            "content": str,
-            # ... other fields
-        }
-    ],
-    "semantic_memory": [  # List of semantic memory results
-        {
-            "content": str,
-            "metadata": dict,
-            # ... other fields
-        }
-    ],
-}
-```
+`Memory.search()` returns a `SearchResult` model. Episodic results are available at `result.content.episodic_memory`, with short-term and long-term episodes in separate fields. Semantic results are available at `result.content.semantic_memory`.
 
 ## Error Handling
 
@@ -569,7 +527,7 @@ Common HTTP status codes:
 - **404 Not Found**: Resource not found (e.g., project doesn't exist)
 - **422 Unprocessable Entity**: Validation error
 - **500 Internal Server Error**: Server-side error
-- **503 Service Unavailable**: Service not ready (check `/health` endpoint)
+- **503 Service Unavailable**: A required store is unavailable (check `/api/v2/ready`)
 
 Always check response status and handle errors appropriately:
 
@@ -600,19 +558,20 @@ except requests.HTTPError as e:
 - `config.reranker`: Defaults to `""` (uses server's configured default reranker)
 
 ### Memory.add() (Python SDK)
-- `role`: Defaults to `"user"`
-- `producer`: Defaults to `user_id` (if set on Memory instance) or `"user"`
-- `produced_for`: Defaults to `agent_id` (if set on Memory instance) or `"agent"`
-- `episode_type`: Defaults to `"text"` (stored in metadata)
-- `metadata`: Defaults to `{}` (empty dict, but context fields like `user_id`, `agent_id`, `session_id` are automatically added)
-- `timestamp`: Automatically set to current time (not a parameter)
+- `role`: Defaults to an empty string
+- `producer`: If omitted, the server uses its default (`"user"`)
+- `produced_for`: If omitted, the server uses its default (empty string)
+- `episode_type`: Optional; the server defaults it to `"message"`
+- `memory_types`: If omitted, the server adds the message to episodic and semantic memory
+- `metadata`: Defaults to `{}`; metadata passed to `project.memory()` is merged with per-call metadata
+- `timestamp`: If omitted, the server uses the current UTC time
 
 ### Memory.search() (Python SDK)
 - `limit`: Defaults to `10` (used as `top_k` in API)
 - `expand_context`: Defaults to `0`
 - `score_threshold`: Defaults to `None` (no threshold filtering)
 - `agent_mode`: Defaults to `False`
-- `filter_dict`: Defaults to `None`, but context filters from `user_id`, `agent_id`, and `session_id` are automatically applied
+- `filter_dict`: Defaults to `None`; metadata filters from the `Memory` object's context metadata are automatically applied
 
 ### REST API v2 Defaults
 - **Add Memories**: `producer` defaults to `"user"`, `produced_for` defaults to `""`, `role` defaults to `""`, `timestamp` defaults to current time, `metadata` defaults to `{}`, `types` defaults to `[]` (all memory types)
@@ -624,7 +583,7 @@ except requests.HTTPError as e:
 
 2. **Set explicit user IDs**: Always provide explicit `user_id` values for proper memory isolation. Never rely on defaults in production.
 
-3. **Use appropriate roles**: In the Python SDK, `role` defaults to `"user"`. Use `role="user"` for user messages, `role="assistant"` for AI responses, and `role="system"` for system messages. Note: In the REST API, `role` defaults to an empty string, so it's recommended to always specify it.
+3. **Use appropriate roles**: Specify `role="user"` for user messages, `role="assistant"` for AI responses, and `role="system"` for system messages. The Python client and REST API default the role to an empty string.
 
 4. **Search before responding**: Query memory for relevant context before generating responses to provide personalized, context-aware answers.
 
@@ -639,7 +598,7 @@ except requests.HTTPError as e:
    )
    ```
 
-7. **Monitor health**: Use the `/health` endpoint to check server status before making requests.
+7. **Check readiness**: Use `/api/v2/ready` to check whether the stores required for requests are available.
 
 8. **Handle timeouts**: Set appropriate timeouts for API calls, especially for search operations which may take longer.
 

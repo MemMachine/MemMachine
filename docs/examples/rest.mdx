@@ -43,11 +43,7 @@ curl -X POST "http://127.0.0.1:8080/api/v2/projects" \
 -d '{
   "org_id": "my-org",
   "project_id": "my-first-project",
-  "description": "A test project for REST API",
-  "config": {
-    "embedder": "my-openai-embedder",
-    "reranker": "my-rrf-reranker"
-  }
+  "description": "A test project for REST API"
 }'
 ```
 </Step>
@@ -85,7 +81,7 @@ You will receive a JSON response containing the results of the operation.
 </Step>
 <Step title="Search for the Memory">
 
-Now let's find the memory we just added. The `POST /api/v2/memories/search` endpoint searches both episodic and semantic memory. Set `agent_mode` to `true` to use retrieval-agent search behavior.
+Now let's find the memory we just added. The `POST /api/v2/memories/search` endpoint searches episodic and semantic memory by default.
 
 **Command:**
 
@@ -97,14 +93,13 @@ curl -X POST "http://127.0.0.1:8080/api/v2/memories/search" \
   "project_id": "my-first-project",
   "query": "simple test memory",
   "top_k": 5,
-  "types": ["episodic", "semantic"],
-  "agent_mode": true
+  "types": ["episodic", "semantic"]
 }'
 ```
 
 **Expected Output:**
 
-You should see a JSON response containing `episodic_memory` and `semantic_memory` results that match your query.
+The response contains a `content` object. Episodic results are under `content.episodic_memory`; semantic results are under `content.semantic_memory`. Either field can be empty or `null` when there are no matching results.
 </Step>
 <Step title="Delete Memories">
 
@@ -112,30 +107,24 @@ To clean up, you can use the `POST /api/v2/memories/episodic/delete` endpoint to
 
 **Command:**
 ```bash
-curl -X POST "[http://127.0.0.1:8080/api/v2/memories/episodic/delete](http://127.0.0.1:8080/api/v2/memories/episodic/delete)" \
+curl -X POST "http://127.0.0.1:8080/api/v2/memories/episodic/delete" \
 -H "Content-Type: application/json" \
 -d '{
   "org_id": "my-org",
   "project_id": "my-first-project",
-  "episodic_id": "specific-id-here",
-  "episodic_ids": []
+  "episodic_id": "replace-with-uid-from-add-response"
 }'
 ```
 
-You will also want to use the `POST /api/v2/memories/semantic/delete` endpoint to remove distilled facts, traits, or knowledge entries:
-```
-curl -X POST "[http://127.0.0.1:8080/api/v2/memories/semantic/delete](http://127.0.0.1:8080/api/v2/memories/semantic/delete)" \
+The `POST /api/v2/memories/semantic/delete` endpoint removes semantic memories by ID:
+
+```bash
+curl -X POST "http://127.0.0.1:8080/api/v2/memories/semantic/delete" \
 -H "Content-Type: application/json" \
 -d '{
   "org_id": "my-org",
   "project_id": "my-first-project",
-  "semantic_id": "specific-id-here",
-  "semantic_ids": []
+  "semantic_id": "replace-with-semantic-memory-id"
 }'
-</Step> </Steps>
-    "producer": "user-alice"
-  }
-}'
-```
 </Step>
 </Steps>

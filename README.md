@@ -46,7 +46,7 @@ pip install memmachine-client
 ```
 
 ```python
-from memmachine_client import import MemMachineClient
+from memmachine_client import MemMachineClient
 
 # Initialize the client
 client = MemMachineClient(base_url="http://localhost:8080")
@@ -56,10 +56,12 @@ project = client.get_or_create_project(org_id="my_org", project_id="my_project")
 
 # Create a memory instance for a user session
 memory = project.memory(
-    group_id="default",
-    agent_id="travel_agent",
-    user_id="alice",
-    session_id="session_001"
+    metadata={
+        "group_id": "default",
+        "agent_id": "travel_agent",
+        "user_id": "alice",
+        "session_id": "session_001",
+    }
 )
 
 # Add a memory
@@ -68,8 +70,10 @@ memory.add("I prefer aisle seats on flights", metadata={"category": "travel"})
 
 # Search memories
 results = memory.search("What are my flight preferences?")
-print(results.content.episodic_memory.long_term_memory.episodes[0].content)
-# => "I prefer aisle seats on flights"
+episodic = results.content.episodic_memory
+if episodic is not None:
+    for episode in episodic.short_term_memory.episodes:
+        print(episode.content)
 ```
 
 For full installation options (Docker, self-hosted, cloud), visit the
