@@ -612,14 +612,16 @@ and the registered consumers are all the store's.
   count of attempts without progress goes on, and its wait stays as its
   retries left it. Its retry is due at once, as after every failed call for
   next changes or second passes.
-- **A change that no call can finish is a defect of the consumer.** The store
-  accepts a change on what it carries, so a change that a consumer's calls can
-  never finish is a fault on our side, as grave as an outage of what the
-  consumer depends on. The aim is to remove such cases, not to serve a
-  partition well while they pile up. So the design loses nothing, shows which
-  change it is, and keeps its cost from other partitions; it makes no rule to
-  keep a partition with a steady share of such changes fast. That partition
-  falls behind until the consumer is fixed, as in an outage. In a simulation of
+- **A change that no call can finish is MemMachine's defect.** The store
+  accepts a change on what it carries, so a change that stays among the
+  failures because no call can finish it is MemMachine's fault, however its
+  calls fail: most likely a defect of the consumer. It is as grave as an
+  outage of what the consumer depends on. The aim is to remove such cases, not
+  to serve a partition well while they pile up. So the design loses nothing,
+  shows which change it is, and limits what it costs other partitions; it
+  makes no rule to keep a partition with a steady share of such changes fast.
+  That partition
+  falls behind until the defect is fixed, as in an outage. In a simulation of
   partitions with 0.8 changes a second each in requests of 10, in which a share
   of the changes failed every call for 24 hours and none after, with
   `retry_now` called then, the last change from before was done 3.8 minutes
@@ -1073,7 +1075,7 @@ and the registered consumers are all the store's.
   still runs, so a consumer renews before its lease ends and limits the time
   of each step of its work.
 - A partition with a steady share of changes that no call can finish falls
-  behind until the consumer is fixed.
+  behind until the defect is fixed.
 - After a failure that lasted long, a change is retried only within as long
   again, until `retry_now` is called.
 - Every read of a consumer includes one read of its hits' incarnations.
