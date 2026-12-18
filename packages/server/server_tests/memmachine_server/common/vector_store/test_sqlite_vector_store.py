@@ -1497,6 +1497,18 @@ async def _get_index_saved(engine, partition_uuid: UUID) -> bool | None:
         ).scalar_one_or_none()
 
 
+async def _stored_record_uuids(
+    engine, store: SQLiteVectorStore, partition_uuid: UUID
+) -> set[UUID]:
+    """The UUIDs a partition's records table holds."""
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with session_factory() as session:
+        rows = (
+            await session.execute(select(store._records_table(partition_uuid).c.uuid))
+        ).all()
+    return {row.uuid for row in rows}
+
+
 class TestIndexFileDurability:
     """Once the index has been saved, the file is part of the durable contract."""
 
@@ -1662,6 +1674,54 @@ class TestIndexFileDurability:
         await store2.shutdown()
         await engine2.dispose()
 
+    @pytest.mark.asyncio
+    async def test_a_reverted_publication_costs_search_not_the_record_row(
+        self, tmp_path
+    ):
+        """After a device reverts every publication that held a record, the record keeps its row, and search omits it.
+
+        A device that loses a flushed write while keeping a later one can
+        revert a publication after the store has deleted the pending
+        operations that publication held.
+        """
+        db_path = tmp_path / "test.db"
+        store1, engine1 = await _fresh_store(db_path, tmp_path, save_threshold=1)
+
+        partition = await _created(store1)
+        r1 = _make_record(vector=_normalize([1.0, 0.0, 0.0]))
+        await partition.upsert(records=[r1])
+
+        index_dir = tmp_path / "indexes"
+        idx_files = list(index_dir.glob("*.idx"))
+        assert len(idx_files) == 1
+        published_without_r2 = idx_files[0].read_bytes()
+
+        # With `save_threshold=1`, this upsert saves an index holding r1 and
+        # r2, then deletes the pending operation that holds r2's vector.
+        r2 = _make_record(vector=_normalize([0.0, 1.0, 0.0]))
+        await partition.upsert(records=[r2])
+        assert await _pending_operation_count(engine1) == 0
+
+        await store1.shutdown()
+        await engine1.dispose()
+
+        # Simulate a device that lost both publications that held r2: the save
+        # the upsert made and the save `shutdown` made.
+        idx_files[0].write_bytes(published_without_r2)
+
+        store2, engine2 = await _fresh_store(db_path, tmp_path)
+        partition_2 = await store2.get_partition(partition._partition_uuid)
+
+        assert await _stored_record_uuids(
+            engine2, store2, partition._partition_uuid
+        ) == {r1.uuid, r2.uuid}
+
+        results = await partition_2.query(query_vectors=[r2.vector], limit=10)
+        assert [match.record_uuid for match in results[0].matches] == [r1.uuid]
+
+        await store2.shutdown()
+        await engine2.dispose()
+
 
 # ── Partition resources ──
 
@@ -1747,13 +1807,60 @@ class TestPartitionResources:
         assert await _table_names(engine) == baseline
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("save_threshold", [1, 1000])
+    async def test_a_drop_removes_what_an_interrupted_save_left(
+        self, tmp_path, save_threshold
+    ):
+        """A drop removes the temp file whether or not the partition's index was ever saved or is opened again."""
+        db_path = tmp_path / "test.db"
+        store1, engine1 = await _fresh_store(
+            db_path, tmp_path, save_threshold=save_threshold
+        )
+        partition = await _created(store1)
+        await partition.upsert(
+            records=[_make_record(vector=_normalize([1.0, 0.0, 0.0]))]
+        )
+        index_saved = await _get_index_saved(engine1, partition._partition_uuid)
+        assert index_saved is (save_threshold == 1)
+        # The process dies inside its next save: `store1` is not shut down.
+        await engine1.dispose()
+        index_path = store1._index_path(partition._partition_uuid)
+        index_temp_file_path = index_path.with_name(f"{index_path.name}.tmp")
+        index_temp_file_path.write_bytes(b"part of an index")
+
+        store2, engine2 = await _fresh_store(db_path, tmp_path)
+        await _purge_and_drop(store2, partition._partition_uuid)
+
+        assert list(index_path.parent.iterdir()) == []
+
+        await store2.shutdown()
+        await engine2.dispose()
+
+    @pytest.mark.asyncio
+    async def test_a_repeated_drop_removes_the_files_the_first_left(self, tmp_path):
+        """A drop cut short after its commit leaves the partition's files, and the drop that repeats it removes them."""
+        store, engine = await _fresh_store(tmp_path / "test.db", tmp_path)
+        partition = await _created(store)
+        index_path = store._index_path(partition._partition_uuid)
+        await _purge_and_drop(store, partition._partition_uuid)
+        index_path.write_bytes(b"an index")
+        index_path.with_name(f"{index_path.name}.tmp").write_bytes(b"part of one")
+
+        await _purge_and_drop(store, partition._partition_uuid)
+
+        assert list(index_path.parent.iterdir()) == []
+
+        await store.shutdown()
+        await engine.dispose()
+
+    @pytest.mark.asyncio
     async def test_a_save_that_a_drop_overtakes_leaves_no_index_file(self, tmp_path):
         """A save that finds its partition dropped removes the file it wrote."""
         stores: list[SQLiteVectorStore] = []
         partition_uuid = uuid4()
 
         class _DroppedWhileSaving(USearchVectorSearchEngine):
-            async def save(self, path: str) -> None:
+            async def save(self, path: Path) -> None:
                 await _purge_and_drop(stores[0], partition_uuid)
                 await super().save(path)
 
@@ -1777,7 +1884,7 @@ class TestPartitionResources:
         partition = await store.get_partition(partition_uuid)
 
         # Crossing the save threshold saves the index, and the drop commits
-        # while the file is written.
+        # before the file is written.
         await partition.upsert(
             records=[_make_record(vector=_normalize([1.0, 0.0, 0.0]))]
         )
