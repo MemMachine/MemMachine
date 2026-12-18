@@ -416,6 +416,10 @@ class FailureRow(BaseIngotStore):
             "(claim_number IS NULL) = (leased_until IS NULL)",
             name="ingot_store_fl__claim",
         ),
+        # An add has one pass.
+        CheckConstraint(
+            "kind = 'delete' OR NOT second_pass", name="ingot_store_fl__second_pass"
+        ),
         CheckConstraint(
             "attempts_without_progress >= 1", name="ingot_store_fl__attempts"
         ),
