@@ -347,9 +347,9 @@ async def check_event_memory_storage_prepared(
     Each store not prepared is added to the report. Does nothing when the
     deployment configures no event memory.
     """
-    # Only the configuration lookup is in the `try`: a store's validation
-    # inside it would turn a database that is down, which raises plain
-    # `ConfigurationError`, into a deployment with no event memory.
+    # Only the configuration lookup is in the `try`: a `ConfigurationError`
+    # from a store's validation inside it would be taken for a deployment
+    # with no event memory.
     try:
         vector_store_id, segment_store_id, embedder_id = deployment_event_memory_ids(
             resource_manager.config

@@ -577,8 +577,8 @@ def test_check_starts_no_store_and_no_purge(configuration_path, monkeypatch, pre
     [
         pytest.param(SqlAlchemyEpisodeStore, SQLAlchemySegmentStore, id="episode"),
         # Event memory's stores are checked after a lookup that answers a
-        # deployment with no event memory by `ConfigurationError`, the error
-        # a database that is down raises; it must not be taken for that.
+        # deployment with no event memory by `ConfigurationError`; one raised
+        # by a store's validation must not be taken for that.
         pytest.param(SQLAlchemySegmentStore, SQLiteVectorStore, id="event-memory"),
     ],
 )
