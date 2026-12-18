@@ -80,7 +80,7 @@ status = client.health_check()
 
 **Returns:**
 
-A dictionary containing `status`, `service`, `version`, and `stores`, the result of checking each database the memory configuration uses and whether it is required. A required database is one a default add or search on a new project reaches. Raises `requests.RequestException` when a required database does not answer, because the server then answers 503. When only an optional database fails, the server answers 200 and `status` is `degraded`.
+A dictionary containing `status`, `service`, `version`, and `stores`, the result of checking each database the memory configuration uses and whether it is required. A required database is one a default add or search on a new project reaches. Raises `requests.HTTPError` when a required database does not answer, because the server then answers 503; the client does not retry that 503. When the 503 came from the MemMachine server, `err.response.json()` gives the same dictionary with `status` `unhealthy`, its `stores` naming the database that failed; a proxy in front of the server can answer 503 with another body, which may not be JSON. Raises `requests.RequestException` when the server cannot be reached. When only an optional database fails, the server answers 200 and `status` is `degraded`.
 
 ------
 

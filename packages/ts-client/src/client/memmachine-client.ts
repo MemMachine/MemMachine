@@ -1,4 +1,4 @@
-import axios, { type AxiosInstance } from 'axios'
+import axios, { type AxiosError, type AxiosInstance } from 'axios'
 import axiosRetry from 'axios-retry'
 
 import { handleAPIError } from '@/errors'
@@ -10,6 +10,13 @@ function hasProxyEnv(): boolean {
   if (typeof process === 'undefined' || !process.env) return false
   const { HTTPS_PROXY, HTTP_PROXY, https_proxy, http_proxy } = process.env
   return Boolean(HTTPS_PROXY || HTTP_PROXY || https_proxy || http_proxy)
+}
+
+function shouldRetry(error: AxiosError): boolean {
+  return (
+    axiosRetry.isNetworkOrIdempotentRequestError(error) ||
+    (typeof error?.response?.status === 'number' && [429, 500, 502, 503, 504].includes(error.response.status))
+  )
 }
 
 /**
@@ -81,10 +88,7 @@ export class MemMachineClient {
     axiosRetry(this.client, {
       retries: max_retries ?? 3,
       retryDelay: (retryCount, error) => axiosRetry.exponentialDelay(retryCount, error, 1000),
-      retryCondition: error =>
-        axiosRetry.isNetworkOrIdempotentRequestError(error) ||
-        (typeof error?.response?.status === 'number' &&
-          [429, 500, 502, 503, 504].includes(error.response.status))
+      retryCondition: shouldRetry
     })
   }
 
@@ -136,12 +140,24 @@ export class MemMachineClient {
    * server's memory configuration uses. It resolves while every required
    * database answers, with status `degraded` when an optional one does not.
    *
+   * A 503 is not retried. When the MemMachine server answered it, a required
+   * database does not answer, and the error's `body` is the same
+   * {@link HealthStatus} a success gives, with status `unhealthy` and `stores`
+   * naming the database that failed. A proxy in front of the server can answer
+   * 503 with another body.
+   *
    * @returns A promise that resolves to the server status and the outcome of checking each database.
-   * @throws {@link MemMachineAPIError} if the request fails, including when a required database does not answer and the server answers 503.
+   * @throws {@link MemMachineAPIError} if the request fails. When the server answered, the error's
+   *   `status` is the HTTP status code and `body` the parsed response; on a 503, check that
+   *   `body` has a `stores` array before reading it as a {@link HealthStatus}.
    */
   async healthCheck(): Promise<HealthStatus> {
     try {
-      const response = await this.client.get('/ready')
+      // /ready answers 503 with the store list; retrying it would only delay
+      // the same answer, so the health check retries every other failure.
+      const response = await this.client.get('/ready', {
+        'axios-retry': { retryCondition: error => error.response?.status !== 503 && shouldRetry(error) }
+      })
       return response.data
     } catch (error: unknown) {
       handleAPIError(error, 'Failed to check health status')
