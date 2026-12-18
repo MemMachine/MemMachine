@@ -36,6 +36,7 @@ from memmachine_server.common.partition_registry import (
 from memmachine_server.common.property_keys import (
     is_reserved_property_key,
     reserved_property_key,
+    validate_property_key,
 )
 from memmachine_server.common.reranker import Reranker
 from memmachine_server.common.vector_store import (
@@ -43,7 +44,6 @@ from memmachine_server.common.vector_store import (
     VectorStore,
     VectorStorePartition,
 )
-from memmachine_server.common.vector_store.data_types import is_valid_identifier
 
 from .data_types import (
     Block,
@@ -606,11 +606,7 @@ class EventMemoryPartition:
         """
         for event in events:
             for key in event.properties:
-                if not is_valid_identifier(key):
-                    raise ValueError(
-                        f"Property key {key!r} must match [a-z0-9_] and be at "
-                        "most 32 bytes."
-                    )
+                validate_property_key(key)
                 if is_reserved_property_key(key, system=_EVENT_MEMORY_SYSTEM):
                     raise ValueError(
                         f"Property key {key!r} is reserved for the event memory."

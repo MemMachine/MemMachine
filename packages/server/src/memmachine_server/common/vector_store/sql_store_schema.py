@@ -17,42 +17,54 @@ from sqlalchemy import (
     insert,
     select,
 )
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection
 
-from memmachine_server.common.data_types import PROPERTY_TYPE_TO_PROPERTY_TYPE_NAME
+from memmachine_server.common.data_types import (
+    PROPERTY_TYPE_NAME_MAX_LENGTH,
+    PROPERTY_TYPE_TO_PROPERTY_TYPE_NAME,
+    SIMILARITY_METRIC_NAME_MAX_LENGTH,
+)
 from memmachine_server.common.errors import NotPreparedError
 
-from .data_types import _IDENTIFIER_MAX_BYTES, VectorStoreSchema
-
-# Long enough for every similarity metric's value and property type's name.
-_NAME_MAX_LENGTH = 16
+from .data_types import IDENTIFIER_MAX_BYTES, VectorStoreSchema
 
 
-def store_schema_tables(metadata: MetaData, table_prefix: str) -> tuple[Table, Table]:
+def store_schema_tables(
+    *, metadata: MetaData, table_prefix: str
+) -> tuple[Table, Table]:
     """The table of stores and the table of their declared properties, in a catalog's metadata."""
     store_table = Table(
         f"{table_prefix}_st",
         metadata,
-        Column("vector_store_name", String(_IDENTIFIER_MAX_BYTES), primary_key=True),
+        Column("vector_store_name", String(IDENTIFIER_MAX_BYTES), primary_key=True),
         Column("vector_dimensions", Integer, nullable=False),
-        Column("similarity_metric", String(_NAME_MAX_LENGTH), nullable=False),
+        Column(
+            "similarity_metric",
+            String(SIMILARITY_METRIC_NAME_MAX_LENGTH),
+            nullable=False,
+        ),
     )
     declared_property_table = Table(
         f"{table_prefix}_dp",
         metadata,
         Column(
             "vector_store_name",
-            String(_IDENTIFIER_MAX_BYTES),
+            String(IDENTIFIER_MAX_BYTES),
             ForeignKey(store_table.c.vector_store_name, ondelete="CASCADE"),
             primary_key=True,
         ),
-        Column("property_key", String(_IDENTIFIER_MAX_BYTES), primary_key=True),
-        Column("property_type", String(_NAME_MAX_LENGTH), nullable=False),
+        Column("property_key", String(IDENTIFIER_MAX_BYTES), primary_key=True),
+        Column(
+            "property_type",
+            String(PROPERTY_TYPE_NAME_MAX_LENGTH),
+            nullable=False,
+        ),
     )
     return store_table, declared_property_table
 
 
 async def record_store_schema(
+    *,
     connection: AsyncConnection,
     tables: tuple[Table, Table],
     vector_store_name: str,
@@ -89,7 +101,8 @@ async def record_store_schema(
 
 
 async def validate_store_schema(
-    engine: AsyncEngine,
+    *,
+    connection: AsyncConnection,
     tables: tuple[Table, Table],
     vector_store_name: str,
     store_schema: VectorStoreSchema,
@@ -103,32 +116,32 @@ async def validate_store_schema(
             other dimensions, another metric, or other declared properties.
     """
     store_table, declared_property_table = tables
-    async with engine.connect() as connection:
-        recorded = (
+    recorded = (
+        await connection.execute(
+            select(
+                store_table.c.vector_dimensions, store_table.c.similarity_metric
+            ).where(store_table.c.vector_store_name == vector_store_name)
+        )
+    ).one_or_none()
+    recorded_properties = dict(
+        (
             await connection.execute(
                 select(
-                    store_table.c.vector_dimensions, store_table.c.similarity_metric
-                ).where(store_table.c.vector_store_name == vector_store_name)
-            )
-        ).one_or_none()
-        recorded_properties = dict(
-            (
-                await connection.execute(
-                    select(
-                        declared_property_table.c.property_key,
-                        declared_property_table.c.property_type,
-                    ).where(
-                        declared_property_table.c.vector_store_name == vector_store_name
-                    )
+                    declared_property_table.c.property_key,
+                    declared_property_table.c.property_type,
+                ).where(
+                    declared_property_table.c.vector_store_name == vector_store_name
                 )
             )
-            .tuples()
-            .all()
         )
+        .tuples()
+        .all()
+    )
 
+    database = connection.engine.url.database
     if recorded is None:
         raise NotPreparedError(
-            f"The schema of the vector store {vector_store_name!r} in {engine.url.database!r} "
+            f"The schema of the vector store {vector_store_name!r} in {database!r} "
             "is missing. Run `memmachine-server prepare`."
         )
     if tuple(recorded) != (
@@ -136,7 +149,7 @@ async def validate_store_schema(
         store_schema.similarity_metric.value,
     ):
         raise NotPreparedError(
-            f"The vector store {vector_store_name!r} in {engine.url.database!r} holds vectors "
+            f"The vector store {vector_store_name!r} in {database!r} holds vectors "
             f"other than this store's: {store_schema.vector_dimensions} dimensions "
             f"by {store_schema.similarity_metric.value}."
         )
@@ -146,6 +159,6 @@ async def validate_store_schema(
     }
     if recorded_properties != declared_properties:
         raise NotPreparedError(
-            f"The vector store {vector_store_name!r} in {engine.url.database!r} declares other "
+            f"The vector store {vector_store_name!r} in {database!r} declares other "
             "properties than this store."
         )

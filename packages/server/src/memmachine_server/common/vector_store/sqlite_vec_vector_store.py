@@ -85,7 +85,9 @@ _MAX_IN_LIST_SIZE = 10_000
 _CATALOG_METADATA = MetaData()
 """The tables the store's partitions share: its recorded schema."""
 
-_STORE_SCHEMA_TABLES = store_schema_tables(_CATALOG_METADATA, "vector_store_sqlite_vec")
+_STORE_SCHEMA_TABLES = store_schema_tables(
+    metadata=_CATALOG_METADATA, table_prefix="vector_store_sqlite_vec"
+)
 
 
 class SQLiteVecVectorStorePartition(VectorStorePartition):
@@ -448,10 +450,10 @@ class SQLiteVecVectorStore(VectorStore):
         async with write_connection(self._engine) as connection:
             await connection.run_sync(_CATALOG_METADATA.create_all)
             await record_store_schema(
-                connection,
-                _STORE_SCHEMA_TABLES,
-                self._vector_store_name,
-                self._store_schema,
+                connection=connection,
+                tables=_STORE_SCHEMA_TABLES,
+                vector_store_name=self._vector_store_name,
+                store_schema=self._store_schema,
             )
         # The recorded schema is an earlier preparation's, if there was one.
         await self.validate_prepared()
@@ -459,12 +461,13 @@ class SQLiteVecVectorStore(VectorStore):
     @override
     async def validate_prepared(self) -> None:
         await validate_tables(self._engine, _CATALOG_METADATA)
-        await validate_store_schema(
-            self._engine,
-            _STORE_SCHEMA_TABLES,
-            self._vector_store_name,
-            self._store_schema,
-        )
+        async with self._engine.connect() as connection:
+            await validate_store_schema(
+                connection=connection,
+                tables=_STORE_SCHEMA_TABLES,
+                vector_store_name=self._vector_store_name,
+                store_schema=self._store_schema,
+            )
 
     @override
     async def startup(self) -> None:

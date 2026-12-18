@@ -55,7 +55,7 @@ from memmachine_server.common.sql import (
 )
 
 from .data_types import (
-    _IDENTIFIER_MAX_BYTES,
+    IDENTIFIER_MAX_BYTES,
     QueryMatch,
     QueryResult,
     Record,
@@ -114,7 +114,7 @@ class _PartitionRow(BaseSQLiteVectorStore):
     __tablename__ = "vector_store_sqlite_pt"
 
     vector_store_name: MappedColumn[str] = mapped_column(
-        String(_IDENTIFIER_MAX_BYTES), primary_key=True
+        String(IDENTIFIER_MAX_BYTES), primary_key=True
     )
     partition_uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
     # Flips to True after the first successful index save.
@@ -151,7 +151,7 @@ class _PendingOperationRow(BaseSQLiteVectorStore):
     )
 
     vector_store_name: MappedColumn[str] = mapped_column(
-        String(_IDENTIFIER_MAX_BYTES), primary_key=True
+        String(IDENTIFIER_MAX_BYTES), primary_key=True
     )
     partition_uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
     record_row_id: MappedColumn[int] = mapped_column(Integer, primary_key=True)
@@ -163,7 +163,7 @@ class _PendingOperationRow(BaseSQLiteVectorStore):
 
 
 _STORE_SCHEMA_TABLES = store_schema_tables(
-    BaseSQLiteVectorStore.metadata, "vector_store_sqlite"
+    metadata=BaseSQLiteVectorStore.metadata, table_prefix="vector_store_sqlite"
 )
 
 
@@ -707,10 +707,10 @@ class SQLiteVectorStore(VectorStore):
         async with write_connection(self._sqlalchemy_engine) as connection:
             await connection.run_sync(BaseSQLiteVectorStore.metadata.create_all)
             await record_store_schema(
-                connection,
-                _STORE_SCHEMA_TABLES,
-                self._vector_store_name,
-                self._store_schema,
+                connection=connection,
+                tables=_STORE_SCHEMA_TABLES,
+                vector_store_name=self._vector_store_name,
+                store_schema=self._store_schema,
             )
         # The recorded schema is an earlier preparation's, if there was one.
         await self.validate_prepared()
@@ -718,12 +718,13 @@ class SQLiteVectorStore(VectorStore):
     @override
     async def validate_prepared(self) -> None:
         await validate_tables(self._sqlalchemy_engine, BaseSQLiteVectorStore.metadata)
-        await validate_store_schema(
-            self._sqlalchemy_engine,
-            _STORE_SCHEMA_TABLES,
-            self._vector_store_name,
-            self._store_schema,
-        )
+        async with self._sqlalchemy_engine.connect() as connection:
+            await validate_store_schema(
+                connection=connection,
+                tables=_STORE_SCHEMA_TABLES,
+                vector_store_name=self._vector_store_name,
+                store_schema=self._store_schema,
+            )
         # A new directory holds no indexes, so `prepare` is the answer only for
         # a store that has saved none.
         if self._index_directory is not None and not self._index_directory.is_dir():

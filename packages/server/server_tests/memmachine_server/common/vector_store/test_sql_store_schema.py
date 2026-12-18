@@ -40,7 +40,7 @@ async def _recorded(engine, tables) -> tuple[list[tuple], list[tuple]]:
 @pytest_asyncio.fixture
 async def tables(sqlalchemy_sqlite_engine):
     metadata = MetaData()
-    tables = store_schema_tables(metadata, "test_store")
+    tables = store_schema_tables(metadata=metadata, table_prefix="test_store")
     async with sqlalchemy_sqlite_engine.begin() as connection:
         await connection.run_sync(metadata.create_all)
     return tables
@@ -51,7 +51,12 @@ async def test_records_the_dimensions_metric_and_declared_properties(
     sqlalchemy_sqlite_engine, tables
 ):
     async with write_connection(sqlalchemy_sqlite_engine) as connection:
-        await record_store_schema(connection, tables, "events", _SCHEMA)
+        await record_store_schema(
+            connection=connection,
+            tables=tables,
+            vector_store_name="events",
+            store_schema=_SCHEMA,
+        )
 
     assert await _recorded(sqlalchemy_sqlite_engine, tables) == (
         [("events", 3, "dot")],
@@ -62,15 +67,20 @@ async def test_records_the_dimensions_metric_and_declared_properties(
 @pytest.mark.asyncio
 async def test_a_recorded_schema_is_kept(sqlalchemy_sqlite_engine, tables):
     async with write_connection(sqlalchemy_sqlite_engine) as connection:
-        await record_store_schema(connection, tables, "events", _SCHEMA)
+        await record_store_schema(
+            connection=connection,
+            tables=tables,
+            vector_store_name="events",
+            store_schema=_SCHEMA,
+        )
     before = await _recorded(sqlalchemy_sqlite_engine, tables)
 
     async with write_connection(sqlalchemy_sqlite_engine) as connection:
         await record_store_schema(
-            connection,
-            tables,
-            "events",
-            VectorStoreSchema(vector_dimensions=4, indexed_properties={}),
+            connection=connection,
+            tables=tables,
+            vector_store_name="events",
+            store_schema=VectorStoreSchema(vector_dimensions=4, indexed_properties={}),
         )
 
     assert await _recorded(sqlalchemy_sqlite_engine, tables) == before
@@ -81,9 +91,20 @@ async def test_the_store_s_own_recorded_schema_is_accepted(
     sqlalchemy_sqlite_engine, tables
 ):
     async with write_connection(sqlalchemy_sqlite_engine) as connection:
-        await record_store_schema(connection, tables, "events", _SCHEMA)
+        await record_store_schema(
+            connection=connection,
+            tables=tables,
+            vector_store_name="events",
+            store_schema=_SCHEMA,
+        )
 
-    await validate_store_schema(sqlalchemy_sqlite_engine, tables, "events", _SCHEMA)
+    async with sqlalchemy_sqlite_engine.connect() as connection:
+        await validate_store_schema(
+            connection=connection,
+            tables=tables,
+            vector_store_name="events",
+            store_schema=_SCHEMA,
+        )
 
 
 @pytest.mark.asyncio
@@ -91,7 +112,13 @@ async def test_a_store_with_no_recorded_schema_is_refused(
     sqlalchemy_sqlite_engine, tables
 ):
     with pytest.raises(NotPreparedError, match="memmachine-server prepare"):
-        await validate_store_schema(sqlalchemy_sqlite_engine, tables, "events", _SCHEMA)
+        async with sqlalchemy_sqlite_engine.connect() as connection:
+            await validate_store_schema(
+                connection=connection,
+                tables=tables,
+                vector_store_name="events",
+                store_schema=_SCHEMA,
+            )
 
 
 @pytest.mark.asyncio
@@ -111,12 +138,18 @@ async def test_a_schema_recorded_otherwise_is_refused(
     sqlalchemy_sqlite_engine, tables, changes, match
 ):
     async with write_connection(sqlalchemy_sqlite_engine) as connection:
-        await record_store_schema(connection, tables, "events", _SCHEMA)
+        await record_store_schema(
+            connection=connection,
+            tables=tables,
+            vector_store_name="events",
+            store_schema=_SCHEMA,
+        )
 
     with pytest.raises(NotPreparedError, match=match):
-        await validate_store_schema(
-            sqlalchemy_sqlite_engine,
-            tables,
-            "events",
-            _SCHEMA.model_copy(update=changes),
-        )
+        async with sqlalchemy_sqlite_engine.connect() as connection:
+            await validate_store_schema(
+                connection=connection,
+                tables=tables,
+                vector_store_name="events",
+                store_schema=_SCHEMA.model_copy(update=changes),
+            )
