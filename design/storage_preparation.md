@@ -84,6 +84,8 @@ Graph stores have neither `startup` nor `validate_prepared`.
   keeps a collection or a record that is already there, so it validates the
   store after creating, and refuses one that has another schema. A
   `SQLiteVectorStore` that saves its indexes also requires their directory.
+  Qdrant and Milvus also require the indexes and settings that `prepare`
+  gives their collection, which their documents list.
 - **Semantic memory's Neo4j storage** requires its constraints. Its vector
   store backend requires its one partition, when its storage is opened rather
   than in `validate_prepared`: finding the partition takes the partition

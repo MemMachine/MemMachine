@@ -603,6 +603,31 @@ class QdrantVectorStore(VectorStore):
                     f"other than this store's: {self._store_schema.vector_dimensions} dimensions "
                     f"by {distance.value}."
                 )
+            partition_index = info.payload_schema.get(_PAYLOAD_PARTITION_UUID)
+            if partition_index is None:
+                raise NotPreparedError(
+                    f"The Qdrant collection {self._vector_store_name!r} has no index "
+                    "on the partition UUID. Run `memmachine-server prepare`."
+                )
+            hnsw = info.config.hnsw_config
+            strict = info.config.strict_mode_config
+            if (
+                partition_index.data_type != models.PayloadSchemaType.KEYWORD
+                or not getattr(partition_index.params, "is_tenant", False)
+                or hnsw.m != 0
+                or hnsw.payload_m != self._hnsw_m
+                or strict is None
+                or strict.enabled is not True
+                or strict.unindexed_filtering_retrieve is not False
+                or strict.unindexed_filtering_update is not False
+            ):
+                raise NotPreparedError(
+                    f"The Qdrant collection {self._vector_store_name!r} is not "
+                    "configured as this store needs: its partition UUID index must "
+                    "be a tenant keyword index, its HNSW graph must be built per "
+                    f"partition (m 0, payload_m {self._hnsw_m}), and strict mode must "
+                    "refuse filters on unindexed keys."
+                )
             indexed = {
                 key: index.data_type
                 for key, index in info.payload_schema.items()

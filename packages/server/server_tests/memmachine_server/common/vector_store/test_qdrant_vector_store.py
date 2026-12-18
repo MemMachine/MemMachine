@@ -21,6 +21,7 @@ from memmachine_server.common.data_types import (
     PropertyValue,
     SimilarityMetric,
 )
+from memmachine_server.common.errors import NotPreparedError
 from memmachine_server.common.filter.filter_parser import (
     And,
     Comparison,
@@ -1673,12 +1674,15 @@ class TestCollectionProvisioningAcrossWorkers:
         """
         native = "raced"
 
-        # Stand in for a preparation that got as far as the collection and no further.
+        # Stand in for a preparation that got as far as the collection, which
+        # it creates with its HNSW and strict mode settings, and no further.
         await qdrant_client.create_collection(
             collection_name=native,
             vectors_config=models.VectorParams(
                 size=VECTOR_DIM, distance=models.Distance.COSINE
             ),
+            hnsw_config=models.HnswConfigDiff(m=0, payload_m=16),
+            strict_mode_config=QdrantVectorStore._STRICT_MODE,
         )
 
         store = QdrantVectorStore(_params(qdrant_client, vector_store_name=native))
@@ -1769,10 +1773,10 @@ class TestStrictModeIsRequested:
             return await original(*args, **kwargs)
 
         monkeypatch.setattr(client, "create_collection", recording_create_collection)
-        # Local mode records no payload indexes, so the store declares none.
-        store = QdrantVectorStore(
-            _params(client, store_schema=_schema(indexed_properties={}))
-        )
+        store = QdrantVectorStore(_params(client))
+        # Local mode records neither payload indexes nor strict mode, so the
+        # validation that ends `prepare` cannot pass on it.
+        monkeypatch.setattr(store, "validate_prepared", AsyncMock())
         await store.prepare()
 
         assert set(requested) == {VECTOR_STORE_NAME}
@@ -1809,3 +1813,14 @@ class TestValidatePrepared(ValidatePreparedContract):
                 store_schema=_schema(**schema_changes),
             )
         )
+
+    @pytest.mark.asyncio
+    async def test_a_collection_without_its_partition_index_is_refused(self, store):
+        await store._client.delete_payload_index(
+            VECTOR_STORE_NAME, _PAYLOAD_PARTITION_UUID
+        )
+
+        with pytest.raises(NotPreparedError, match="index on the partition UUID"):
+            await store.validate_prepared()
+        await store.prepare()
+        await store.validate_prepared()

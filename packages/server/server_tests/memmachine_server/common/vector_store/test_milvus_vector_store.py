@@ -37,6 +37,7 @@ from memmachine_server.common.data_types import (
     PropertyValue,
     SimilarityMetric,
 )
+from memmachine_server.common.errors import NotPreparedError
 from memmachine_server.common.filter.filter_parser import (
     And,
     Comparison,
@@ -1607,18 +1608,47 @@ async def test_a_purge_round_milvus_does_not_accept_in_full_raises():
     client.has_collection = AsyncMock(return_value=True)
     client.list_indexes = AsyncMock(return_value=["vector"])
     client.load_collection = AsyncMock(return_value=None)
+    # As Milvus describes the collection and vector index `prepare` creates.
     client.describe_collection = AsyncMock(
         return_value={
             "fields": [
                 {
+                    "name": "id",
+                    "type": DataType.VARCHAR,
+                    "params": {"max_length": 73},
+                    "is_primary": True,
+                },
+                {
+                    "name": "record_uuid",
+                    "type": DataType.VARCHAR,
+                    "params": {"max_length": 36},
+                },
+                {
+                    "name": "partition_key",
+                    "type": DataType.VARCHAR,
+                    "params": {"max_length": 36},
+                    "is_partition_key": True,
+                },
+                {
                     "name": "vector",
                     "type": DataType.FLOAT_VECTOR,
                     "params": {"dim": VECTOR_DIM},
-                }
-            ]
+                },
+            ],
+            "properties": {"partitionkey.isolation": "True"},
         }
     )
-    client.describe_index = AsyncMock(return_value={"metric_type": "COSINE"})
+    client.describe_index = AsyncMock(
+        return_value={
+            "index_type": "HNSW_SQ",
+            "metric_type": "COSINE",
+            "M": "18",
+            "efConstruction": "240",
+            "sq_type": "SQ4U",
+            "refine": "True",
+            "refine_type": "FP16",
+        }
+    )
     client.query = AsyncMock(return_value=[{"id": "listed_a"}, {"id": "listed_b"}])
     client.delete = AsyncMock(return_value={"delete_count": 1})
     store = await _started_store(client, store_schema=_schema(indexed_properties={}))
@@ -1905,3 +1935,17 @@ class TestValidatePrepared(ValidatePreparedContract):
                 store_schema=_schema(**schema_changes),
             )
         )
+
+    @pytest.mark.asyncio
+    async def test_a_collection_missing_a_property_index_is_refused(self, store):
+        collection_name = store._collection_name
+        index_name = f"_p_{next(iter(INDEXED_PROPERTIES))}"
+        await store._client.release_collection(collection_name)
+        await store._client.drop_index(collection_name, index_name)
+
+        with pytest.raises(
+            NotPreparedError, match=f"missing the indexes on {index_name}"
+        ):
+            await store.validate_prepared()
+        await store.prepare()
+        await store.startup()

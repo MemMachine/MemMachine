@@ -617,53 +617,126 @@ class MilvusVectorStore(VectorStore):
             timeout = self._request_timeout_seconds
             if not await self._client.has_collection(
                 self._collection_name, timeout=timeout
-            ) or _VECTOR_FIELD not in await self._client.list_indexes(
-                self._collection_name, timeout=timeout
             ):
                 raise NotPreparedError(
-                    f"The Milvus collection {self._collection_name!r} is missing or "
-                    "not fully prepared. Run `memmachine-server prepare`."
+                    f"The Milvus collection {self._collection_name!r} is missing. "
+                    "Run `memmachine-server prepare`."
+                )
+            index_names = set(
+                await self._client.list_indexes(self._collection_name, timeout=timeout)
+            )
+            declared_fields = {
+                f"{_DECLARED_FIELD_PREFIX}{key}": property_type
+                for key, property_type in self._store_schema.indexed_properties.items()
+            }
+            missing_indexes = sorted({_VECTOR_FIELD, *declared_fields} - index_names)
+            if missing_indexes:
+                raise NotPreparedError(
+                    f"The Milvus collection {self._collection_name!r} is missing the "
+                    f"indexes on {', '.join(missing_indexes)}. Run "
+                    "`memmachine-server prepare`."
                 )
             description = await self._client.describe_collection(
                 self._collection_name, timeout=timeout
             )
-            dimensions = next(
-                (
-                    int(field["params"]["dim"])
-                    for field in description["fields"]
-                    if field["name"] == _VECTOR_FIELD
-                ),
-                None,
-            )
             index = await self._client.describe_index(
                 self._collection_name, index_name=_VECTOR_FIELD, timeout=timeout
             )
-            metric = self._SIMILARITY_METRIC_TO_MILVUS_METRIC[
-                self._store_schema.similarity_metric
-            ]
+            differences = self._collection_differences(
+                description, index, declared_fields
+            )
+            if differences:
+                raise NotPreparedError(
+                    f"The Milvus collection {self._collection_name!r} differs from "
+                    f"what this store needs: {'; '.join(differences)}."
+                )
+
+    def _collection_differences(
+        self,
+        description: Mapping[str, Any],
+        index: Mapping[str, Any],
+        declared_fields: Mapping[str, type[PropertyValue]],
+    ) -> list[str]:
+        """How a collection and its vector index, as Milvus describes them, differ from what `prepare` creates for this store."""
+        fields = {field["name"]: field for field in description["fields"]}
+        # Each field: its type, its max_length, and whether it is the
+        # primary key, the partition key, and nullable.
+        required: dict[str, tuple[DataType, int | None, bool, bool, bool]] = {
+            _ID_FIELD: (DataType.VARCHAR, _PRIMARY_ID_LENGTH, True, False, False),
+            _RECORD_UUID_FIELD: (DataType.VARCHAR, _UUID_LENGTH, False, False, False),
+            _PARTITION_KEY_FIELD: (DataType.VARCHAR, _UUID_LENGTH, False, True, False),
+            _VECTOR_FIELD: (DataType.FLOAT_VECTOR, None, False, False, False),
+        }
+        required.update(
+            (
+                name,
+                (
+                    _DECLARED_DATA_TYPES[property_type],
+                    self._max_varchar_length if property_type is str else None,
+                    False,
+                    False,
+                    True,
+                ),
+            )
+            for name, property_type in declared_fields.items()
+        )
+        differences = [
+            f"it has the field {name}, which this store does not declare"
+            for name in sorted(fields)
+            if name.startswith(_DECLARED_FIELD_PREFIX) and name not in declared_fields
+        ]
+        for name, (
+            data_type,
+            length,
+            primary,
+            partition_key,
+            nullable,
+        ) in required.items():
+            field = fields.get(name)
+            if field is None:
+                differences.append(f"the field {name} is missing")
+                continue
+            params = field.get("params", {})
             if (
-                dimensions != self._store_schema.vector_dimensions
-                or index.get("metric_type") != metric
+                field["type"] != data_type
+                or (length is not None and int(params.get("max_length", 0)) != length)
+                or bool(field.get("is_primary")) != primary
+                or bool(field.get("is_partition_key")) != partition_key
+                or bool(field.get("nullable")) != nullable
             ):
-                raise NotPreparedError(
-                    f"The Milvus collection {self._collection_name!r} holds vectors "
-                    f"other than this store's: {self._store_schema.vector_dimensions} dimensions "
-                    f"by {metric}."
+                differences.append(
+                    f"the field {name} is not defined as this store needs"
                 )
-            declared_fields = {
-                field["name"]: field["type"]
-                for field in description["fields"]
-                if field["name"].startswith(_DECLARED_FIELD_PREFIX)
-            }
-            declared = {
-                f"{_DECLARED_FIELD_PREFIX}{key}": _DECLARED_DATA_TYPES[property_type]
-                for key, property_type in self._store_schema.indexed_properties.items()
-            }
-            if declared_fields != declared:
-                raise NotPreparedError(
-                    f"The Milvus collection {self._collection_name!r} holds other "
-                    "declared properties than this store's."
-                )
+        dimensions = fields.get(_VECTOR_FIELD, {}).get("params", {}).get("dim")
+        if (
+            dimensions is not None
+            and int(dimensions) != self._store_schema.vector_dimensions
+        ):
+            differences.append(
+                f"its vectors have {dimensions} dimensions, not "
+                f"{self._store_schema.vector_dimensions}"
+            )
+        metric = self._SIMILARITY_METRIC_TO_MILVUS_METRIC[
+            self._store_schema.similarity_metric
+        ]
+        if index.get("metric_type") != metric:
+            differences.append(
+                f"its vector index uses {index.get('metric_type')}, not {metric}"
+            )
+        if index.get("index_type") != _VECTOR_INDEX_TYPE or any(
+            str(index.get(key)) != str(value)
+            for key, value in _VECTOR_INDEX_PARAMS.items()
+        ):
+            differences.append(
+                f"its vector index is not {_VECTOR_INDEX_TYPE} with "
+                f"{_VECTOR_INDEX_PARAMS}"
+            )
+        if (
+            str(description.get("properties", {}).get("partitionkey.isolation"))
+            != "True"
+        ):
+            differences.append("partition key isolation is off")
+        return differences
 
     @override
     async def startup(self) -> None:
