@@ -43,12 +43,20 @@ class RestError(HTTPException):
     ) -> None:
         """Initialize RestError with structured error details."""
         self.payload: RestErrorModel | None = None
+        log_exc_info: Exception | None = None
         if ex is not None:
             if isinstance(ex, RequestValidationError):
                 trace = ""
                 message = self.format_validation_error_message(ex)
             elif self.is_known_error(ex):
                 trace = ""
+            elif isinstance(ex, ValueError) and code < 500:
+                # A ValueError answered with a 4xx is the caller's invalid
+                # argument: its message says what is wrong, and the server's
+                # stack adds nothing for the caller. The server's log keeps
+                # the stack, in case the ValueError came from a server bug.
+                trace = ""
+                log_exc_info = ex
             else:
                 trace = "".join(
                     traceback.format_exception(
@@ -73,6 +81,7 @@ class RestError(HTTPException):
                 code,
                 message,
                 self.payload,
+                exc_info=log_exc_info,
             )
             super().__init__(status_code=code, detail=self.payload.model_dump())
         else:
