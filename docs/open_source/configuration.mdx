@@ -505,7 +505,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
     | Parameter         | Description                                                          | Default                  |
     |-------------------|----------------------------------------------------------------------|--------------------------|
     | `Embedder ID`      | The embedder ID: `openai_embedder`, `aws_embedder_id`, `ollama_embedder`. | *Required*         |
-    | `provider`        | The embedder provider type: `openai`, `amazon-bedrock`.              | *Required*               |
+    | `provider`        | The embedder provider type: `openai`, `azure-openai`, `amazon-bedrock`, `sentence-transformer`. | *Required*               |
     | `config`          | A dictionary containing provider-specific configuration.             | *Required*               |
     | `config.model`    | Model name (e.g., `text-embedding-3-small` for OpenAI, `nomic-embed-text` for Ollama). | Depends on provider |
     | `config.api_key`  | API key for OpenAI.                                                  | *Required for OpenAI*    |
@@ -576,7 +576,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
     **Parameters for each language model ID (`openai_model`, `aws_model`, `ollama_model`):**
     | Parameter         | Description                                                          | Default                  |
     |-------------------|----------------------------------------------------------------------|--------------------------|
-    | `provider`        | The language model provider type: `openai-responses`, `openai-chat-completions`, `amazon-bedrock`. | *Required*               |
+    | `provider`        | The language model provider type: `openai-responses`, `openai-chat-completions`, `azure-openai-responses`, `azure-openai-chat-completions`, `amazon-bedrock`, `litellm`. | *Required*               |
     | `config`          | A dictionary containing provider-specific configuration.             | *Required*               |
     | `config.model`    | Model name (e.g., `gpt-6-luna` for OpenAI).                         | Depends on provider      |
     | `config.api_key`  | API key for OpenAI.                                                  | *Required for OpenAI*    |
@@ -587,6 +587,46 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
     | `config.model_id` | Bedrock model ID.                                                    | *Required for Bedrock*   |
 
     The `amazon-bedrock` provider needs the `bedrock` extra of `memmachine-server`.
+
+  ### Azure OpenAI
+    The `azure-openai` embedder provider and the `azure-openai-responses` and
+    `azure-openai-chat-completions` language model providers call models deployed
+    on an Azure OpenAI or Azure AI Foundry resource, through its OpenAI v1 API at
+    `<endpoint>/openai/v1/`.
+
+    ```yaml
+    resources:
+      embedders:
+        azure_embedder:
+          provider: azure-openai
+          config:
+            endpoint: "https://my-resource.openai.azure.com"
+            model: "text-embedding-3-small" # The deployment name
+            dimensions: 1536
+      language_models:
+        azure_model:
+          provider: azure-openai-responses # or azure-openai-chat-completions
+          config:
+            endpoint: "https://my-resource.openai.azure.com"
+            model: "gpt-4.1-mini" # The deployment name
+    ```
+
+    | Parameter         | Description                                                          | Default                  |
+    |-------------------|----------------------------------------------------------------------|--------------------------|
+    | `config.endpoint` | Endpoint of the resource, or of a gateway such as Azure API Management in front of it. | *Required* |
+    | `config.model`    | Name of the model's deployment.                                      | *Required*               |
+    | `config.api_key`  | API key of the resource. When unset, MemMachine authenticates with Microsoft Entra ID. | Unset |
+    | `config.dimensions`| Length of the embedding vectors (embedders only).                   | `1536`                   |
+    | `config.max_input_length`, `config.batch_size` | As for the `openai` embedder (embedders only). | Unset            |
+    | `config.max_retry_interval_seconds` | Maximal retry interval in seconds when retrying API calls. | `120`               |
+
+    Without `api_key`, MemMachine gets tokens from azure-identity's
+    [`DefaultAzureCredential`](https://learn.microsoft.com/python/api/azure-identity/azure.identity.defaultazurecredential),
+    which finds a managed identity, workload identity, environment credentials, or
+    an Azure CLI login, and refreshes them before they expire. This works with
+    resources that disable key authentication. The identity needs the
+    *Cognitive Services OpenAI User* role on the resource, and Entra ID
+    authentication needs the `azure` extra of `memmachine-server`.
 
     ### Rerankers
     Defines various reranking strategies used to reorder search results for improved relevance.

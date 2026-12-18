@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, SecretStr, field_validator
 from memmachine_server.common.configuration.mixin_confs import (
     ApiKeyMixin,
     AWSCredentialsMixin,
+    AzureOpenAIMixin,
     MetricsFactoryIdMixin,
     YamlSerializableMixin,
 )
@@ -96,6 +97,40 @@ class OpenAIChatCompletionsLanguageModelConf(
             if not parsed_url.scheme or not parsed_url.netloc:
                 raise ValueError(f"Invalid base URL: base_url={v}")
         return v
+
+
+class AzureOpenAIResponsesLanguageModelConf(
+    MetricsFactoryIdMixin, YamlSerializableMixin, AzureOpenAIMixin
+):
+    """Configuration for models deployed on Azure OpenAI, called through the Responses API."""
+
+    model: str = Field(
+        ...,
+        min_length=1,
+        description="Name of the deployment of the model (e.g. 'gpt-4.1-mini')",
+    )
+    max_retry_interval_seconds: int = Field(
+        default=120,
+        description="Maximal retry interval in seconds when retrying API calls",
+        gt=0,
+    )
+
+
+class AzureOpenAIChatCompletionsLanguageModelConf(
+    MetricsFactoryIdMixin, YamlSerializableMixin, AzureOpenAIMixin
+):
+    """Configuration for models deployed on Azure OpenAI, called through the Chat Completions API."""
+
+    model: str = Field(
+        ...,
+        min_length=1,
+        description="Name of the deployment of the model (e.g. 'gpt-4.1-mini')",
+    )
+    max_retry_interval_seconds: int = Field(
+        default=120,
+        description="Maximal retry interval in seconds when retrying API calls",
+        gt=0,
+    )
 
 
 class LiteLLMLanguageModelConf(
@@ -222,6 +257,14 @@ class LanguageModelsConf(BaseModel):
         str,
         OpenAIChatCompletionsLanguageModelConf,
     ] = {}
+    azure_openai_responses_language_model_confs: dict[
+        str,
+        AzureOpenAIResponsesLanguageModelConf,
+    ] = {}
+    azure_openai_chat_completions_language_model_confs: dict[
+        str,
+        AzureOpenAIChatCompletionsLanguageModelConf,
+    ] = {}
     amazon_bedrock_language_model_confs: dict[str, AmazonBedrockLanguageModelConf] = {}
     litellm_language_model_confs: dict[str, LiteLLMLanguageModelConf] = {}
 
@@ -276,12 +319,17 @@ class LanguageModelsConf(BaseModel):
         return (
             language_model_id in self.openai_responses_language_model_confs
             or language_model_id in self.openai_chat_completions_language_model_confs
+            or language_model_id in self.azure_openai_responses_language_model_confs
+            or language_model_id
+            in self.azure_openai_chat_completions_language_model_confs
             or language_model_id in self.amazon_bedrock_language_model_confs
             or language_model_id in self.litellm_language_model_confs
         )
 
     OPENAI_RESPONSE: ClassVar[str] = "openai-responses"
     OPEN_CHAT_COMPLETION: ClassVar[str] = "openai-chat-completions"
+    AZURE_OPENAI_RESPONSES: ClassVar[str] = "azure-openai-responses"
+    AZURE_OPENAI_CHAT_COMPLETIONS: ClassVar[str] = "azure-openai-chat-completions"
     AMAZON_BEDROCK: ClassVar[str] = "amazon-bedrock"
     LITELLM: ClassVar[str] = "litellm"
     PROVIDER_KEY: ClassVar[str] = "provider"
@@ -302,6 +350,17 @@ class LanguageModelsConf(BaseModel):
 
         for lm_id, cfg in self.openai_chat_completions_language_model_confs.items():
             add_language_model(lm_id, self.OPEN_CHAT_COMPLETION, cfg.to_yaml_dict())
+
+        for lm_id, cfg in self.azure_openai_responses_language_model_confs.items():
+            add_language_model(lm_id, self.AZURE_OPENAI_RESPONSES, cfg.to_yaml_dict())
+
+        for (
+            lm_id,
+            cfg,
+        ) in self.azure_openai_chat_completions_language_model_confs.items():
+            add_language_model(
+                lm_id, self.AZURE_OPENAI_CHAT_COMPLETIONS, cfg.to_yaml_dict()
+            )
 
         for lm_id, cfg in self.amazon_bedrock_language_model_confs.items():
             add_language_model(lm_id, self.AMAZON_BEDROCK, cfg.to_yaml_dict())
@@ -332,6 +391,12 @@ class LanguageModelsConf(BaseModel):
             {},
             {},
         )
+        azure_openai_responses_dict: dict[
+            str, AzureOpenAIResponsesLanguageModelConf
+        ] = {}
+        azure_openai_chat_completions_dict: dict[
+            str, AzureOpenAIChatCompletionsLanguageModelConf
+        ] = {}
 
         for lm_id, resource_definition in lm.items():
             provider = resource_definition.get("provider")
@@ -343,6 +408,14 @@ class LanguageModelsConf(BaseModel):
                     OpenAIChatCompletionsLanguageModelConf(
                         **conf,
                     )
+                )
+            elif provider == cls.AZURE_OPENAI_RESPONSES:
+                azure_openai_responses_dict[lm_id] = (
+                    AzureOpenAIResponsesLanguageModelConf(**conf)
+                )
+            elif provider == cls.AZURE_OPENAI_CHAT_COMPLETIONS:
+                azure_openai_chat_completions_dict[lm_id] = (
+                    AzureOpenAIChatCompletionsLanguageModelConf(**conf)
                 )
             elif provider == "amazon-bedrock":
                 aws_bedrock_dict[lm_id] = AmazonBedrockLanguageModelConf(**conf)
@@ -357,5 +430,7 @@ class LanguageModelsConf(BaseModel):
             openai_responses_language_model_confs=openai_dict,
             amazon_bedrock_language_model_confs=aws_bedrock_dict,
             openai_chat_completions_language_model_confs=openai_chat_completions_dict,
+            azure_openai_responses_language_model_confs=azure_openai_responses_dict,
+            azure_openai_chat_completions_language_model_confs=azure_openai_chat_completions_dict,
             litellm_language_model_confs=litellm_dict,
         )

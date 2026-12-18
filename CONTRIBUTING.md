@@ -103,6 +103,12 @@ the repository root before you push.
     `MEMMACHINE_TEST_AWS_SECRET_ACCESS_KEY`, and `MEMMACHINE_TEST_AWS_REGION`,
     plus `MEMMACHINE_TEST_AWS_SESSION_TOKEN` for temporary credentials
   - Cohere: `MEMMACHINE_TEST_COHERE_API_KEY`
+  - Azure OpenAI: `MEMMACHINE_TEST_AZURE_OPENAI_ENDPOINT`, with deployments
+    named `gpt-4.1-mini` and `text-embedding-3-small`, or the names in
+    `MEMMACHINE_TEST_AZURE_OPENAI_LLM_DEPLOYMENT` and
+    `MEMMACHINE_TEST_AZURE_OPENAI_EMBEDDING_DEPLOYMENT`. The tests send
+    `MEMMACHINE_TEST_AZURE_OPENAI_API_KEY` if it is set, and otherwise
+    authenticate with Microsoft Entra ID, such as an Azure CLI login.
 
   pytest's documentation describes
   [how to select tests](https://docs.pytest.org/en/stable/how-to/usage.html#specifying-which-tests-to-run).

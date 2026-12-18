@@ -87,6 +87,8 @@ def _get_embedder_provider(manager_conf: EmbeddersConf, name: str) -> str:
     """Determine the provider type for an embedder."""
     if name in manager_conf.openai:
         return "openai"
+    if name in manager_conf.azure_openai:
+        return "azure-openai"
     if name in manager_conf.amazon_bedrock:
         return "amazon-bedrock"
     if name in manager_conf.sentence_transformer:
@@ -100,6 +102,10 @@ def _get_language_model_provider(manager_conf: LanguageModelsConf, name: str) ->
         return "openai-responses"
     if name in manager_conf.openai_chat_completions_language_model_confs:
         return "openai-chat-completions"
+    if name in manager_conf.azure_openai_responses_language_model_confs:
+        return "azure-openai-responses"
+    if name in manager_conf.azure_openai_chat_completions_language_model_confs:
+        return "azure-openai-chat-completions"
     if name in manager_conf.amazon_bedrock_language_model_confs:
         return "amazon-bedrock"
     return "unknown"
