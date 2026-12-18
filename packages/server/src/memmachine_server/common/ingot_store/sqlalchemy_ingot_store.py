@@ -263,7 +263,7 @@ class PositionRow(BaseIngotStore):
     A consumer's position among one partition's changes of one kind.
 
     The consumer has ended every change of the kind numbered at or below
-    `first_seq`: processed an add, or ran a tombstone's first pass, or set the
+    `first_pass_through`: processed an add, or ran a tombstone's first pass, or set the
     change aside as a failure. Every add tells the adds' positions its number,
     and every deletion the tombstones' positions, in its own transaction.
     The position's next changes and its failures are two lines of work, and
@@ -278,11 +278,13 @@ class PositionRow(BaseIngotStore):
     )
     partition_uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
     kind: MappedColumn[str] = mapped_column(String(6), primary_key=True)
-    first_seq: MappedColumn[int] = mapped_column(BigInteger, nullable=False)
+    first_pass_through: MappedColumn[int] = mapped_column(BigInteger, nullable=False)
     # Every tombstone numbered at or below it had its second pass, was set
     # aside, or was written before the consumer registered and needs none.
     # NULL for adds, which have one pass.
-    second_seq: MappedColumn[int | None] = mapped_column(BigInteger, nullable=True)
+    second_pass_through: MappedColumn[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )
     # The number of the partition's latest change of the kind.
     head_seq: MappedColumn[int] = mapped_column(BigInteger, nullable=False)
     # When a claim may next take work through the position: the earlier of
@@ -301,13 +303,13 @@ class PositionRow(BaseIngotStore):
     )
     # The open claim of next changes: its number, which every renewal and end
     # of its batch matches; the end of its lease; and the number its changes
-    # reach to, past `first_seq` for a claim of the next changes and at or
+    # reach to, past `first_pass_through` for a claim of the next changes and at or
     # below it for one of second passes. NULL under no claim.
     claim_number: MappedColumn[int | None] = mapped_column(BigInteger, nullable=True)
     leased_until: MappedColumn[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    claim_reach_seq: MappedColumn[int | None] = mapped_column(BigInteger, nullable=True)
+    claimed_through: MappedColumn[int | None] = mapped_column(BigInteger, nullable=True)
 
     __table_args__ = (
         ForeignKeyConstraint(
@@ -321,13 +323,24 @@ class PositionRow(BaseIngotStore):
             ondelete="CASCADE",
         ),
         CheckConstraint(
-            "(kind = 'add' AND second_seq IS NULL)"
-            " OR (kind = 'delete' AND second_seq IS NOT NULL)",
+            "(kind = 'add' AND second_pass_through IS NULL)"
+            " OR (kind = 'delete' AND second_pass_through IS NOT NULL)",
             name="ingot_store_ps__kind",
         ),
         CheckConstraint(
-            "first_seq <= head_seq", name="ingot_store_ps__first_behind_head"
+            "first_pass_through <= head_seq", name="ingot_store_ps__first_behind_head"
         ),
+        CheckConstraint(
+            "second_pass_through <= first_pass_through",
+            name="ingot_store_ps__second_behind_first",
+        ),
+        # The open claim's columns are set together.
+        CheckConstraint(
+            "(claim_number IS NULL) = (leased_until IS NULL)"
+            " AND (claim_number IS NULL) = (claimed_through IS NULL)",
+            name="ingot_store_ps__claim",
+        ),
+        CheckConstraint("calls_per_minute >= 1", name="ingot_store_ps__rate"),
         # Serves the adds' and deletions' updates of a partition's positions,
         # and the cascade from the partition's row.
         Index("ingot_store_ps__pu", "partition_uuid"),
@@ -393,6 +406,13 @@ class FailureRow(BaseIngotStore):
             ["ingot_store_ch.partition_uuid", "ingot_store_ch.seq"],
             ondelete="CASCADE",
         ),
+        # The open claim's columns are set together.
+        CheckConstraint(
+            "(claim_number IS NULL) = (leased_until IS NULL)",
+            name="ingot_store_fl__claim",
+        ),
+        CheckConstraint("attempts >= 1", name="ingot_store_fl__attempts"),
+        CheckConstraint("retry_wait_seconds >= 0", name="ingot_store_fl__wait"),
         # Serves the cascade from a change, and the check whether a failure
         # still references a tombstone.
         Index("ingot_store_fl__pu_sq", "partition_uuid", "seq"),
@@ -961,7 +981,7 @@ class SQLAlchemyIngotStore(IngotStore):
                         PositionRow.consumer_name,
                         PositionRow.partition_uuid,
                         PositionRow.kind,
-                        PositionRow.first_seq,
+                        PositionRow.first_pass_through,
                         PositionRow.head_seq,
                         PositionRow.calls_per_minute,
                         PositionRow.claimable_at,
@@ -1000,7 +1020,7 @@ class SQLAlchemyIngotStore(IngotStore):
                     and_(
                         ChangeRow.partition_uuid == PositionRow.partition_uuid,
                         _kind_is(ChangeRow.kind, _DELETE),
-                        ChangeRow.seq > PositionRow.second_seq,
+                        ChangeRow.seq > PositionRow.second_pass_through,
                     ),
                 )
                 .where(
@@ -1405,12 +1425,12 @@ class _Claim:
         cursor = min(held) - 1 if held else self.window[1]
         second_passes = self.source == _SECOND
         values: dict[str, object] = {
-            "second_seq" if second_passes else "first_seq": cursor
+            "second_pass_through" if second_passes else "first_pass_through": cursor
         }
         if succeeded not in self.reported:
             values["calls_per_minute"] = _changed_rate(settings, succeeded=succeeded)
         if not held:
-            values.update(claim_number=None, leased_until=None, claim_reach_seq=None)
+            values.update(claim_number=None, leased_until=None, claimed_through=None)
         position = (
             await connection.execute(
                 update(PositionRow)
@@ -1635,14 +1655,14 @@ async def _claim_position(
     position = (
         await connection.execute(
             select(
-                PositionRow.first_seq,
-                PositionRow.second_seq,
+                PositionRow.first_pass_through,
+                PositionRow.second_pass_through,
                 PositionRow.head_seq,
                 PositionRow.calls_per_minute,
                 PositionRow.called_at,
                 PositionRow.retried_at,
                 PositionRow.claim_number,
-                PositionRow.claim_reach_seq,
+                PositionRow.claimed_through,
                 (PositionRow.claimable_at <= now).label("due"),
                 _is_by(now, PositionRow.leased_until).label("lease_passed"),
                 _is_by(now, _paced(dialect_name, PositionRow.called_at)).label(
@@ -1682,7 +1702,7 @@ async def _claim_position(
     values: dict[str, object] = {}
     if taken.reached_head:
         # Past the numbers whose changes are gone.
-        values["first_seq"] = position.head_seq
+        values["first_pass_through"] = position.head_seq
     if taken.source == _FAILURE:
         attempt = await _lease_failure(
             connection,
@@ -1701,7 +1721,7 @@ async def _claim_position(
             called_at=now,
             claim_number=number,
             leased_until=_shifted(dialect_name, now, lease_seconds),
-            claim_reach_seq=taken.end,
+            claimed_through=taken.end,
         )
     if values:
         await connection.execute(update(PositionRow).where(at_position).values(values))
@@ -1770,7 +1790,10 @@ async def _read_changes(
 
     parts: list[Select] = []
     if position.claim_number is None and position.may_call:
-        if kind == _DELETE and position.first_seq > position.second_seq:
+        if (
+            kind == _DELETE
+            and position.first_pass_through > position.second_pass_through
+        ):
             due_at = _shifted(
                 dialect_name, ChangeRow.changed_at, settings.second_pass_delay_seconds
             )
@@ -1781,16 +1804,16 @@ async def _read_changes(
             parts.append(
                 change(_SECOND, due_at, due=due_at <= now)
                 .where(
-                    ChangeRow.seq > position.second_seq,
-                    ChangeRow.seq <= position.first_seq,
+                    ChangeRow.seq > position.second_pass_through,
+                    ChangeRow.seq <= position.first_pass_through,
                 )
                 .order_by(ChangeRow.seq)
                 .limit(limit)
             )
-        if position.head_seq > position.first_seq:
+        if position.head_seq > position.first_pass_through:
             parts.append(
                 change(_WINDOW, ChangeRow.changed_at, due=true())
-                .where(ChangeRow.seq > position.first_seq)
+                .where(ChangeRow.seq > position.first_pass_through)
                 .order_by(ChangeRow.seq)
                 .limit(limit)
             )
@@ -1916,11 +1939,11 @@ def _take(rows: Sequence[Row], position: Row, *, limit: int) -> _Taken:
     read = by_source[source]
     taken = read[:limit]
     if source == _SECOND:
-        start, end = position.second_seq, taken[-1].seq
+        start, end = position.second_pass_through, taken[-1].seq
     elif source == _WINDOW:
         # A read short of its limit found every change left, so the claim
         # reaches the kind's latest number.
-        start = position.first_seq
+        start = position.first_pass_through
         end = taken[-1].seq if len(read) >= limit else position.head_seq
     else:
         start = end = 0
@@ -1980,12 +2003,12 @@ async def _fail_open_claim(
     The claim's lease has passed with the claim open: its worker died, or ran
     past the lease.
     """
-    reach = position.claim_reach_seq
-    second_passes = kind == _DELETE and reach <= position.first_seq
+    reach = position.claimed_through
+    second_passes = kind == _DELETE and reach <= position.first_pass_through
     cursor, passed = (
-        ("second_seq", position.second_seq)
+        ("second_pass_through", position.second_pass_through)
         if second_passes
-        else ("first_seq", position.first_seq)
+        else ("first_pass_through", position.first_pass_through)
     )
     await connection.execute(
         update(PositionRow)
@@ -1996,7 +2019,7 @@ async def _fail_open_claim(
                 "calls_per_minute": _changed_rate(settings, succeeded=False),
                 "claim_number": None,
                 "leased_until": None,
-                "claim_reach_seq": None,
+                "claimed_through": None,
             }
         )
     )
@@ -2097,7 +2120,7 @@ async def _schedule_position(
     next_times: list[ColumnElement[Any]] = [
         case(
             (
-                PositionRow.first_seq < PositionRow.head_seq,
+                PositionRow.first_pass_through < PositionRow.head_seq,
                 _latest_present(dialect_name, now, may_call_at),
             )
         )
@@ -2119,8 +2142,8 @@ async def _schedule_position(
             .where(
                 ChangeRow.partition_uuid == partition_uuid,
                 _kind_is(ChangeRow.kind, _DELETE),
-                ChangeRow.seq > PositionRow.second_seq,
-                ChangeRow.seq <= PositionRow.first_seq,
+                ChangeRow.seq > PositionRow.second_pass_through,
+                ChangeRow.seq <= PositionRow.first_pass_through,
             )
             .order_by(ChangeRow.seq)
             .limit(1)
@@ -2265,8 +2288,8 @@ async def _tell_positions(
             PositionRow.consumer_name,
             PositionRow.partition_uuid,
             PositionRow.kind,
-            PositionRow.first_seq,
-            PositionRow.second_seq,
+            PositionRow.first_pass_through,
+            PositionRow.second_pass_through,
             PositionRow.head_seq,
             PositionRow.calls_per_minute,
             PositionRow.claimable_at,
@@ -2381,8 +2404,8 @@ async def _delete_passed_tombstones(
     after the earlier, sees its position, and deletes the tombstone. With no
     position left in the partition, no consumer owes the tombstones a pass.
     """
-    least_second_seq = (
-        select(func.min(PositionRow.second_seq))
+    least_second_pass_through = (
+        select(func.min(PositionRow.second_pass_through))
         .where(
             PositionRow.partition_uuid == partition_uuid,
             PositionRow.kind == _DELETE,
@@ -2405,7 +2428,8 @@ async def _delete_passed_tombstones(
                 ChangeRow.partition_uuid == partition_uuid,
                 _kind_is(ChangeRow.kind, _DELETE),
                 ChangeRow.seq.in_(chunk),
-                ChangeRow.seq <= func.coalesce(least_second_seq, ChangeRow.seq),
+                ChangeRow.seq
+                <= func.coalesce(least_second_pass_through, ChangeRow.seq),
                 ~referenced,
             )
         )

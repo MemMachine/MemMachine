@@ -206,8 +206,8 @@ async def _position(
             (
                 await connection.execute(
                     select(
-                        PositionRow.first_seq,
-                        PositionRow.second_seq,
+                        PositionRow.first_pass_through,
+                        PositionRow.second_pass_through,
                         PositionRow.claim_number,
                     ).where(
                         PositionRow.consumer_name == consumer_name,

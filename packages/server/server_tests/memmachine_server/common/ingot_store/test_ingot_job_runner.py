@@ -202,7 +202,7 @@ async def test_each_record_of_a_call_that_raises_is_retried_by_itself(
 
     # Both records are set aside, and the partition is past them.
     assert await _count(store, FailureRow) == 2
-    assert await _count(store, PositionRow, PositionRow.first_seq == 2) == 1
+    assert await _count(store, PositionRow, PositionRow.first_pass_through == 2) == 1
     # Each is retried at once, by itself: the one that fails holds no other.
     with pytest.raises(RuntimeError, match="a change that fails"):
         await runner.run_add_jobs()

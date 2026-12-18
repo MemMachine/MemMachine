@@ -474,15 +474,15 @@ its purge deletes them.
 | Column | Type | Role |
 |---|---|---|
 | `consumer_name`, `partition_uuid`, `kind` | string, UUID, string; primary key | The position, among the partition's changes of the kind. The consumer and the partition each reference their row and cascade from it; an index on `partition_uuid` serves the partition's adds and deletions, and its cascade. |
-| `first_seq` | integer | The consumer is done with every change of the kind at or below it, or set it aside. |
-| `second_seq` | integer, nullable | Every tombstone at or below it had its second pass, was set aside, or was recorded before the consumer registered. NULL among adds, by a check. |
-| `head_seq` | integer | The number of the partition's latest change of the kind, as its add or deletion told the position. A check keeps `first_seq` at or below it. |
+| `first_pass_through` | integer | Every change of the kind numbered at or below it has had its first pass from the consumer, or was set aside. An add has one pass, and a deletion two. |
+| `second_pass_through` | integer, nullable | Every tombstone at or below it had its second pass, was set aside, or was recorded before the consumer registered. NULL among adds, by a check. A check keeps it at or below `first_pass_through`. |
+| `head_seq` | integer | The number of the partition's latest change of the kind, as its add or deletion told the position. A check keeps `first_pass_through` at or below it. |
 | `claimable_at` | timestamp, nullable | When a claim may next take work from one of the position's lines; NULL while neither has any. (`consumer_name`, `kind`, `claimable_at`), over the positions with a time, serves claims. |
-| `calls_per_minute` | integer | The rate at which each of the position's lines may start calls. |
+| `calls_per_minute` | integer | The rate at which each of the position's lines may start calls, at least 1 by a check. |
 | `called_at`, `retried_at` | timestamp, nullable | When the latest claim of the next changes, and of a failure, began, from which the rate counts; NULL before the line's first. |
 | `claim_number` | integer, nullable | The number of the claim that holds the next changes or second passes, which every renewal and end of its batch matches; NULL under none. |
 | `leased_until` | timestamp, nullable | The end of that claim's lease; NULL under none. |
-| `claim_reach_seq` | integer, nullable | The number that claim's changes reach to: past `first_seq` for the next changes, at or below it for second passes; NULL under none. |
+| `claimed_through` | integer, nullable | The number that claim's changes reach to: past `first_pass_through` for the next changes, at or below it for second passes; NULL under none. A check keeps the claim's three columns set together. |
 
 `ingot_store_fl`, the changes consumers set aside:
 
@@ -494,7 +494,7 @@ its purge deletes them.
 | `retry_wait_seconds` | integer | The wait after its latest failed retry. |
 | `claimable_at` | timestamp | When a claim may retry it: under an open claim, its wait after the end of the lease. |
 | `claim_number` | integer, nullable | The number of the claim that holds it, which every renewal and end of its batch matches; NULL under none. |
-| `leased_until` | timestamp, nullable | The end of that claim's lease; NULL under none. |
+| `leased_until` | timestamp, nullable | The end of that claim's lease; NULL under none. A check keeps the two set together. |
 
 ### Locking
 
@@ -783,8 +783,8 @@ and the registered consumers are all the store's.
   find ingots and changes by incarnation alone; and the purge walks a
   partition's changes by number. On PostgreSQL 18, with one partition of
   250,000 changes among 200,000 partitions of one, the median of 15 runs was
-  at most 5.8 ms for a claim of 100 adds, 6.3 ms for a claim of 100
-  deletions, 1.9 ms for a read of 100 ingots, and 7.6 ms for the deletion of
+  at most 7.2 ms for a claim of 100 adds, 7.5 ms for a claim of 100
+  deletions, 2.0 ms for a read of 100 ingots, and 7.5 ms for the deletion of
   100 ingots, and the median of 5 runs at most 65 ms for a purge of 10,000
   changes. That held in each of four states of the tables' statistics, never
   analyzed, freshly analyzed, analyzed before the large partition arrived, and
