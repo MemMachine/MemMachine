@@ -92,6 +92,9 @@ cohere = [
 sqlite-vec = [
     "sqlite-vec>=0.1.9",
 ]
+turbovec = [
+    "turbovec>=1.0.0",
+]
 
 [project.scripts]
 memmachine-server = "memmachine_server.server.app:main"
