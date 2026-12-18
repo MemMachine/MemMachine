@@ -764,6 +764,8 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
 
 If you are deploying MemMachine behind a corporate proxy, you may need to configure it to route traffic through your proxy server and trust custom Certificate Authorities (CAs).
 
+If some hosts must be reached without the proxy, such as a model or rerank server on your own network, list them in `NO_PROXY`, set the same way as the variables below. Otherwise their requests go to the proxy too.
+
 ### Docker Compose
 
 To configure proxies in a Docker Compose setup, add the `HTTP_PROXY`, `HTTPS_PROXY`, and `SSL_CERT_FILE` environment variables to your service definitions. You may also need to mount a custom CA certificate if your proxy performs SSL inspection.
