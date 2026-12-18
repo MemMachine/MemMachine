@@ -28,6 +28,13 @@ class IngotConsumer(ABC):
     A method returns once it is done with every job it was given, with its
     writes finished, and raises otherwise. Each job of a call that raises is
     run again by itself, apart from its partition's other jobs, which go on.
+
+    A call holds its jobs under a lease, and awaits `renew` to hold them for
+    longer, so it may take as long as its work does. Nothing ends a call but
+    the consumer: it sets a time limit of its own on each step of its work, so
+    that the call ends or renews before its lease does. The jobs of a call
+    that outlasts its lease are failed, and run again while the call still
+    runs.
     """
 
     @abstractmethod
@@ -56,12 +63,18 @@ class IngotConsumer(ABC):
 
         Raises:
             Exception:
-                If the consumer could not process every record.
+                If the consumer could not process every record. The error is
+                logged, so it carries none of the records' content.
         """
         raise NotImplementedError
 
     @abstractmethod
-    async def delete(self, partition_uuid: UUID, jobs: Sequence[DeleteJob]) -> None:
+    async def delete(
+        self,
+        partition_uuid: UUID,
+        jobs: Sequence[DeleteJob],
+        renew: Callable[[], Awaitable[set[UUID]]],
+    ) -> None:
         """
         Remove what the consumer keeps for deleted incarnations, as its own policy decides.
 
@@ -75,6 +88,9 @@ class IngotConsumer(ABC):
             jobs (Sequence[DeleteJob]):
                 The delete jobs, each naming a deleted incarnation and its
                 pass.
+            renew (Callable[[], Awaitable[set[UUID]]]):
+                Renews the batch's claim, and returns the incarnations whose
+                jobs it still holds.
 
         Raises:
             Exception:

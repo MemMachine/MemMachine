@@ -1,6 +1,7 @@
 """The ingot job runner: a consumer's jobs claimed, run by the consumer, and ended by each call's outcome."""
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import timedelta
 from uuid import UUID, uuid4
@@ -41,6 +42,7 @@ class _Consumer(IngotConsumer):
     def __init__(self) -> None:
         self.added: list[tuple[UUID, list[UUID], set[UUID]]] = []
         self.deleted: list[tuple[UUID, list[tuple[UUID, bool]]]] = []
+        self.held_for_deletion: list[set[UUID]] = []
         self.add_error: Exception | None = None
         self.delete_error: Exception | None = None
         self.failing: set[UUID] = set()
@@ -62,8 +64,14 @@ class _Consumer(IngotConsumer):
             (partition_uuid, [record.incarnation_uuid for record in records], held)
         )
 
-    async def delete(self, partition_uuid: UUID, jobs: Sequence[DeleteJob]) -> None:
+    async def delete(
+        self,
+        partition_uuid: UUID,
+        jobs: Sequence[DeleteJob],
+        renew: Callable[[], Awaitable[set[UUID]]],
+    ) -> None:
         self._raise_for(self.delete_error, [job.incarnation_uuid for job in jobs])
+        self.held_for_deletion.append(await renew())
         self.deleted.append(
             (partition_uuid, [(job.incarnation_uuid, job.second_pass) for job in jobs])
         )
@@ -213,6 +221,30 @@ async def test_each_record_of_a_call_that_raises_is_retried_by_itself(
 
 
 @pytest.mark.asyncio
+async def test_a_failed_call_is_logged_by_its_jobs_and_not_their_content(
+    sqlalchemy_engine, caplog
+):
+    _, partition, consumer, runner = await _setup(sqlalchemy_engine)
+    [failing, _] = await partition.add([_ingot(), _ingot()])
+    consumer.failing = {failing.incarnation_uuid}
+
+    with pytest.raises(RuntimeError), caplog.at_level(logging.WARNING):
+        await runner.run_add_jobs()
+    assert "A call for 2 add jobs failed for consumer 'memory'" in caplog.text
+    caplog.clear()
+
+    # A job retried by itself is named, with its attempt.
+    with pytest.raises(RuntimeError), caplog.at_level(logging.WARNING):
+        await runner.run_add_jobs()
+    assert (
+        f"Attempt 2 of the add job of incarnation {failing.incarnation_uuid} failed"
+        in caplog.text
+    )
+    assert str(partition._partition_uuid) in caplog.text
+    assert "content" not in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_a_deletion_during_a_batch_drops_its_ingot_from_the_renewal(
     sqlalchemy_engine,
 ):
@@ -251,6 +283,7 @@ async def test_a_batch_of_delete_jobs_runs_its_two_passes(sqlalchemy_engine):
     [(_, first_pass), (_, second_pass)] = consumer.deleted
     assert {(i, False) for i in incarnation_uuids} == set(first_pass)
     assert {(i, True) for i in incarnation_uuids} == set(second_pass)
+    assert consumer.held_for_deletion == [incarnation_uuids, incarnation_uuids]
     assert await _tombstones(store) == 0
 
 

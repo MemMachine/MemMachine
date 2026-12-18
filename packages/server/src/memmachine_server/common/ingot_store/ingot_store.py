@@ -28,13 +28,14 @@ class JobBatch(ABC):
     """
     A consumer's claim on jobs of one partition, held under a lease.
 
-    The batch's holder ends each job, with `complete` once its work is done or
-    with `fail` when the call that held it failed. An end acts only on the
-    jobs the batch still holds. A job stops being held when the batch ends
-    it, or when its lease has passed and another claim takes it. A job that
-    failed, or that its batch never ended, is claimed again by itself, each
-    wait longer than the one before it, without end. A batch holds jobs on
-    their first try, or one job being retried.
+    The batch's holder renews the batch to hold its jobs for longer, and ends
+    each job, with `complete` once its work is done or with `fail` when the
+    call that held it failed. An end acts only on the jobs the batch still
+    holds. A job stops being held when the batch ends it, or when its lease
+    has passed and another claim takes it. A job that failed, or that its
+    batch never ended, is claimed again by itself, each wait longer than the
+    one before it, without end. A batch holds jobs on their first try, or one
+    job being retried.
 
     Attributes:
         partition_uuid (UUID):
@@ -42,6 +43,21 @@ class JobBatch(ABC):
     """
 
     partition_uuid: UUID
+
+    @abstractmethod
+    async def renew(self, *, lease_seconds: int) -> set[UUID]:
+        """
+        Hold the jobs the batch still holds for `lease_seconds` more.
+
+        Args:
+            lease_seconds (int):
+                Seconds from now the batch holds its jobs.
+
+        Returns:
+            set[UUID]:
+                The incarnations of the jobs the batch still holds.
+        """
+        raise NotImplementedError
 
     @abstractmethod
     async def complete(self, incarnation_uuids: Iterable[UUID]) -> None:
@@ -89,8 +105,9 @@ class AddJobBatch(JobBatch):
 
     The consumer renews the batch right before each of its writes, and writes
     only for the incarnations the renewal returns. Deleting an ingot ends its
-    job: a renewal no longer returns it, and a batch that retried it alone no
-    longer holds it.
+    job: the deletion either takes effect after a renewal that returned the
+    ingot's incarnation, or keeps the renewal from returning it, and a batch
+    that retried the job alone no longer holds it.
 
     Attributes:
         records (list[IngotRecord]):
@@ -102,25 +119,6 @@ class AddJobBatch(JobBatch):
 
     records: list[IngotRecord]
     attempts: dict[UUID, int]
-
-    @abstractmethod
-    async def renew(self, *, lease_seconds: int) -> set[UUID]:
-        """
-        Hold the jobs the batch still holds for `lease_seconds` more.
-
-        A deletion of an ingot either takes effect after a renewal that
-        returned the ingot's incarnation, or keeps the renewal from returning
-        it.
-
-        Args:
-            lease_seconds (int):
-                Seconds from now the batch holds its jobs.
-
-        Returns:
-            set[UUID]:
-                The incarnations of the jobs the batch still holds.
-        """
-        raise NotImplementedError
 
 
 @dataclass(frozen=True)

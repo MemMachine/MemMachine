@@ -137,12 +137,13 @@ class IngotStorePartition(ABC):
 
 
 class JobBatch(ABC):  # partition_uuid
+    async def renew(self, *, lease_seconds: int) -> set[UUID]: ...
     async def complete(self, incarnation_uuids: Iterable[UUID]) -> None: ...
     async def fail(self, incarnation_uuids: Iterable[UUID]) -> None: ...
 
 
 class AddJobBatch(JobBatch):  # records, attempts by incarnation
-    async def renew(self, *, lease_seconds: int) -> set[UUID]: ...
+    ...
 
 
 class DeleteJobBatch(JobBatch):  # jobs
@@ -157,7 +158,10 @@ class IngotConsumer(ABC):
         renew: Callable[[], Awaitable[set[UUID]]],
     ) -> None: ...
     async def delete(
-        self, partition_uuid: UUID, jobs: Sequence[DeleteJob]
+        self,
+        partition_uuid: UUID,
+        jobs: Sequence[DeleteJob],
+        renew: Callable[[], Awaitable[set[UUID]]],
     ) -> None: ...
 
 
@@ -185,8 +189,9 @@ A `DeleteJob` holds a delete job's `incarnation_uuid`, `second_pass`, and
 `attempt`. A `JobBatch` holds jobs of one partition and one kind, a job being
 one change's delivery to one consumer: an `AddJobBatch` holds add jobs'
 `records` with their `attempts`, and a `DeleteJobBatch` delete `jobs`.
-`complete` ends jobs whose work is done, `fail` ends the jobs of a call that
-failed, and an add batch's `renew` fences the consumer's writes. An end on
+`renew` holds a batch's jobs for longer, and for add jobs fences the
+consumer's writes. `complete` ends jobs whose work is done, and `fail` ends
+the jobs of a call that failed. An end on
 jobs a batch no longer holds raises one error, `JobClaimStaleError`, which
 names them; the jobs it still holds are ended.
 
@@ -287,6 +292,11 @@ returning it. Each claim takes the next number from a counter on its
 partition, and every renewal and end matches it: a batch whose jobs another
 claim has taken changes nothing, and its ends raise `JobClaimStaleError`.
 
+A call holds its jobs under a lease, and renews to hold them for longer, for
+adds and deletions alike, so a call may take as long as its work does. Nothing
+ends a call but the consumer: it sets a time limit of its own on each step of
+its work, so that the call ends or renews before its lease does.
+
 A call of the consumer returns once the consumer is done with every change it
 was given, its writes finished, and raises otherwise. Four rules follow:
 
@@ -297,7 +307,9 @@ was given, its writes finished, and raises otherwise. Four rules follow:
    its own, and the position moves past them as past the changes that are
    done. A failure is retried by itself: at once after the call that set it
    aside, then after a wait that starts at the store's first retry wait and is
-   longer after each failed retry by the store's growth factor. It is retried
+   longer after each failed retry: by the store's growth factor, or by its
+   larger one if a call of the change's position has succeeded since the
+   change last failed. It is retried
    for as long as it fails, an add and a deletion alike, and its row counts
    the claims.
 3. **Each line starts calls no faster than its position's rate.** The rate is
@@ -308,8 +320,9 @@ was given, its writes finished, and raises otherwise. Four rules follow:
    for a failure. A failed retry leaves it as it is.
 4. **At the lowest rate, a claim of next changes takes one.**
 
-A claim whose lease passes before it ends, its worker having died or outlasted
-the lease, counts as a call that raised. The next claim that takes a position
+A claim whose lease passes before it ends, its worker having died or its call
+having outlasted the lease, counts as a call that raised, and its jobs are run
+again while such a call still runs. The next claim that takes a position
 whose claim of next changes ran out sets aside the changes the claim still
 held, and halves the rate. A failure's attempt is counted, and its wait
 lengthened, when a claim takes it: a retry that never ends is due again once
@@ -453,6 +466,7 @@ its purge deletes them.
 | `claimable_at` | timestamp, nullable | When a claim may next take work from one of the position's lines; NULL while neither has any. (`consumer_name`, `kind`, `claimable_at`), over the positions with a time, serves claims. |
 | `calls_per_minute` | integer | The rate at which each of the position's lines may start calls. |
 | `called_at`, `retried_at` | timestamp, nullable | When the latest claim of the next changes, and of a failure, began, from which the rate counts; NULL before the line's first. |
+| `succeeded_at` | timestamp, nullable | When a call for the position's changes last succeeded, by which a failed retry's wait is lengthened; NULL before the first. |
 | `claim_number` | integer, nullable | The number of the claim that holds the next changes or second passes, which every renewal and end of its batch matches; NULL under none. |
 | `leased_until` | timestamp, nullable | The end of that claim's lease; NULL under none. |
 | `claim_reach_seq` | integer, nullable | The number that claim's changes reach to: past `first_seq` for the next changes, at or below it for second passes; NULL under none. |
@@ -575,10 +589,45 @@ and the registered consumers are all the store's.
 - **A failure is retried for as long as it fails.** A change set aside is
   work the consumer still owes, a deletion's above all, so the store never
   stops retrying one. Each failed retry lengthens the wait before the next
-  by a fixed factor, so the retries of a change that cannot succeed cost
+  by a factor, so the retries of a change that cannot succeed cost
   less the longer it fails, with no limit to choose. The first retry is due
   at once, for the changes that only shared a failed call. The row's count of
   claims shows which changes are not finishing.
+- **A change that no call can finish is a defect of the consumer.** The store
+  accepts a change on what it carries, so a change that a consumer's calls can
+  never finish is a fault on our side, as grave as an outage of what the
+  consumer depends on. The aim is to remove such cases, not to serve a
+  partition well while they pile up. So the design loses nothing, shows which
+  change it is, and keeps its cost from other partitions; it makes no rule to
+  keep a partition with a steady share of such changes fast. That partition
+  falls behind until the consumer is fixed, as in an outage. In a simulation of
+  one partition with 0.8 changes a second in requests of 10, in which 10% of
+  the changes failed every call for 24 hours and none after, the last change
+  from before was done 1.9 hours later (one simulation).
+- **A failed retry's wait doubles if a call of its position has succeeded
+  since the change last failed, and grows by a tenth if none has.** While
+  nothing succeeds, what the calls depend on is likelier at fault than any
+  change, and a slow growth keeps a quiet partition's recovery a small part of
+  the outage: once what the calls depend on is back, a retry is due within a
+  tenth of the time its change has failed for. A change that fails while
+  others succeed is likelier at fault itself, and each of its calls holds a
+  run for as long as the consumer's time limit allows. In a simulation of 300
+  partitions with 0.8 changes a second each, in which 1 in 1,000 adds failed
+  every call after 60 seconds, with 400 runs of add jobs at once, every run was
+  busy from the second hour with every wait growing by a tenth, and the 99th
+  percentile of the adds' wait late in a 36-hour run was 1.1 hours; with the
+  doubling it was 48 seconds, and 253 runs were busy (one simulation of each).
+  A 5-hour outage ran the same either way, for busy partitions and for
+  quiet ones. The doubling costs where a service
+  fails some calls and not others: with a service that took 100 calls a second
+  for two hours, the 99th percentile of the adds' wait was 4.9 to 13.4 minutes
+  against 3.0 to 4.4 (three simulations of each).
+- **A call's time is the consumer's.** The consumer knows how long each step
+  of its work may take, so it sets those limits, and renews for as long as the
+  work goes on. The runner sets none: a consumer whose work needed longer than
+  a limit the runner set would have to queue that work itself, which is what
+  the store is for. Both kinds of batch renew, since a lease that passes counts
+  as a failed call for deletions as for adds.
 - **A position's calls are paced by a rate, which failed calls halve and calls
   that return raise by a step.** A raise comes from a change at fault, from an
   unavailable service, and from a service given more than it can take, and
@@ -694,9 +743,9 @@ and the registered consumers are all the store's.
   find ingots and changes by incarnation alone; and the purge walks a
   partition's changes by number. On PostgreSQL 18, with one partition of
   250,000 changes among 200,000 partitions of one, the median of 15 runs was
-  at most 8.8 ms for a claim of 100 adds, 9.6 ms for a claim of 100
-  deletions, 2.4 ms for a read of 100 ingots, and 10.7 ms for the deletion of
-  100 ingots, and the median of 5 runs at most 93 ms for a purge of 10,000
+  at most 10.5 ms for a claim of 100 adds, 10.8 ms for a claim of 100
+  deletions, 2.7 ms for a read of 100 ingots, and 10.9 ms for the deletion of
+  100 ingots, and the median of 5 runs at most 65 ms for a purge of 10,000
   changes. That held in each of four states of the tables' statistics, never
   analyzed, freshly analyzed, analyzed before the large partition arrived, and
   recording the tables empty while they held these rows, with plans made for
@@ -744,7 +793,8 @@ and the registered consumers are all the store's.
   the registration itself, which grows with the number of partitions.
 - **The claim protocol lives in the runner.** Every consumer gets the same
   claim, renewal, completion, and failure handling, and implements only
-  `add` and `delete`.
+  `add` and `delete`. The runner logs a failed call by its jobs' incarnations
+  and attempts, never by an ingot's content, which may be private.
 - **A claim number fences a batch.** Each claim takes the next number from a
   counter on its partition's row, and its position holds the number while
   the claim is open. Every renewal and end matches it, so a batch whose
@@ -812,12 +862,34 @@ and the registered consumers are all the store's.
   splits into several transactions, and a second update of a position in
   one transaction locks the rows the position references, for the
   database's check of its foreign keys.
-- **A consumer that names the changes at fault**, in what its calls return
-  or by the type of what they raise, with only those set aside. A consumer
-  that named changes for a failure that was not theirs would set aside
-  every change it was given, and one that raised for a change at fault
-  would hold its partition, so the store would need a second rule for each
-  mistake.
+- **A consumer that names the changes that failed**, with only those set
+  aside, the rest done, and the rate lowered by the share of the call that
+  failed. A partition with any share of changes that never succeed would stay
+  fast: in a simulation of partitions with 0.8 changes a second, 10% of them
+  failing every call, 4% to 5% of the good adds were done after 12 hours, and
+  all of them where a consumer named the changes that failed (one simulation
+  of each). Such a change is a defect to remove, not a case to serve, and a
+  consumer whose service fails a whole request for one change cannot name it
+  without finding it first.
+- **A rate that falls more slowly**, by a larger step for each call that
+  returns or by halving only on two failed calls in a row, so that a partition
+  with a steady share of failing changes stays fast. The first failure of such
+  a change looks the same as a call an overloaded service refused, so the rate
+  stays high through both: with a service that took 100 calls a second, calls
+  were sent at 147 to 159 a second, against 118, and the 99th percentile of the
+  adds' wait rose from 3 minutes to 54 minutes or more (one simulation of
+  each).
+- **The wait doubling only from a change's third failed retry**, which costs
+  less where a service fails some calls. A count that divides a change's
+  retries in two is more arbitrary than a rule about what has succeeded.
+- **Every wait doubling.** The retries of changes that never succeed would cost
+  as little as with the rule above. After a simulated 5-hour outage of 290
+  busy partitions and 10 with a change an hour, the last change was done 4.1
+  to 4.2 hours later, against 21 to 30 minutes with the rule above (two
+  simulations of each).
+- **The runner canceling a call at its lease's end.** A call that hangs would
+  hold its run for one lease at most. A consumer whose work needs longer than
+  the limit would have to queue it itself.
 - **A limit on a failure's attempts.** A change past the limit would stay
   set aside until an operator acted, and a deletion among them would stay
   unapplied.
@@ -866,14 +938,14 @@ and the registered consumers are all the store's.
   finds the failure due the longest without reading the position's other
   failures. A claim and an end each read their position's failures, so their
   cost grows with them. On PostgreSQL 18, with 1,000 failures in one position
-  the median of 15 runs was at most 9.3 ms for a claim and 5.8 ms for an end;
-  with 10,000, 18.5 ms and 11.7 ms; and with 100,000, 58.7 ms and 25.7 ms, the
+  the median of 15 runs was at most 9.1 ms for a claim and 6.2 ms for an end;
+  with 10,000, 15.8 ms and 11.2 ms; and with 100,000, 50.6 ms and 21.8 ms, the
   largest over six states of the tables' statistics, with plans made for each
   call's values and with generic plans. With an index on the consumer,
   partition, kind, due time, and number, and 150,000 failures in one position,
-  a claim of a failure took 41 to 44 ms where the failures' table was
-  analyzed, against 50 to 68 ms without the index, and 87 to 92 ms where its
-  statistics recorded it empty, against 59 to 60 ms.
+  a claim of a failure took 29 to 45 ms where the failures' table was
+  analyzed, against 43 to 62 ms without the index, and 82 to 85 ms where its
+  statistics recorded it empty, against 46 to 49 ms.
 - **A limit on the positions one claim releases with nothing to deliver.**
   The claim would answer that nothing is claimable while positions were
   due.
@@ -929,8 +1001,11 @@ and the registered consumers are all the store's.
   consumer gets calls for one partition in no order but that of each position's
   next changes.
 - A deployment runs both kinds of job. A kind that nobody runs is never done.
-- A call that outlasts its lease is failed, so the lease exceeds the longest
-  call.
+- A call that outlasts its lease is failed and its jobs run again while it
+  still runs, so a consumer renews before its lease ends and limits the time
+  of each step of its work.
+- A partition with a steady share of changes that no call can finish falls
+  behind until the consumer is fixed.
 - Every read of a consumer includes one read of its hits' incarnations.
 - Registering a consumer holds off the store's writes while it creates a
   position in each partition with changes; the consumer then walks every
