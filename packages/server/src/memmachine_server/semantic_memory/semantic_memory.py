@@ -11,7 +11,14 @@ import asyncio
 import contextlib
 import logging
 from asyncio import Task
-from collections.abc import AsyncIterator, Callable, Mapping, MutableMapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Mapping,
+    MutableMapping,
+    Sequence,
+)
 from datetime import datetime, timedelta
 from typing import Any, Protocol, runtime_checkable
 from uuid import UUID
@@ -20,7 +27,7 @@ import numpy as np
 from pydantic import BaseModel, Field, InstanceOf
 
 from memmachine_server.common.embedder import Embedder
-from memmachine_server.common.episode_store import EpisodeStorage
+from memmachine_server.common.episode_store import Episode, EpisodeStorage
 from memmachine_server.common.errors import (
     CategoryNotFoundError,
     InvalidSetIdConfigurationError,
@@ -149,7 +156,20 @@ class SemanticService:
         self._shutdown_event = asyncio.Event()
         self._debug_fail_loudly = params.debug_fail_loudly
 
-    async def start(self) -> None:
+    async def start(
+        self,
+        *,
+        is_episode_live: Callable[[Episode], Awaitable[bool]],
+    ) -> None:
+        """
+        Start background ingestion.
+
+        Args:
+            is_episode_live:
+                Whether an episode is still live, rather than deleted while
+                it remains stored. Ingestion deletes the history of an episode
+                it reports as not live, and extracts no features from it.
+        """
         logger.info("Starting semantic memory services")
 
         if self._ingestion_task is not None:
@@ -157,7 +177,9 @@ class SemanticService:
 
         self._is_shutting_down = False
         self._shutdown_event.clear()
-        self._ingestion_task = asyncio.create_task(self._background_ingestion_task())
+        self._ingestion_task = asyncio.create_task(
+            self._background_ingestion_task(is_episode_live)
+        )
 
     async def stop(self) -> None:
         logger.info("Stopping semantic memory services")
@@ -804,12 +826,15 @@ class SemanticService:
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(self._shutdown_event.wait(), timeout=seconds)
 
-    async def _background_ingestion_task(self) -> None:
+    async def _background_ingestion_task(
+        self, is_episode_live: Callable[[Episode], Awaitable[bool]]
+    ) -> None:
         ingestion_service = IngestionService(
             params=IngestionService.Params(
                 semantic_storage=self._semantic_storage,
                 resource_retriever=self._set_id_resource,
                 history_store=self._episode_storage,
+                is_episode_live=is_episode_live,
                 max_features_per_update=self._max_features_per_update,
                 missing_episode_grace_period_sec=self._missing_episode_grace_period_sec,
                 debug_fail_loudly=self._debug_fail_loudly,

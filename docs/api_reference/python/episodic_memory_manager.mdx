@@ -13,7 +13,7 @@ In a high-concurrency server environment, creating a new memory instance for eve
 
 
 ### The Lifecycle Flow
-1.  **Request:** An API call arrives with a `session_key` (derived from `org_id` and `project_id`).
+1.  **Request:** An API call arrives with a `session_key`. MemMachine passes the string of the project's partition UUID.
 2.  **Lookup:** The Manager checks the `instance_cache` to see if a memory object for that session already exists.
 3.  **Instantiation:** If not found, it uses `EpisodicMemoryParams` to build a new instance.
 4.  **Reference Increment:** The manager increments the "Active User" count for that instance.

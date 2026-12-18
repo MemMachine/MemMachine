@@ -59,7 +59,10 @@ from memmachine_server.common.resource_manager.resource_manager import (
     ResourceManagerImpl,
 )
 from memmachine_server.common.vector_graph_store import VectorGraphStore
-from memmachine_server.main.memmachine import MemMachine
+from memmachine_server.main.memmachine import (
+    MemMachine,
+    prepare_memmachine_partition_registry,
+)
 from server_tests.memmachine_server.common.reranker.fake_embedder import FakeEmbedder
 from server_tests.memmachine_server.semantic_memory.storage.in_memory_semantic_storage import (
     InMemorySemanticStorage,
@@ -371,6 +374,7 @@ async def _prepare(configuration: Configuration) -> None:
     preparing = _resource_manager(configuration)
     try:
         await preparing.prepare()
+        await prepare_memmachine_partition_registry(preparing)
     finally:
         await preparing.close()
 
@@ -459,7 +463,7 @@ _SEMANTIC = {"db_semantic", "db_semantic_config"}
         # resolves it.
         pytest.param(
             {"backend": "declarative", "long_term_memory_enabled": None},
-            _ALWAYS | _DECLARATIVE,
+            _ALWAYS | _DECLARATIVE | _EVENT,
             None,
             id="long_term_memory_enabled_unset-declarative",
         ),
@@ -472,13 +476,13 @@ _SEMANTIC = {"db_semantic", "db_semantic_config"}
         # An unset backend is declarative.
         pytest.param(
             {"backend": None, "long_term_memory_enabled": True},
-            _ALWAYS | _DECLARATIVE,
+            _ALWAYS | _DECLARATIVE | _EVENT,
             None,
             id="backend_unset",
         ),
         pytest.param(
             {"backend": None, "long_term_memory_enabled": None},
-            _ALWAYS | _DECLARATIVE,
+            _ALWAYS | _DECLARATIVE | _EVENT,
             None,
             id="backend_and_long_term_memory_enabled_unset",
         ),
@@ -514,7 +518,7 @@ _SEMANTIC = {"db_semantic", "db_semantic_config"}
                 "long_term_memory_enabled": None,
                 "unset": frozenset({"reranker"}),
             },
-            _ALWAYS,
+            _ALWAYS | _EVENT,
             ConfigurationError,
             id="declarative-no_reranker",
         ),
@@ -546,7 +550,7 @@ _SEMANTIC = {"db_semantic", "db_semantic_config"}
                 "long_term_memory_enabled": None,
                 "episodic_enabled": False,
             },
-            _ALWAYS,
+            _ALWAYS | _EVENT,
             ResourceNotReadyError,
             id="episodic_memory_disabled",
         ),
@@ -556,7 +560,7 @@ _SEMANTIC = {"db_semantic", "db_semantic_config"}
                 "long_term_memory_enabled": None,
                 "episodic_enabled": None,
             },
-            _ALWAYS,
+            _ALWAYS | _EVENT,
             ResourceNotReadyError,
             id="episodic_memory_enabled_null",
         ),
@@ -570,7 +574,7 @@ _SEMANTIC = {"db_semantic", "db_semantic_config"}
                 "episodic_enabled": False,
                 "semantic_enabled": True,
             },
-            _ALWAYS | _SEMANTIC,
+            _ALWAYS | _SEMANTIC | _EVENT,
             ResourceNotReadyError,
             id="episodic_memory_disabled-semantic_on",
         ),
@@ -581,7 +585,7 @@ _SEMANTIC = {"db_semantic", "db_semantic_config"}
                 "episodic_enabled": None,
                 "semantic_enabled": True,
             },
-            _ALWAYS | _SEMANTIC,
+            _ALWAYS | _SEMANTIC | _EVENT,
             ResourceNotReadyError,
             id="episodic_memory_enabled_null-semantic_on",
         ),
@@ -608,6 +612,7 @@ async def test_unset_and_resolved_settings_reach_exactly_the_required_stores(
         assert search_refusal is None
     else:
         # Refused whatever the stores do. An add still writes the episode
-        # store first, so the required stores are still the ones reached.
+        # store and creates the project first, so the required stores are
+        # still the ones reached.
         assert isinstance(add_refusal, refusal)
         assert isinstance(search_refusal, refusal)

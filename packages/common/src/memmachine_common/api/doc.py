@@ -49,6 +49,12 @@ class SpecDoc:
     Optional; defaults to an empty string.
     """
 
+    PROJECT_LIVE = """
+    Whether the project's creation had completed when the project was read.
+
+    A project that is not live is pending, and `projects/delete` deletes it.
+    """
+
     PROJECT_CONFIG = """
     Configuration settings associated with this project.
 
@@ -233,6 +239,11 @@ class SpecDoc:
     simple query language (e.g., 'metadata.user_id=123') for exact matches.
     Multiple conditions can be combined using AND operators.  The metadata
     fields are prefixed with 'metadata.' to distinguish them from other fields.
+    A datetime field such as 'created_at' compares only with a date() literal
+    (e.g., "created_at > date('2026-01-01T00:00:00Z')"); a quoted string or a
+    number there is rejected as an invalid argument. A text field such as
+    'producer_id' compares only with a quoted string
+    (e.g., "producer_id = '123'"); a number there is rejected the same way.
     """
 
     MEMORY_TYPES = """
@@ -701,8 +712,11 @@ class RouterDoc:
     knowledge extraction only access data within the same project. No
     cross-project memory access is allowed.
 
-    If a project with the same ID already exists within the organization,
-    the request will fail with an error.
+    If a project with the same ID already exists within the organization
+    with the same configuration, the request succeeds and returns the
+    existing project, with its stored description; the requested description
+    is not applied. If the existing project's configuration differs, or its
+    creation has not completed, the request fails with 409.
 
     Returns the fully resolved project record, including configuration defaults
     applied by the system.
@@ -719,8 +733,11 @@ class RouterDoc:
     other projects is visible or included in any background processing, such as
     memory summarization or knowledge extraction.
 
-    The response includes the project's description and effective configuration.
-    If the project does not exist, a not-found error is returned.
+    The response includes the project's description and effective configuration,
+    and whether the project is live. A project whose creation has not completed
+    is returned with `live` false, with the description and configuration its
+    creation has recorded, or empty ones if it has recorded none yet. If the
+    project does not exist, a not-found error is returned.
     """
 
     GET_EPISODE_COUNT = """
@@ -740,9 +757,9 @@ class RouterDoc:
     List projects in the specified organization.
 
     Requires `org_id` in the request body. Returns only projects belonging to
-    that organization. Each entry contains the project's organization ID and
-    project ID. Identifiers follow the standard rules: no slashes; only letters,
-    numbers, underscores, hyphens, colon, and Unicode characters.
+    that organization, each with its `org_id`, `project_id`, and `live`.
+    Identifiers follow the standard rules: no slashes; only letters, numbers,
+    underscores, hyphens, colon, and Unicode characters.
 
     Projects are isolated memory namespaces. Memories (episodes) belong
     exclusively to their project. All project operations, including queries and

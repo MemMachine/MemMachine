@@ -304,6 +304,11 @@ class ProjectResponse(BaseModel):
         ),
     ]
 
+    live: Annotated[
+        bool,
+        Field(description=SpecDoc.PROJECT_LIVE),
+    ]
+
 
 class ListProjectsSpec(BaseModel):
     """Organization whose projects should be listed."""
@@ -311,6 +316,23 @@ class ListProjectsSpec(BaseModel):
     org_id: Annotated[
         SafeId,
         Field(description=SpecDoc.ORG_ID, examples=Examples.ORG_ID),
+    ]
+
+
+class ListedProject(BaseModel):
+    """A project, as it was when it was listed."""
+
+    org_id: Annotated[
+        str,
+        Field(description=SpecDoc.ORG_ID_RETURN),
+    ]
+    project_id: Annotated[
+        str,
+        Field(description=SpecDoc.PROJECT_ID_RETURN),
+    ]
+    live: Annotated[
+        bool,
+        Field(description=SpecDoc.PROJECT_LIVE),
     ]
 
 

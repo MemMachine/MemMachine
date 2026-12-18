@@ -296,6 +296,7 @@ class MemMachineClient:
                 project_id=project_response.project_id,
                 description=project_response.description,
                 config=project_response.config,
+                live=project_response.live,
             )
 
     def get_project(
@@ -313,7 +314,8 @@ class MemMachineClient:
             timeout: Request timeout in seconds (uses client default if not provided)
 
         Returns:
-            Project instance representing the project
+            Project instance representing the project. Its `live` is False
+            when the project's creation has not completed.
 
         Raises:
             requests.RequestException: If the request fails
@@ -342,6 +344,7 @@ class MemMachineClient:
                 project_id=project_response.project_id,
                 description=project_response.description,
                 config=project_response.config,
+                live=project_response.live,
             )
         except requests.HTTPError as e:
             self._handle_get_project_http_error(e, org_id, project_id)
@@ -400,7 +403,7 @@ class MemMachineClient:
         vector_graph_store: str,
         timeout: int | None,
     ) -> Project:
-        """Create project, handling concurrent creation (409) by fetching existing."""
+        """Create the project; on a 409, fetch the project instead, which may be pending."""
         try:
             return self.create_project(
                 org_id=org_id,
@@ -413,11 +416,9 @@ class MemMachineClient:
                 timeout=timeout,
             )
         except requests.HTTPError as create_error:
-            # If project was created between our get and create calls (409),
-            # fetch the existing project
             if create_error.response.status_code == 409:
                 logger.debug(
-                    "Project %s/%s was created concurrently, fetching existing project",
+                    "Creating project %s/%s conflicted with another request, fetching the project",
                     org_id,
                     project_id,
                 )
@@ -442,8 +443,10 @@ class MemMachineClient:
         Get an existing project or create it if it doesn't exist.
 
         This method first attempts to get the project. If it doesn't exist (404),
-        it will create the project with the provided parameters. If the project
-        already exists during creation (409), it will fetch the existing project.
+        it will create the project with the provided parameters. If the creation
+        conflicts with another request (409), it fetches the project, which may
+        be pending: its `live` is False if its creation had not completed when
+        it was fetched.
 
         Args:
             org_id: Organization identifier (required)
@@ -511,9 +514,10 @@ class MemMachineClient:
             timeout: Request timeout in seconds (uses client default if not provided)
 
         Returns:
-            A list of Project instances. Note: These Project objects only contain
-            org_id and project_id from the list endpoint. To get full project details
-            (description, config), call get_project() for each project.
+            A list of Project instances, pending and live. Note: These Project
+            objects only contain org_id, project_id, and live from the list
+            endpoint. To get full project details (description, config), call
+            get_project() for each project.
 
         Raises:
             requests.RequestException: If the request fails
@@ -534,7 +538,7 @@ class MemMachineClient:
             logger.exception("Failed to list projects")
             raise
 
-        # Server returns: list[{"org_id": str, "project_id": str}, ...]
+        # Server returns: list[{"org_id": str, "project_id": str, "live": bool}, ...]
         if not isinstance(data, list):
             raise TypeError(
                 f"Unexpected response for list_projects: expected list, got {type(data).__name__}"
@@ -548,7 +552,7 @@ class MemMachineClient:
             org_id = item.get("org_id")
             project_id = item.get("project_id")
             if isinstance(org_id, str) and isinstance(project_id, str):
-                # Create Project with minimal info (org_id, project_id only)
+                # Create Project with minimal info (org_id, project_id, live)
                 # Full details can be retrieved via get_project() if needed
                 project = Project(
                     client=self,
@@ -556,6 +560,7 @@ class MemMachineClient:
                     project_id=project_id,
                     description="",  # Not available from list endpoint
                     config=None,  # Will default to ProjectConfig()
+                    live=item["live"],
                 )
                 projects.append(project)
         return projects

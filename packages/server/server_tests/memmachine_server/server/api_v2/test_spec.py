@@ -128,11 +128,16 @@ def test_create_project_spec_with_defaults():
 def test_project_response_with_defaults():
     with pytest.raises(ValidationError) as exc_info:
         ProjectResponse.model_validate({})
-    assert_pydantic_errors(exc_info, {"org_id": "missing", "project_id": "missing"})
+    assert_pydantic_errors(
+        exc_info, {"org_id": "missing", "project_id": "missing", "live": "missing"}
+    )
 
-    response = ProjectResponse.model_validate({"org_id": "org1", "project_id": "proj1"})
+    response = ProjectResponse.model_validate(
+        {"org_id": "org1", "project_id": "proj1", "live": False}
+    )
     assert response.org_id == "org1"
     assert response.project_id == "proj1"
+    assert response.live is False
     assert response.description == ""
     assert response.config is not None
     assert response.config.reranker == ""
