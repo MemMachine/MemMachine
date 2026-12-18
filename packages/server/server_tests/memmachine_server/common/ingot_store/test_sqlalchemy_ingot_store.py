@@ -848,7 +848,7 @@ async def test_a_retry_waits_longer_after_each_failure(sqlalchemy_engine):
 
 
 @pytest.mark.asyncio
-async def test_a_retry_is_due_within_a_share_of_the_time_its_change_has_failed(
+async def test_a_retry_is_due_within_as_long_again_as_its_change_has_failed(
     sqlalchemy_engine,
 ):
     store = await _store(sqlalchemy_engine)
@@ -859,7 +859,7 @@ async def test_a_retry_is_due_within_a_share_of_the_time_its_change_has_failed(
     await batch.fail(batch.attempts)
 
     waits = [0]
-    for attempt in range(2, 42):
+    for attempt in range(2, 14):
         # Every other call of the position succeeds, and changes nothing.
         await partition.add([_ingot()])
         await _make_claimable(store)
@@ -869,12 +869,151 @@ async def test_a_retry_is_due_within_a_share_of_the_time_its_change_has_failed(
                 await batch.fail(batch.attempts)
             else:
                 await batch.complete(batch.attempts)
-        wait = await _retry_wait(store)
-        # With the default growth of a tenth, a wait is at most a tenth of
-        # the waits before it, and the first wait.
-        assert waits[-1] < wait <= sum(waits) / 10 + 30
-        waits.append(wait)
-    assert waits[1] == 30
+        waits.append(await _retry_wait(store))
+    # With the default growth, each wait is twice the last: as long as the
+    # waits before it together, and the first wait.
+    assert waits[1:] == [30 * 2**retry for retry in range(12)]
+    assert all(wait == sum(waits[:i]) + 30 for i, wait in enumerate(waits) if i)
+
+
+@pytest.mark.asyncio
+async def test_retry_now_makes_failed_jobs_claimable_and_keeps_their_waits(
+    sqlalchemy_engine,
+):
+    store = await _store(
+        sqlalchemy_engine, first_retry_wait_seconds=5, retry_wait_growth=2.0
+    )
+    for consumer_name in ("memory", "other"):
+        await store.register_consumer(consumer_name)
+    _, partition = await _partition(store)
+    [record] = await partition.add([_ingot()])
+    [deleted] = await partition.add([_ingot()])
+    await partition.delete([deleted.ingot.ingot_uuid])
+
+    async def wait_of(consumer_name: str, kind: str) -> int:
+        async with store._engine.connect() as connection:
+            return (
+                await connection.execute(
+                    select(FailureRow.retry_wait_seconds).where(
+                        FailureRow.consumer_name == consumer_name,
+                        FailureRow.kind == kind,
+                    )
+                )
+            ).scalar_one()
+
+    # Each consumer's add fails three times, and its deletion twice.
+    for consumer_name in ("memory", "other"):
+        for _ in range(3):
+            batch = await _claim_adds(store, consumer_name)
+            await batch.fail(batch.attempts)
+            await _make_claimable(store)
+        for _ in range(2):
+            deletions = await _claim_deletes(store, consumer_name)
+            await deletions.fail([deleted.incarnation_uuid])
+            await _make_claimable(store)
+    for consumer_name in ("memory", "other"):
+        retry = await _claim_adds(store, consumer_name)
+        await retry.fail(retry.attempts)
+        deletions = await _claim_deletes(store, consumer_name)
+        await deletions.fail([deleted.incarnation_uuid])
+    assert await wait_of("memory", "add") == 20
+    assert await wait_of("memory", "delete") == 10
+    assert await _adds(store, "memory") is None
+    assert await _deletes(store, "memory") is None
+
+    assert await store.retry_now("memory") == 2
+
+    # The consumer's jobs of both kinds are claimable, and no other's.
+    assert await _adds(store, "other") is None
+    assert await _deletes(store, "other") is None
+    deletions = await _claim_deletes(store, "memory")
+    assert [job.attempt for job in deletions.jobs] == [4]
+    await deletions.complete([deleted.incarnation_uuid])
+    retry = await _claim_adds(store, "memory")
+    assert retry.attempts == {record.incarnation_uuid: 5}
+    # A job that fails again waits as long as it would have.
+    await retry.fail(retry.attempts)
+    assert await wait_of("memory", "add") == 40
+    assert await _adds(store, "memory") is None
+    # A job that is due already is left as it is.
+    await store.retry_now("memory")
+    assert await store.retry_now("memory") == 0
+    assert await wait_of("other", "add") == 20
+
+
+@pytest.mark.asyncio
+async def test_retry_now_leaves_a_running_retry_to_its_claim_and_starts_its_waits_over(
+    sqlalchemy_engine,
+):
+    store = await _store(
+        sqlalchemy_engine, first_retry_wait_seconds=5, retry_wait_growth=2.0
+    )
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    [record] = await partition.add([_ingot()])
+    for _ in range(3):
+        batch = await _claim_adds(store, "memory")
+        await batch.fail(batch.attempts)
+        await _make_claimable(store)
+    running = await _claim_adds(store, "memory")
+    assert running.attempts == {record.incarnation_uuid: 4}
+
+    assert await store.retry_now("memory") == 1
+
+    # The claim still holds the job.
+    assert await _adds(store, "memory") is None
+    assert await running.renew(lease_seconds=LEASE_SECONDS) == {record.incarnation_uuid}
+    # Its failure leaves the job claimable at once, and the next wait is the
+    # first.
+    await running.fail(running.attempts)
+    retry = await _claim_adds(store, "memory")
+    assert retry.attempts == {record.incarnation_uuid: 5}
+    await retry.fail(retry.attempts)
+    assert await _retry_wait(store) == 5
+    assert await _adds(store, "memory") is None
+
+
+@pytest.mark.asyncio
+async def test_retry_now_visits_each_partitions_failed_jobs_in_steps(
+    sqlalchemy_engine, monkeypatch
+):
+    # Two partitions a page, and two jobs a transaction.
+    monkeypatch.setattr(
+        "memmachine_server.common.ingot_store.sqlalchemy_ingot_store"
+        "._KEYS_PER_STATEMENT",
+        2,
+    )
+    store = await _store(
+        sqlalchemy_engine, first_retry_wait_seconds=5, retry_now_max_rows=2
+    )
+    await store.register_consumer("memory")
+    partitions = [await _partition(store) for _ in range(4)]
+    for _, partition in partitions:
+        await partition.add([_ingot() for _ in range(5)])
+    for _ in partitions:
+        batch = await _claim_adds(store, "memory")
+        await batch.fail(batch.attempts)
+    # Each job's first retry fails, and it waits.
+    while (retry := await _adds(store, "memory")) is not None:
+        await retry.fail(retry.attempts)
+    assert await _count(store, FailureRow) == 20
+
+    # One partition's jobs, and then every partition's.
+    first_uuid = partitions[0][0]
+    assert await store.retry_partition_now("memory", first_uuid) == 5
+    claimed = []
+    while (retry := await _adds(store, "memory")) is not None:
+        claimed.append(retry.partition_uuid)
+        await retry.complete(retry.attempts)
+    assert claimed == [first_uuid] * 5
+    assert await store.retry_partition_now("memory", uuid4()) == 0
+
+    # The three partitions left hold failures: two pages of partitions.
+    assert await store.retry_now("memory") == 15
+    assert len(await _claim_all_adds(store, "memory")) == 15
+    assert await _count(store, FailureRow) == 0
+    with pytest.raises(ValueError, match="Consumer name"):
+        await store.retry_now("")
 
 
 @pytest.mark.asyncio

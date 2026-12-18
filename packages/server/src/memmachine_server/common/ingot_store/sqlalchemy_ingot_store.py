@@ -448,7 +448,10 @@ class SQLAlchemyIngotStoreParams(BaseModel):
             The factor by which each later wait of a change set aside is
             longer than the one before it. A change's retry is then due
             within the factor less one times as long as the change has been
-            failing (default: 1.1).
+            failing (default: 2.0).
+        retry_now_max_rows (int):
+            The most changes set aside that one transaction of `retry_now`
+            makes due (default: 10000).
         purge_max_rows (int):
             The most changes a purge call finds and deletes. Each change's
             ingot and failures are deleted with it by cascade (default:
@@ -540,12 +543,19 @@ class SQLAlchemyIngotStoreParams(BaseModel):
         ),
     )
     retry_wait_growth: float = Field(
-        1.1,
+        2.0,
         gt=1,
         description=(
             "The factor by which each later wait of a change set aside is longer "
             "than the one before it. A change's retry is then due within the "
             "factor less one times as long as the change has been failing"
+        ),
+    )
+    retry_now_max_rows: int = Field(
+        10_000,
+        gt=0,
+        description=(
+            "The most changes set aside that one transaction of `retry_now` makes due"
         ),
     )
     purge_max_rows: int = Field(
@@ -885,8 +895,8 @@ class SQLAlchemyIngotStore(IngotStore):
     An ingot store in a relational database.
 
     No transaction stays open while a consumer runs a batch. A change whose
-    call fails is set aside and retried by itself, each wait longer than the
-    one before it, until it or its partition is deleted.
+    call fails is set aside and retried by itself, each wait twice the one
+    before it by default, until it or its partition is deleted.
     """
 
     def __init__(self, params: SQLAlchemyIngotStoreParams) -> None:
@@ -898,6 +908,7 @@ class SQLAlchemyIngotStore(IngotStore):
             params.metrics_factory, prefix="ingot_store_sqlalchemy"
         )
         self._purge_max_rows = params.purge_max_rows
+        self._retry_now_max_rows = params.retry_now_max_rows
         self._claim_settings = _ClaimSettings(
             engine=self._engine,
             tracker=self._tracker,
@@ -1026,6 +1037,87 @@ class SQLAlchemyIngotStore(IngotStore):
         await connection.execute(
             text(f"LOCK TABLE {PartitionRow.__tablename__} IN SHARE ROW EXCLUSIVE MODE")
         )
+
+    # Retries
+
+    @override
+    async def retry_now(self, consumer_name: str) -> int:
+        validate_consumer_name(consumer_name)
+        made_due = 0
+        after: UUID | None = None
+        async with self._tracker("retry_now"):
+            # One pass over the partitions that hold failures of the consumer,
+            # in the order of their UUIDs, a page of them at a time.
+            while True:
+                page = select(FailureRow.partition_uuid).where(
+                    FailureRow.consumer_name == consumer_name
+                )
+                if after is not None:
+                    page = page.where(FailureRow.partition_uuid > after)
+                async with self._engine.connect() as connection:
+                    partition_uuids = (
+                        (
+                            await connection.execute(
+                                page.distinct()
+                                .order_by(FailureRow.partition_uuid)
+                                .limit(_KEYS_PER_STATEMENT)
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                if not partition_uuids:
+                    return made_due
+                for partition_uuid in partition_uuids:
+                    made_due += await self._retry_partition_now(
+                        consumer_name, partition_uuid
+                    )
+                after = partition_uuids[-1]
+
+    @override
+    async def retry_partition_now(
+        self, consumer_name: str, partition_uuid: UUID
+    ) -> int:
+        validate_consumer_name(consumer_name)
+        async with self._tracker("retry_partition_now"):
+            return await self._retry_partition_now(consumer_name, partition_uuid)
+
+    async def _retry_partition_now(
+        self, consumer_name: str, partition_uuid: UUID
+    ) -> int:
+        """
+        Make the consumer's failures in one partition due; return how many it changed.
+
+        Each kind's failures are walked once in number order, up to the
+        partition's latest number as the walk found it, a bounded count in
+        each transaction. So the walk ends whatever fails or is set aside
+        meanwhile: a failure it has passed is not visited again, and a change
+        accepted later has a number past the walk's end.
+        """
+        made_due = 0
+        through: int | None = None
+        for kind in (_ADD, _DELETE):
+            after = 0
+            while through is None or after < through:
+                async with write_connection(self._engine) as connection:
+                    turn = await _take_turn(connection, partition_uuid)
+                    if turn is None:
+                        # A dropped partition has no row, and no failures.
+                        return made_due
+                    if through is None:
+                        through = turn.last_seq
+                    after, changed = await _make_failures_due(
+                        connection,
+                        self._claim_settings,
+                        consumer_name,
+                        partition_uuid,
+                        kind,
+                        after=after,
+                        through=through,
+                        limit=self._retry_now_max_rows,
+                    )
+                    made_due += changed
+        return made_due
 
     # Claims
 
@@ -1925,6 +2017,64 @@ async def _fail_open_claim(
         kind,
         partition_uuid,
     )
+
+
+async def _make_failures_due(
+    connection: AsyncConnection,
+    settings: _ClaimSettings,
+    consumer_name: str,
+    partition_uuid: UUID,
+    kind: str,
+    *,
+    after: int,
+    through: int,
+    limit: int,
+) -> tuple[int, int]:
+    """
+    Make due up to `limit` of a position's failures numbered past `after` and at most `through`, in number order; return the number the step reached and how many failures it changed.
+
+    A failure under no claim is due now, with its wait as it was. A failure
+    under an open claim is due when the claim's lease ends, and its wait is
+    none: if the claim's call fails, the failure is due at once and its waits
+    start over, instead of the call's end setting the wait it had.
+    """
+    dialect_name = settings.dialect_name
+    now = _now(dialect_name)
+    of_position = _failures_of(consumer_name, partition_uuid, kind)
+    # The step's last number, found first, so that the update names a plain
+    # range of the key.
+    reached = (
+        await connection.execute(
+            select(FailureRow.seq)
+            .where(of_position, FailureRow.seq > after, FailureRow.seq <= through)
+            .order_by(FailureRow.seq)
+            .offset(limit - 1)
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if reached is None:
+        reached = through
+    changed = await connection.execute(
+        update(FailureRow)
+        .where(
+            of_position,
+            FailureRow.seq > after,
+            FailureRow.seq <= reached,
+            # A failure that is due already, under no claim, needs nothing.
+            (FailureRow.claim_number.is_not(None)) | (FailureRow.claimable_at > now),
+        )
+        .values(
+            claimable_at=_latest_present(dialect_name, now, FailureRow.leased_until),
+            retry_wait_seconds=case(
+                (FailureRow.claim_number.is_(None), FailureRow.retry_wait_seconds),
+                else_=0,
+            ),
+        )
+        .returning(literal(1))
+    )
+    count = len(changed.all())
+    await _schedule_position(connection, settings, consumer_name, partition_uuid, kind)
+    return reached, count
 
 
 async def _schedule_position(

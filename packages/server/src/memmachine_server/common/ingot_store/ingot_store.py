@@ -34,7 +34,8 @@ class JobBatch(ABC):
     holds. A job stops being held when the batch ends it, or when its lease
     has passed and another claim takes it. A job that failed, or that its
     batch never ended, is claimed again by itself, each wait longer than the
-    one before it, without end. A batch holds jobs on their first try, or one
+    one before it, without end, or sooner once `IngotStore.retry_now` is
+    called. A batch holds jobs on their first try, or one
     job being retried.
 
     Attributes:
@@ -308,6 +309,64 @@ class IngotStore(PartitionedStore):
         Args:
             consumer_name (str):
                 The consumer's name.
+
+        Raises:
+            ValueError:
+                If the consumer name is invalid.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def retry_now(self, consumer_name: str) -> int:
+        """
+        Make each of a consumer's failed jobs claimable now, in every partition.
+
+        A failed job waits longer before each retry, up to as long again as
+        it has been failing. Once what failed a consumer's jobs is put right,
+        this has them retried without those waits. Nothing else about a job
+        changes: a job that fails again waits as long as it would have, and
+        jobs are still claimed no faster than their partitions' rates. A job
+        whose retry is running is claimable again when that retry ends, and
+        if it failed, its waits start over.
+
+        Each job is visited once, partition by partition, so a job that
+        fails while the call runs may be left waiting, and the call ends
+        whatever fails meanwhile. Each call is one more attempt for every job
+        that still fails. Safe to repeat, to stop part way, and to call from
+        several processes at once.
+
+        Args:
+            consumer_name (str):
+                The consumer's name.
+
+        Returns:
+            int:
+                The number of failed jobs it made claimable sooner.
+
+        Raises:
+            ValueError:
+                If the consumer name is invalid.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def retry_partition_now(
+        self, consumer_name: str, partition_uuid: UUID
+    ) -> int:
+        """
+        Make each of a consumer's failed jobs of one partition claimable now.
+
+        `retry_now` for one partition's jobs.
+
+        Args:
+            consumer_name (str):
+                The consumer's name.
+            partition_uuid (UUID):
+                The partition's UUID.
+
+        Returns:
+            int:
+                The number of failed jobs it made claimable sooner.
 
         Raises:
             ValueError:

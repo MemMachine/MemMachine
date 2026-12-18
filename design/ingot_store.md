@@ -112,6 +112,10 @@ class IngotStore(PartitionedStore):
     async def startup(self) -> None: ...
     async def register_consumer(self, consumer_name: str) -> None: ...
     async def unregister_consumer(self, consumer_name: str) -> None: ...
+    async def retry_now(self, consumer_name: str) -> int: ...
+    async def retry_partition_now(
+        self, consumer_name: str, partition_uuid: UUID
+    ) -> int: ...
     async def claim_add_jobs(
         self, consumer_name: str, *, limit: int, lease_seconds: int
     ) -> AddJobBatch | None: ...
@@ -306,8 +310,9 @@ was given, its writes finished, and raises otherwise. Four rules follow:
 2. **A call raises.** Each of its changes is set aside as a failure, a row of
    its own, and the position moves past them as past the changes that are
    done. A failure is retried by itself: at once after the call that set it
-   aside, then after a wait that starts at the store's first retry wait and is
-   longer after each failed retry by the store's growth factor. It is retried
+   aside, then after a wait that starts at the store's first retry wait and
+   after each failed retry is longer by the store's growth factor, twice as
+   long by default. It is retried
    for as long as it fails, an add and a deletion alike, and its row counts
    the claims.
 3. **Each line starts calls no faster than its position's rate.** The rate is
@@ -334,6 +339,17 @@ next changes are taken one at a time, and its log holds the rest. Once the servi
 that returns puts the position back to full batches, and each further one
 raises its rate. The store logs a warning when a position reaches its lowest
 rate.
+
+`retry_now` makes each of a consumer's failures due at once, for use once
+what failed them is put right. It changes when failures are due and nothing
+else: a failure that fails again waits as long as it would have, and each
+line still starts calls no faster than its rate. A failure whose retry is
+running is due when that retry's lease ends, and if the retry fails, at once,
+with its waits starting over. The call visits each failure once: the
+partitions that hold failures of the consumer in the order of their UUIDs,
+and within each, the failures of each kind in number order up to the
+partition's latest number as the call found it, a bounded count in each
+transaction. `retry_partition_now` does the same for one partition.
 
 Changes may be delivered more than once, so each call is safe to repeat: work
 the consumer already holds is a success. Calls for adds, and calls for
@@ -598,32 +614,54 @@ and the registered consumers are all the store's.
   change it is, and keeps its cost from other partitions; it makes no rule to
   keep a partition with a steady share of such changes fast. That partition
   falls behind until the consumer is fixed, as in an outage. In a simulation of
-  one partition with 0.8 changes a second in requests of 10, in which 10% of
-  the changes failed every call for 24 hours and none after, the last change
-  from before was done 1.9 hours later (one simulation).
-- **Each failed retry lengthens its change's wait by the same factor, a tenth
-  by default, whatever else succeeds.** The rule keeps two bounds for every
-  pattern of failures, since it reads nothing but the change's own retries. A
-  retry is due within a tenth of the time its change has been failing, and the
-  first wait: each wait is a tenth of the waits before it, and the first. So a
-  change is done soon after what failed it is put right, an outage or a defect
-  of the consumer alike. And a change is claimed about
-  2 + log(1 + T / 300 s) / log(1.1) times in a time T: 62 times in its first
-  day, and 124 in its first year. The two bounds pull against each other for
-  any rule that reads only the change's own history: a retry due within a
-  share f of the time failing costs about ln(T) / f tries. With a tenth, a
-  quiet partition's recovery is a small part of an outage: after a simulated
-  5-hour outage of 290 busy partitions and 10 with a change an hour, the last
-  change was done 21 to 30 minutes later (two simulations). The runs that changes which
-  never succeed hold are then the rate at which they arrive, times the length
-  of a failed call, times the tries each has made, so the time limits a
-  consumer sets on its calls bound them. In a simulation of 300 partitions
-  with 0.8 changes a second each, in which 1 in 1,000 adds failed every call,
-  with 400 runs of add jobs at once: where a call failed after 60 seconds,
-  every run was busy from the second hour, and the 99th percentile of the
-  adds' wait late in a 36-hour run was 1.1 hours; where it failed after 10
-  seconds, 224 runs were busy and that percentile was under a second (one
+  partitions with 0.8 changes a second each in requests of 10, in which a share
+  of the changes failed every call for 24 hours and none after, with
+  `retry_now` called then, the last change from before was done 3.8 minutes
+  later where the share was 1%, and 1.9 hours later where it was 10% (one
   simulation of each).
+- **Each failed retry doubles its change's wait, whatever else succeeds.**
+  The rule reads nothing but the change's own retries, so its two bounds hold
+  for every pattern of failures: a retry is due within as long again as its
+  change has been failing, and the first wait, and a change is claimed 13
+  times in its first day and 22 in its first year. Doubling is the usual form
+  of a growing wait, one factor for every change keeps the logic simple, and
+  the retries of changes that no call can finish hold few runs. Those runs are
+  the rate at which such changes arrive, times the length of a failed call,
+  times the tries each has made. In a simulation of 300 partitions with 0.8
+  changes a second each, in which 1 in 1,000 adds failed every call after 60
+  seconds, with 400 runs of add jobs at once, 251 runs were busy late in a
+  36-hour run and the 99th percentile of the adds' wait was 48 seconds; with
+  waits a tenth longer each time, every run was busy from the second hour and
+  that percentile was 1.1 hours (one simulation of each). The two bounds pull
+  against each other for any rule that reads only the change's own history: a
+  retry due within a share f of the time failing costs about ln(T) / f tries.
+  Doubling takes the fewer tries, and leaves the wait after a long failure to
+  `retry_now`.
+- **An operator's call makes failures due at once.** A change at fault is
+  done only once its consumer is fixed, and then there are people at work on
+  it who can make the call; after an outage they can as well. In simulations
+  of 290 busy partitions and 10 with a change an hour, the last change was
+  done 4.7 minutes after a 5-hour outage with the call made when the outage
+  ended, and 4.1 to 4.2 hours after it with no call (two simulations of
+  each). The call changes due times alone, so that a call made after a fix
+  that fixed nothing costs one more round of tries: in the simulation of 300
+  partitions above, with about 20,500 failures made due at once after a day
+  and nothing fixed, the 99th percentile of the adds' wait was 41 minutes in
+  the hour of the call and 50 seconds in the next; with every wait also put
+  back to the first, it was 1.3 hours in that hour and 39 minutes to 1.2 hours
+  in the eight that followed (one simulation of each). A retry that is running
+  is the exception: its wait is put to none, since its failure would otherwise
+  set the long wait again, and it left 22 of those failures waiting after a
+  fix that worked, against none. The call is not atomic: it only moves due
+  times earlier, every step of it is safe to repeat, and a part of it is a
+  valid state. So it takes one partition's turn at a time, as every write
+  does, and holds off no other partition's writes. It visits each failure
+  once and keeps nothing but its place: a call that went on until no failure
+  waited would not end where a fix had fixed nothing. On PostgreSQL 18 a step
+  of 10,000 failures took 151 to 225 ms in four states of the tables'
+  statistics and plans (medians of 10). The store does not make the call
+  itself when a process starts: a change that brought its process down would
+  then be retried at each restart.
 - **A call's time is the consumer's.** The consumer knows how long each step
   of its work may take, so it sets those limits, and renews for as long as the
   work goes on. The runner sets none: a consumer whose work needed longer than
@@ -881,28 +919,33 @@ and the registered consumers are all the store's.
   were sent at 147 to 159 a second, against 118, and the 99th percentile of the
   adds' wait rose from 3 minutes to 54 minutes or more (one simulation of
   each).
-- **A wait that grows faster for a change that fails while other calls of
-  its position succeed**, doubling where a call of the position has succeeded
-  since the change last failed, and a tenth longer where none has. Such a
-  change is likelier at fault itself, and its retries would hold fewer runs:
-  253 of 400 in the simulation above with calls that failed after 60 seconds.
-  A change at fault can be done only once the consumer is fixed, and its retry
-  would then be due only within as long again as it had been failing. After a
-  simulated day in which 1 in 100 changes of a partition failed every call,
-  the last of them was done 18.8 hours after the consumer was fixed, against
-  2.3 hours with every wait a tenth longer; after three days, 68 hours against
-  6.6 (one simulation of each). With a service that took 100 calls a second
-  for two hours, the 99th percentile of the adds' wait was 4.4 to 13.4 minutes,
-  against 3.0 to 4.4 (six simulations of each).
-- **Every wait doubling.** The retries of changes that never succeed would
-  hold as few runs. After the simulated 5-hour outage, the last change was
-  done 4.1 to 4.2 hours later (two simulations).
+- **A wait a tenth longer after each failed retry.** A retry would be due
+  within a tenth of the time its change has been failing, so recovery would
+  need no call: after the simulated 5-hour outage the last change was done 21
+  to 30 minutes later with no call made (two simulations). A change would be
+  claimed 62 times in its first day, and the retries of changes that no call
+  can finish would hold every run in the simulation above.
+- **A wait that doubles for a change that fails while other calls of its
+  position succeed, and is a tenth longer where none has succeeded since it
+  last failed.** It would keep the recovery after an outage, where nothing
+  succeeds, and the few runs for changes that no call can finish: 21 to 30
+  minutes, and 253 runs busy, in the same simulations. It needs a column, a
+  second factor, and a comparison of times across rows, where one factor
+  needs none. With a service that took 100 calls a second for two hours, the
+  99th percentile of the adds' wait was 4.4 to 13.4 minutes, against 3.9 to
+  6.3 with every wait doubling (six simulations of each).
 - **A wait set by the number of retries in another way**, the square of the
   number times the first wait. It reads only the change's own history, so it
-  trades the same two bounds: after the same outage the last change was done
-  59 minutes to 1.1 hours later, and with 1 in 1,000 adds failing every call
-  after 60 seconds every run was busy by the end of 36 hours (two simulations,
-  and one).
+  trades the same two bounds: after the simulated outage the last change was
+  done 59 minutes to 1.1 hours later, and with 1 in 1,000 adds failing every
+  call after 60 seconds every run was busy by the end of 36 hours (two
+  simulations, and one).
+- **`retry_now` in one transaction for the whole store.** It would have to
+  hold off every partition's writes while it ran, as a registration does.
+- **`retry_now` as a durable job**, or with a stored place to resume from.
+  Nothing is lost when a call stops part way: the failures it did not reach
+  keep their waits, and the call is made again. A stored place would have a
+  later call resume a walk that was given up.
 - **The runner canceling a call at its lease's end.** A call that hangs would
   hold its run for one lease at most. A consumer whose work needs longer than
   the limit would have to queue it itself.
@@ -1022,6 +1065,8 @@ and the registered consumers are all the store's.
   of each step of its work.
 - A partition with a steady share of changes that no call can finish falls
   behind until the consumer is fixed.
+- After a failure that lasted long, a change is retried only within as long
+  again, until `retry_now` is called.
 - Every read of a consumer includes one read of its hits' incarnations.
 - Registering a consumer holds off the store's writes while it creates a
   position in each partition with changes; the consumer then walks every
