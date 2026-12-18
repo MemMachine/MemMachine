@@ -6,8 +6,8 @@ Deploys MemMachine with optional in-cluster PostgreSQL (pgvector), Neo4j and Qdr
 
 | Field         | Value              |
 |---------------|--------------------|
-| Chart version | 0.1.0              |
-| App version   | v0.3.0             |
+| Chart version | 0.2.2              |
+| App version   | v0.2.6             |
 | API version   | v2 (Helm 3)        |
 
 ---
