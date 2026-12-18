@@ -52,6 +52,9 @@ class CountCachingEpisodeStorage(EpisodeStorage):
     async def prepare(self) -> None:
         await self._wrapped.prepare()
 
+    async def validate_prepared(self) -> None:
+        await self._wrapped.validate_prepared()
+
     async def startup(self) -> None:
         await self._wrapped.startup()
 

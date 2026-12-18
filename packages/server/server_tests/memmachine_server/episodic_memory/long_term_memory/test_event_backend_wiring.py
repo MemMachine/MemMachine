@@ -83,6 +83,9 @@ class FakeEpisodeStorage(EpisodeStorage):
     async def prepare(self) -> None: ...
 
     @override
+    async def validate_prepared(self) -> None: ...
+
+    @override
     async def startup(self) -> None: ...
 
     @override

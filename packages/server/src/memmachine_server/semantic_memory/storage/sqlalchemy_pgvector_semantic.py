@@ -49,6 +49,7 @@ from memmachine_server.common.filter.sql_filter_util import (
     FieldEncoding,
     compile_sql_filter,
 )
+from memmachine_server.common.sql import validate_tables
 from memmachine_server.common.utils import ensure_tz_aware
 from memmachine_server.semantic_memory.semantic_model import SemanticFeature, SetIdT
 from memmachine_server.semantic_memory.storage.storage_base import (
@@ -211,8 +212,11 @@ class SqlAlchemyPgVectorSemanticStorage(SemanticStorage):
     async def prepare(self) -> None:
         await apply_alembic_migrations(self._engine)
 
+    async def validate_prepared(self) -> None:
+        await validate_tables(self._engine, BaseSemanticStorage.metadata)
+
     async def startup(self) -> None:
-        pass
+        await self.validate_prepared()
 
     async def cleanup(self) -> None:
         await self._engine.dispose()

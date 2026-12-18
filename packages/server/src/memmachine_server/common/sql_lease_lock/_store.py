@@ -1,6 +1,7 @@
 """Atomic SQL storage for exclusive leases."""
 
 from dataclasses import dataclass
+from pathlib import Path
 from uuid import uuid4
 
 from sqlalchemy import (
@@ -20,6 +21,12 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from memmachine_server.common.errors import NotPreparedError
+from memmachine_server.common.schema_migration import (
+    Lineage,
+    upgrade_lineage,
+    validate_lineage,
+)
 from memmachine_server.common.sql import write_connection
 
 _metadata = MetaData()
@@ -36,6 +43,13 @@ _counter = Table(
     _metadata,
     Column("id", Integer, primary_key=True),
     Column("value", BigInteger, nullable=False),
+)
+
+
+LEASE_LOCK_LINEAGE = Lineage(
+    name="lease_lock",
+    versions=Path(__file__).parent / "migrations",
+    metadata=_metadata,
 )
 
 
@@ -58,20 +72,25 @@ class SQLLeaseStore:
         self._engine = engine
 
     async def prepare(self) -> None:
-        """Create the lock and durable fencing counter tables."""
-        # It reads the schema before it writes, and on SQLite a transaction
-        # that has read cannot wait for another connection's write lock.
-        async with write_connection(self._engine) as conn:
-            await conn.run_sync(_metadata.create_all)
-            values = {"id": 1, "value": 0}
-            if self._engine.dialect.name == "sqlite":
-                statement = sqlite_insert(_counter).values(**values)
-            else:
-                statement = pg_insert(_counter).values(**values)
-            await conn.execute(statement.on_conflict_do_nothing(index_elements=["id"]))
+        """Create the lock and fencing counter tables, or bring them up to date."""
+        await upgrade_lineage(self._engine, LEASE_LOCK_LINEAGE)
+
+    async def validate_prepared(self) -> None:
+        """Validate that the lock and fencing counter tables are up to date, and the counter exists."""
+        await validate_lineage(self._engine, LEASE_LOCK_LINEAGE)
+        async with self._engine.connect() as conn:
+            counter = await conn.scalar(
+                select(_counter.c.value).where(_counter.c.id == 1)
+            )
+        if counter is None:
+            raise NotPreparedError(
+                f"The database {self._engine.url.database!r} is missing the lease "
+                "lock's fencing counter, which was created with its tables. "
+                "Start from a new database."
+            )
 
     async def startup(self) -> None:
-        pass
+        await self.validate_prepared()
 
     async def _lock_resource(
         self, conn: AsyncConnection, key: str, *, create: bool = False
