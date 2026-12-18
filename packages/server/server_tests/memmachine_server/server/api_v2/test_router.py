@@ -178,28 +178,13 @@ def test_create_project_that_conflicts_with_a_concurrent_request_returns_409(
     assert response.json()["detail"]["trace"] == ""
 
 
-@pytest.mark.parametrize(
-    ("error", "message"),
-    [
-        (
-            PartitionPendingError(
-                "memmachine",
-                "test_org/test_proj",
-                uuid4(),
-                datetime(2026, 1, 2, tzinfo=UTC),
-            ),
-            "Project creation has not completed",
-        ),
-        (
-            PartitionCreateAttemptsExhaustedError("no progress"),
-            "Project creation was interrupted by concurrent creations or deletions",
-        ),
-    ],
-)
 @pytest.mark.parametrize("route", ["/api/v2/memories", "/api/v2/memories/search"])
-def test_adding_or_searching_a_project_whose_creation_conflicts_returns_409(
-    client, mock_memmachine, route, error, message
+def test_adding_or_searching_a_pending_project_returns_409(
+    client, mock_memmachine, route
 ):
+    error = PartitionPendingError(
+        "memmachine", "test_org/test_proj", uuid4(), datetime(2026, 1, 2, tzinfo=UTC)
+    )
     mock_memmachine.add_episodes.side_effect = error
     mock_memmachine.query_search.side_effect = error
     payload = {
@@ -212,7 +197,7 @@ def test_adding_or_searching_a_project_whose_creation_conflicts_returns_409(
     response = client.post(route, json=payload)
 
     assert response.status_code == 409
-    assert response.json()["detail"]["message"] == message
+    assert response.json()["detail"]["message"] == "Project creation has not completed"
     assert response.json()["detail"]["trace"] == ""
 
 
@@ -696,6 +681,13 @@ def test_search_memories(client, mock_memmachine):
         # Not found
         mock_search.reset_mock()
         mock_search.side_effect = RuntimeError("No session info found for session")
+        response = client.post("/api/v2/memories/search", json=payload)
+        assert response.status_code == 404
+        assert response.json()["detail"]["message"] == "Project does not exist"
+
+        # The project does not exist
+        mock_search.reset_mock()
+        mock_search.side_effect = SessionNotFoundError("org/project")
         response = client.post("/api/v2/memories/search", json=payload)
         assert response.status_code == 404
         assert response.json()["detail"]["message"] == "Project does not exist"

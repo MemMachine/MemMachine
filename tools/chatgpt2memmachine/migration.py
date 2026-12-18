@@ -621,11 +621,15 @@ class MigrationHack:
 
     def migrate(self):
         """Load conversations and add them to MemMachine"""
+        org = self.org_id or "universal"
+        proj = self.project_id or "universal"
+        # The project must exist before memories are added to it or its
+        # short-term memory is configured. A dry run adds no memories.
+        if self.disable_stm_summary or not self.dry_run:
+            self.rest_client.ensure_project(org, proj)
+
         # Disable short-term memory summarization if requested
         if self.disable_stm_summary:
-            org = self.org_id or "universal"
-            proj = self.project_id or "universal"
-            self.rest_client.ensure_project(org, proj)
             print("Disabling short-term memory summarization...")
             self.rest_client.configure_short_term_memory(org, proj, enabled=False)
             print("Short-term memory summarization disabled.")
@@ -636,8 +640,6 @@ class MigrationHack:
         # Re-enable short-term memory summarization after import
         if self.disable_stm_summary:
             print("Re-enabling short-term memory summarization...")
-            org = self.org_id or "universal"
-            proj = self.project_id or "universal"
             self.rest_client.configure_short_term_memory(org, proj, enabled=True)
             print("Short-term memory summarization re-enabled.")
 

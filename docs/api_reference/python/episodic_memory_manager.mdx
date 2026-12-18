@@ -61,13 +61,8 @@ When the server receives a shutdown signal, the Manager is responsible for:
 ```python
 # How the server uses the manager inside service.py
 async def handle_request(spec):
-    # Manager handles the 'get or create' logic automatically
-    memory_instance = await manager.get_memory_instance(
-        session_key=spec.session_key,
-        params=default_params
-    )
-    
-    async with memory_instance:
-        return await memory_instance.add(spec.messages)
+    # The session must exist; a missing one raises SessionNotFoundError
+    async with manager.open_episodic_memory(spec.session_key) as memory:
+        return await memory.add_memory_episodes(spec.episodes)
 ```
 <Note> Developer Note: Because the Manager uses reference counting, it is vital to use the memory instance within an async with block or manually call close() to prevent memory leaks in the server process. </Note>
