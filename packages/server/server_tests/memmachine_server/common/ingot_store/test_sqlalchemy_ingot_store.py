@@ -110,7 +110,6 @@ async def _make_claimable(
         PositionRow.claimable_at,
         PositionRow.called_at,
         PositionRow.retried_at,
-        PositionRow.succeeded_at,
         PositionRow.leased_until,
     )
     if second_passes:
@@ -849,53 +848,33 @@ async def test_a_retry_waits_longer_after_each_failure(sqlalchemy_engine):
 
 
 @pytest.mark.asyncio
-async def test_a_wait_grows_faster_once_another_call_of_the_position_succeeded(
+async def test_a_retry_is_due_within_a_share_of_the_time_its_change_has_failed(
     sqlalchemy_engine,
 ):
-    store = await _store(
-        sqlalchemy_engine,
-        first_retry_wait_seconds=5,
-        retry_wait_growth=2.0,
-        retry_wait_growth_among_successes=10.0,
-    )
+    store = await _store(sqlalchemy_engine)
     await store.register_consumer("memory")
     _, partition = await _partition(store)
-    [failing] = await partition.add([_ingot()])
+    [failing, _] = await partition.add([_ingot(), _ingot()])
     batch = await _claim_adds(store, "memory")
     await batch.fail(batch.attempts)
 
-    async def fail_retry(attempt: int) -> int:
-        """Fail the change's retry, and return the wait that follows it."""
-        retry = await _claim_adds(store, "memory")
-        assert retry.attempts == {failing.incarnation_uuid: attempt}
-        await retry.fail(retry.attempts)
-        return await _retry_wait(store)
-
-    assert await fail_retry(2) == 5
-    # No call of the position has succeeded since the change last failed.
-    await _make_claimable(store)
-    assert await fail_retry(3) == 10
-    # One has: the add of another ingot.
-    [other] = await partition.add([_ingot()])
-    succeeded = await _claim_adds(store, "memory")
-    assert succeeded.records == [other]
-    await succeeded.complete(succeeded.attempts)
-    await _move_back(store, FailureRow, FailureRow.claimable_at)
-    await _move_back(store, PositionRow, PositionRow.claimable_at)
-    assert await fail_retry(4) == 100
-    # None has since that failure.
-    await _make_claimable(store)
-    assert await fail_retry(5) == 200
-    # A retry of another change has.
-    [retried] = await partition.add([_ingot()])
-    batch = await _claim_adds(store, "memory")
-    await batch.fail(batch.attempts)
-    retry = await _claim_adds(store, "memory")
-    assert retry.attempts == {retried.incarnation_uuid: 2}
-    await retry.complete(retry.attempts)
-    await _move_back(store, FailureRow, FailureRow.claimable_at)
-    await _move_back(store, PositionRow, PositionRow.claimable_at)
-    assert await fail_retry(6) == 2000
+    waits = [0]
+    for attempt in range(2, 42):
+        # Every other call of the position succeeds, and changes nothing.
+        await partition.add([_ingot()])
+        await _make_claimable(store)
+        while (batch := await _adds(store, "memory")) is not None:
+            if failing.incarnation_uuid in batch.attempts:
+                assert batch.attempts == {failing.incarnation_uuid: attempt}
+                await batch.fail(batch.attempts)
+            else:
+                await batch.complete(batch.attempts)
+        wait = await _retry_wait(store)
+        # With the default growth of a tenth, a wait is at most a tenth of
+        # the waits before it, and the first wait.
+        assert waits[-1] < wait <= sum(waits) / 10 + 30
+        waits.append(wait)
+    assert waits[1] == 30
 
 
 @pytest.mark.asyncio

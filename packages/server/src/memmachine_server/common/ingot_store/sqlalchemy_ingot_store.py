@@ -299,11 +299,6 @@ class PositionRow(BaseIngotStore):
     retried_at: MappedColumn[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    # When a call for the position's changes last succeeded. NULL before the
-    # first.
-    succeeded_at: MappedColumn[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
     # The open claim of next changes: its number, which every renewal and end
     # of its batch matches; the end of its lease; and the number its changes
     # reach to, past `first_seq` for a claim of the next changes and at or
@@ -451,14 +446,9 @@ class SQLAlchemyIngotStoreParams(BaseModel):
             a row. Its first failed call is followed by no wait (default: 30).
         retry_wait_growth (float):
             The factor by which each later wait of a change set aside is
-            longer than the one before it, where no call of the change's
-            position has succeeded since the change last failed
-            (default: 1.1).
-        retry_wait_growth_among_successes (float):
-            The factor by which each later wait of a change set aside is
-            longer than the one before it, where a call of the change's
-            position has succeeded since the change last failed
-            (default: 2.0).
+            longer than the one before it. A change's retry is then due
+            within the factor less one times as long as the change has been
+            failing (default: 1.1).
         purge_max_rows (int):
             The most changes a purge call finds and deletes. Each change's
             ingot and failures are deleted with it by cascade (default:
@@ -554,17 +544,8 @@ class SQLAlchemyIngotStoreParams(BaseModel):
         gt=1,
         description=(
             "The factor by which each later wait of a change set aside is longer "
-            "than the one before it, where no call of the change's position has "
-            "succeeded since the change last failed"
-        ),
-    )
-    retry_wait_growth_among_successes: float = Field(
-        2.0,
-        gt=1,
-        description=(
-            "The factor by which each later wait of a change set aside is longer "
-            "than the one before it, where a call of the change's position has "
-            "succeeded since the change last failed"
+            "than the one before it. A change's retry is then due within the "
+            "factor less one times as long as the change has been failing"
         ),
     )
     purge_max_rows: int = Field(
@@ -621,7 +602,6 @@ class _ClaimSettings:
     max_retries_in_flight: int
     first_retry_wait_seconds: int
     retry_wait_growth: float
-    retry_wait_growth_among_successes: float
     second_pass_delay_seconds: int
 
     @property
@@ -927,9 +907,6 @@ class SQLAlchemyIngotStore(IngotStore):
             max_retries_in_flight=params.max_retries_in_flight,
             first_retry_wait_seconds=params.first_retry_wait_seconds,
             retry_wait_growth=params.retry_wait_growth,
-            retry_wait_growth_among_successes=(
-                params.retry_wait_growth_among_successes
-            ),
             second_pass_delay_seconds=params.second_pass_delay_seconds,
         )
 
@@ -1338,7 +1315,8 @@ class _Claim:
         values: dict[str, object] = {
             "second_seq" if second_passes else "first_seq": cursor
         }
-        values.update(self._outcome_values(succeeded=succeeded))
+        if succeeded not in self.reported:
+            values["calls_per_minute"] = _changed_rate(settings, succeeded=succeeded)
         if not held:
             values.update(claim_number=None, leased_until=None, claim_reach_seq=None)
         position = (
@@ -1428,26 +1406,13 @@ class _Claim:
             .where(
                 _at_position(self.consumer_name, self.partition_uuid, self.kind),
             )
-            .values(
-                calls_per_minute=_changed_rate(settings, succeeded=True),
-                succeeded_at=_now(dialect_name),
-            )
+            .values(calls_per_minute=_changed_rate(settings, succeeded=True))
         )
         if cleared.second_pass:
             await _delete_passed_tombstones(
                 connection, self.partition_uuid, {cleared.seq}
             )
         return True
-
-    def _outcome_values(self, *, succeeded: bool) -> dict[str, object]:
-        """What the outcome of a call for next changes sets on its position: the rate, once for each outcome a batch reports, and when a call last succeeded."""
-        settings = self.settings
-        values: dict[str, object] = {}
-        if succeeded not in self.reported:
-            values["calls_per_minute"] = _changed_rate(settings, succeeded=succeeded)
-        if succeeded:
-            values["succeeded_at"] = _now(settings.dialect_name)
-        return values
 
     def _is_open(self) -> ColumnElement[bool]:
         """Match the row that holds the claim while it is open."""
@@ -1889,21 +1854,7 @@ async def _lease_failure(
     """
     dialect_name = settings.dialect_name
     now = _now(dialect_name)
-    # A failure waits from when it last failed, so that is its due time less
-    # its wait.
-    failed_at = _shifted(
-        dialect_name, FailureRow.claimable_at, -FailureRow.retry_wait_seconds
-    )
-    succeeded_at = (
-        select(PositionRow.succeeded_at)
-        .where(_at_position(consumer_name, partition_uuid, kind))
-        .scalar_subquery()
-    )
-    wait = _lengthened_wait(
-        settings,
-        FailureRow.retry_wait_seconds,
-        among_successes=succeeded_at > failed_at,
-    )
+    wait = _lengthened_wait(settings, FailureRow.retry_wait_seconds)
     return (
         await connection.execute(
             update(FailureRow)
@@ -2553,40 +2504,26 @@ def _latest_present(
 
 
 def _lengthened_wait(
-    settings: _ClaimSettings,
-    wait: SQLColumnExpression[Any],
-    *,
-    among_successes: ColumnElement[bool],
+    settings: _ClaimSettings, wait: SQLColumnExpression[Any]
 ) -> ColumnElement[int]:
     """
     A change set aside's wait in seconds after one more failed call, computed by the database.
 
     No wait follows the first failed call, the first wait follows the
-    second, and each later wait is longer than the last by a growth factor,
-    and by a second at least. The factor is the larger one where
-    `among_successes` holds: a call of the change's position has succeeded
-    since the change last failed, so the change is likelier at fault than what
-    its calls depend on. The factor is applied in whole thousandths, so both
-    dialects compute the same wait.
+    second, and each later wait is longer than the last by the growth
+    factor, and by a second at least. So a wait is at most the growth factor
+    less one times the waits before it, and the first wait: a retry is due
+    within that share of the time its change has been failing. The factor is
+    applied in whole thousandths, so both dialects compute the same wait.
     """
     is_sqlite = settings.dialect_name == "sqlite"
     larger = func.max if is_sqlite else func.greatest
     smaller = func.min if is_sqlite else func.least
-
-    def lengthened(growth: float) -> ColumnElement[int]:
-        return larger(wait + 1, (wait * round(growth * 1000)) // 1000)
-
+    thousandths = round(settings.retry_wait_growth * 1000)
     return case(
         (wait.is_(None), 0),
         (wait == 0, settings.first_retry_wait_seconds),
         else_=smaller(
-            case(
-                (
-                    among_successes,
-                    lengthened(settings.retry_wait_growth_among_successes),
-                ),
-                else_=lengthened(settings.retry_wait_growth),
-            ),
-            _LONGEST_WAIT_SECONDS,
+            larger(wait + 1, (wait * thousandths) // 1000), _LONGEST_WAIT_SECONDS
         ),
     )

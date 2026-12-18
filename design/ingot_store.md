@@ -307,9 +307,7 @@ was given, its writes finished, and raises otherwise. Four rules follow:
    its own, and the position moves past them as past the changes that are
    done. A failure is retried by itself: at once after the call that set it
    aside, then after a wait that starts at the store's first retry wait and is
-   longer after each failed retry: by the store's growth factor, or by its
-   larger one if a call of the change's position has succeeded since the
-   change last failed. It is retried
+   longer after each failed retry by the store's growth factor. It is retried
    for as long as it fails, an add and a deletion alike, and its row counts
    the claims.
 3. **Each line starts calls no faster than its position's rate.** The rate is
@@ -466,7 +464,6 @@ its purge deletes them.
 | `claimable_at` | timestamp, nullable | When a claim may next take work from one of the position's lines; NULL while neither has any. (`consumer_name`, `kind`, `claimable_at`), over the positions with a time, serves claims. |
 | `calls_per_minute` | integer | The rate at which each of the position's lines may start calls. |
 | `called_at`, `retried_at` | timestamp, nullable | When the latest claim of the next changes, and of a failure, began, from which the rate counts; NULL before the line's first. |
-| `succeeded_at` | timestamp, nullable | When a call for the position's changes last succeeded, by which a failed retry's wait is lengthened; NULL before the first. |
 | `claim_number` | integer, nullable | The number of the claim that holds the next changes or second passes, which every renewal and end of its batch matches; NULL under none. |
 | `leased_until` | timestamp, nullable | The end of that claim's lease; NULL under none. |
 | `claim_reach_seq` | integer, nullable | The number that claim's changes reach to: past `first_seq` for the next changes, at or below it for second passes; NULL under none. |
@@ -604,24 +601,29 @@ and the registered consumers are all the store's.
   one partition with 0.8 changes a second in requests of 10, in which 10% of
   the changes failed every call for 24 hours and none after, the last change
   from before was done 1.9 hours later (one simulation).
-- **A failed retry's wait doubles if a call of its position has succeeded
-  since the change last failed, and grows by a tenth if none has.** While
-  nothing succeeds, what the calls depend on is likelier at fault than any
-  change, and a slow growth keeps a quiet partition's recovery a small part of
-  the outage: once what the calls depend on is back, a retry is due within a
-  tenth of the time its change has failed for. A change that fails while
-  others succeed is likelier at fault itself, and each of its calls holds a
-  run for as long as the consumer's time limit allows. In a simulation of 300
-  partitions with 0.8 changes a second each, in which 1 in 1,000 adds failed
-  every call after 60 seconds, with 400 runs of add jobs at once, every run was
-  busy from the second hour with every wait growing by a tenth, and the 99th
-  percentile of the adds' wait late in a 36-hour run was 1.1 hours; with the
-  doubling it was 48 seconds, and 253 runs were busy (one simulation of each).
-  A 5-hour outage ran the same either way, for busy partitions and for
-  quiet ones. The doubling costs where a service
-  fails some calls and not others: with a service that took 100 calls a second
-  for two hours, the 99th percentile of the adds' wait was 4.9 to 13.4 minutes
-  against 3.0 to 4.4 (three simulations of each).
+- **Each failed retry lengthens its change's wait by the same factor, a tenth
+  by default, whatever else succeeds.** The rule keeps two bounds for every
+  pattern of failures, since it reads nothing but the change's own retries. A
+  retry is due within a tenth of the time its change has been failing, and the
+  first wait: each wait is a tenth of the waits before it, and the first. So a
+  change is done soon after what failed it is put right, an outage or a defect
+  of the consumer alike. And a change is claimed about
+  2 + log(1 + T / 300 s) / log(1.1) times in a time T: 62 times in its first
+  day, and 124 in its first year. The two bounds pull against each other for
+  any rule that reads only the change's own history: a retry due within a
+  share f of the time failing costs about ln(T) / f tries. With a tenth, a
+  quiet partition's recovery is a small part of an outage: after a simulated
+  5-hour outage of 290 busy partitions and 10 with a change an hour, the last
+  change was done 21 to 30 minutes later (two simulations). The runs that changes which
+  never succeed hold are then the rate at which they arrive, times the length
+  of a failed call, times the tries each has made, so the time limits a
+  consumer sets on its calls bound them. In a simulation of 300 partitions
+  with 0.8 changes a second each, in which 1 in 1,000 adds failed every call,
+  with 400 runs of add jobs at once: where a call failed after 60 seconds,
+  every run was busy from the second hour, and the 99th percentile of the
+  adds' wait late in a 36-hour run was 1.1 hours; where it failed after 10
+  seconds, 224 runs were busy and that percentile was under a second (one
+  simulation of each).
 - **A call's time is the consumer's.** The consumer knows how long each step
   of its work may take, so it sets those limits, and renews for as long as the
   work goes on. The runner sets none: a consumer whose work needed longer than
@@ -716,9 +718,9 @@ and the registered consumers are all the store's.
   instead of waiting for it, so claimers spread over the partitions with
   work. On PostgreSQL 18, with four writers adding one ingot at a time to one
   partition without pause for 30 seconds, and four claimers, claims delivered
-  99.7% to 100% of the ingots while the writes went on (three runs). With ten
-  ingots an add they delivered 16% and 21% (two runs): the partition's turn was
-  free for four to five claims a second.
+  98.9% and 99.5% of the ingots while the writes went on (two runs). With ten
+  ingots an add they delivered 11% (one run): the partition's turn was free
+  for three to four claims a second.
 - **A batch holds one position's changes.** A batch of one partition's adds is
   checked for liveness once and written through one partition's handles.
   Ending it moves the position past the prefix the batch has ended, so a
@@ -743,8 +745,8 @@ and the registered consumers are all the store's.
   find ingots and changes by incarnation alone; and the purge walks a
   partition's changes by number. On PostgreSQL 18, with one partition of
   250,000 changes among 200,000 partitions of one, the median of 15 runs was
-  at most 10.5 ms for a claim of 100 adds, 10.8 ms for a claim of 100
-  deletions, 2.7 ms for a read of 100 ingots, and 10.9 ms for the deletion of
+  at most 5.8 ms for a claim of 100 adds, 6.3 ms for a claim of 100
+  deletions, 1.9 ms for a read of 100 ingots, and 7.6 ms for the deletion of
   100 ingots, and the median of 5 runs at most 65 ms for a purge of 10,000
   changes. That held in each of four states of the tables' statistics, never
   analyzed, freshly analyzed, analyzed before the large partition arrived, and
@@ -879,14 +881,28 @@ and the registered consumers are all the store's.
   were sent at 147 to 159 a second, against 118, and the 99th percentile of the
   adds' wait rose from 3 minutes to 54 minutes or more (one simulation of
   each).
-- **The wait doubling only from a change's third failed retry**, which costs
-  less where a service fails some calls. A count that divides a change's
-  retries in two is more arbitrary than a rule about what has succeeded.
-- **Every wait doubling.** The retries of changes that never succeed would cost
-  as little as with the rule above. After a simulated 5-hour outage of 290
-  busy partitions and 10 with a change an hour, the last change was done 4.1
-  to 4.2 hours later, against 21 to 30 minutes with the rule above (two
-  simulations of each).
+- **A wait that grows faster for a change that fails while other calls of
+  its position succeed**, doubling where a call of the position has succeeded
+  since the change last failed, and a tenth longer where none has. Such a
+  change is likelier at fault itself, and its retries would hold fewer runs:
+  253 of 400 in the simulation above with calls that failed after 60 seconds.
+  A change at fault can be done only once the consumer is fixed, and its retry
+  would then be due only within as long again as it had been failing. After a
+  simulated day in which 1 in 100 changes of a partition failed every call,
+  the last of them was done 18.8 hours after the consumer was fixed, against
+  2.3 hours with every wait a tenth longer; after three days, 68 hours against
+  6.6 (one simulation of each). With a service that took 100 calls a second
+  for two hours, the 99th percentile of the adds' wait was 4.4 to 13.4 minutes,
+  against 3.0 to 4.4 (six simulations of each).
+- **Every wait doubling.** The retries of changes that never succeed would
+  hold as few runs. After the simulated 5-hour outage, the last change was
+  done 4.1 to 4.2 hours later (two simulations).
+- **A wait set by the number of retries in another way**, the square of the
+  number times the first wait. It reads only the change's own history, so it
+  trades the same two bounds: after the same outage the last change was done
+  59 minutes to 1.1 hours later, and with 1 in 1,000 adds failing every call
+  after 60 seconds every run was busy by the end of 36 hours (two simulations,
+  and one).
 - **The runner canceling a call at its lease's end.** A call that hangs would
   hold its run for one lease at most. A consumer whose work needs longer than
   the limit would have to queue it itself.
@@ -938,14 +954,14 @@ and the registered consumers are all the store's.
   finds the failure due the longest without reading the position's other
   failures. A claim and an end each read their position's failures, so their
   cost grows with them. On PostgreSQL 18, with 1,000 failures in one position
-  the median of 15 runs was at most 9.1 ms for a claim and 6.2 ms for an end;
-  with 10,000, 15.8 ms and 11.2 ms; and with 100,000, 50.6 ms and 21.8 ms, the
+  the median of 15 runs was at most 10.1 ms for a claim and 6.3 ms for an end;
+  with 10,000, 10.5 ms and 7.1 ms; and with 100,000, 45.6 ms and 17.6 ms, the
   largest over six states of the tables' statistics, with plans made for each
   call's values and with generic plans. With an index on the consumer,
   partition, kind, due time, and number, and 150,000 failures in one position,
-  a claim of a failure took 29 to 45 ms where the failures' table was
-  analyzed, against 43 to 62 ms without the index, and 82 to 85 ms where its
-  statistics recorded it empty, against 46 to 49 ms.
+  a claim of a failure took 29 to 39 ms where the failures' table was
+  analyzed, against 41 to 58 ms without the index, and 94 to 95 ms where its
+  statistics recorded it empty, against 46 to 47 ms.
 - **A limit on the positions one claim releases with nothing to deliver.**
   The claim would answer that nothing is claimable while positions were
   due.
