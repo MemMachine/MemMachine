@@ -407,6 +407,8 @@ class SQLiteVecVectorStore(VectorStore):
     Each partition gets its own records table and vec0 virtual table. The
     database is a local file, so the processes sharing a partition must run
     on one host.
+
+    A query reflects every write that returned before the query began.
     """
 
     _SIMILARITY_METRIC_TO_SQLITE_VEC_DISTANCE: ClassVar[dict[SimilarityMetric, str]] = {

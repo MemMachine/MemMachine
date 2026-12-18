@@ -17,24 +17,24 @@ registry](partition_registry.md),
   a filter naming an undeclared key is refused, so every property is a typed
   field.
 - **Tenancy:** partition-key multi-tenancy with `partitionkey.isolation`: each
-  segment builds its vector index per group of tenants, so a search filtered
-  on one partition UUID searches only its group. Milvus documents isolation for
-  HNSW indexes; the store's HNSW_SQ is one.
+  sealed segment's vector index is built per group of tenants, so in a sealed
+  segment, a search filtered on one partition UUID searches only its group.
+  Milvus documents isolation for HNSW indexes; the store's HNSW_SQ is one.
 - **Vector index:** HNSW_SQ, 4-bit codes with FP16 refinement, M=18,
   efConstruction=240: what AUTOINDEX builds on CPU from Milvus 2.6.10
-  (`autoIndex.params.build`, `autoindex_param_nocuda.go`). Naming it builds
-  the same index on every server, whatever its version (2.6.8 and 2.6.9 build
-  float32 HNSW) or AUTOINDEX configuration. A search sets only
-  `refine_k = 8` and leaves `ef` at knowhere's default, `max(limit, 16)`:
-  knowhere walks the graph on the 4-bit codes keeping `max(ef, limit x
-  refine_k)` candidates, and rescores `limit x refine_k` of them against the
-  FP16 vectors. Neither the index nor the search is configurable.
+  (`autoIndex.params.build`, `autoindex_param_nocuda.go`). Naming it keeps the
+  index from depending on the server's version (2.6.8 and 2.6.9 build float32
+  HNSW) or its `autoIndex.params.build`. A search sets only `refine_k = 8` and
+  leaves `ef` at knowhere's default, `max(limit, 16)`: knowhere walks the
+  graph on the 4-bit codes keeping `max(ef, limit x refine_k)` candidates,
+  and rescores `limit x refine_k` of them against the FP16 vectors. Neither
+  the index nor the search is configurable.
 - **Declared properties:** each has a scalar AUTOINDEX, which Milvus
-  resolves by type (BITMAP for BOOL, STL_SORT for TIMESTAMPTZ, HYBRID
-  otherwise: BITMAP under 100 distinct values, STL_SORT above). A datetime is
-  a TIMESTAMPTZ field holding its instant, written in UTC: a filter compares
-  only instants, a search answers with record UUIDs and scores, and Milvus
-  refuses an offset with a seconds component. Milvus caps a collection at
+  resolves by type (on 2.6.24, BITMAP for BOOL, STL_SORT for TIMESTAMPTZ,
+  HYBRID otherwise: BITMAP under 100 distinct values, STL_SORT above). A
+  datetime is a TIMESTAMPTZ field holding its instant, written in UTC: a
+  filter compares only instants, a search returns record UUIDs and scores, and
+  Milvus refuses an offset with a seconds component. Milvus caps a collection at
   `proxy.maxFieldNum` fields (64 on 2.6, 256 on 3.0), so a store declares at
   most 60 properties on 2.6. A condition whose value is of another type than
   its key declares matches nothing. Negation is the complement, as on Qdrant:
@@ -44,33 +44,36 @@ registry](partition_registry.md),
   square root of Milvus's squared Euclidean distance).
 - **Server-configured limits stay the server's.** A search `limit` reaches the
   server, which refuses one above `quotaAndLimits.limits.topK`. A declared
-  string's VARCHAR length is `max_varchar_length` (65,535 unless configured,
+  string's VARCHAR length is `max_varchar_length` (65,535 by default,
   within `proxy.maxVarCharLength`), and a purge batch `purge_batch_size`
-  (10,000 unless configured, within
-  `quotaAndLimits.limits.maxQueryResultWindow`); both are settings, not
-  constants. A native collection keeps the VARCHAR length it was created
-  with, so a changed `max_varchar_length` applies to native collections
-  created afterward. A declared property's field name is its key, at most 32
-  bytes, under `_p_`, within `proxy.maxNameLength` (255 unless configured).
-- **Preparation converges:** `prepare` creates the collection and its indexes
-  (named by their fields) only when missing. `startup` loads the collection,
-  a no-op when it is loaded already.
-- **A delete raises unless Milvus accepted every key sent.** Milvus counts the
+  (10,000 by default, within `quotaAndLimits.limits.maxQueryResultWindow`);
+  both are settings, not constants. A native collection keeps the VARCHAR
+  length it was created with, so a changed `max_varchar_length` applies to
+  native collections created afterward. A declared property's field name is its
+  key, at most 32 bytes, under `_p_`, within `proxy.maxNameLength` (255 by
+  default).
+- **Preparation converges:** `prepare` creates the collection if it is
+  missing, and each index, named by its field, that is missing. `startup`
+  loads the collection, a no-op when it is loaded already.
+- **A delete raises if Milvus did not accept every key sent.** Milvus counts the
   primary keys a delete accepts, present or not (milvus-io/milvus#51566), and
   pymilvus's async client returns that count for a delete Milvus rejected, so
   the store compares it with the keys it sent.
 - **Oversized upserts are halved.** Milvus refuses a request over
-  `proxy.grpc.serverMaxRecvSize` (64 MiB unless configured) with gRPC's
-  RESOURCE_EXHAUSTED status before writing any of it, and pymilvus raises that
-  status as it is (measured on 2.6.24). An upsert refused so is halved until
-  its halves fit or a single entity is refused, as on Qdrant. Any other error
-  raises at once: a timed-out request may still be applied, and sending it
-  again adds load to a server already too slow.
+  `proxy.grpc.serverMaxRecvSize` (64 MiB by default, 128 MiB from 3.0.2) with
+  gRPC's RESOURCE_EXHAUSTED status before writing any of it, and pymilvus
+  raises that status as it is. An upsert refused so is halved until its halves
+  fit or a single entity is refused, as on Qdrant. The store raises any other
+  error it gets from pymilvus and does not send the upsert again: a timed-out
+  request may still be applied, and sending it again adds load to a server
+  already too slow. pymilvus itself raises at once if a request timed out; if a
+  request failed with a gRPC status such as UNAVAILABLE, it sends the request
+  again until the store's `request_timeout_seconds` has passed
+  (`retry_on_rpc_failure`).
 - **Milvus Lite is not supported.** It is a separate embedded engine that
-  scores, indexes, and enforces collection properties differently; a URI
-  ending in `.db`, which pymilvus serves with Lite, is refused. Every call the
-  store makes exists in Milvus 2.6.8 and later; CI tests against 2.6.24, and
-  the store's tests pass against 2.6.8 and 3.0.2.
+  indexes and enforces collection properties differently; a URI ending in `.db`,
+  which pymilvus serves with Lite, is refused. Every call the store makes exists
+  in Milvus 2.6.8 and later; CI tests against 2.6.24.
 
 ### Why a shared collection
 
@@ -79,12 +82,19 @@ Measured (Milvus 2.6.24, 4 CPUs / 5 GB; 200 tenants: 1 of 50,000, 10 of 5,000,
 
 | | Shared (partition key + isolation) | One collection per tenant |
 |---|---|---|
-| Setup (create, insert, index, load) | 15 s wall, 28 CPU-s | 841 s wall, 155 CPU-s |
-| Memory after load | 0.78 GB | 0.92 GB (about 0.7 MB more per collection) |
+| Setup (create, insert, index, load) | 18 s wall, 30 CPU-s | 839 s wall, 167 CPU-s |
+| Memory after load | 0.83 GB | 0.98 GB (about 0.7 MB more per collection) |
 | Admitting a tenant | a registry row; nothing in Milvus | 2.0 s: create, index, load an empty collection |
-| Recall@10 (50k / 5k / 1k / 100-row tenants) | 1.00 / 0.95 / 0.96 / 1.00 | 1.00 / 0.94 / 1.00 / 1.00 |
-| Search p50 (same classes) | 2.1 / 1.2 / 1.1 / 1.2 ms | 3.4 / 1.3 / 1.5 / 1.4 ms |
-| 4-client throughput | 2,794/s | 3,041/s |
+| Recall@10 (50k / 5k / 1k / 100-row tenants) | 1.00 / 0.985 / 0.997 / 1.00 | 1.00 / 0.983 / 1.00 / 1.00 |
+| Search p50 (same classes) | 2.4 / 1.6 / 1.2 / 1.2 ms | 1.8 / 1.1 / 1.0 / 0.9 ms |
+| Searches per second, 4 at a time | 3,007/s | 2,982/s |
+
+A search of a tenant's own collection took 0.2 to 0.6 ms less at the median,
+and 4 searches at a time ran at the same rate within 1%. The shared collection
+takes far less to set up, holds less memory, and admits a tenant without
+creating anything in Milvus. The collections of this comparison and of the
+key, purge, consistency, and client measurements below also had a JSON field,
+which the store does not have.
 
 The per-tenant collections' 1k-row recall of 1.00 is an artifact: Milvus does
 not index a segment under 1,024 rows, so those tenants were searched exactly.
@@ -93,15 +103,16 @@ Milvus also caps a deployment's collection count.
 ### Why this index
 
 Milvus's defaults are cheap rather than accurate. AUTOINDEX's HNSW_SQ was
-chosen for memory, and with no search parameters knowhere rescores only the
-results the 4-bit codes picked (`refine_k = 1`); the change that made it the
-default says to raise `ef` and `refine_k` if recall is insufficient
-(milvus-io/milvus#47386). The store keeps every default but `refine_k`.
+chosen for memory and search speed, and with no search parameters knowhere
+rescores only the results the 4-bit codes picked (`refine_k = 1`); the
+request that led to that default says to raise `ef` and `refine_k` if recall
+is insufficient (milvus-io/milvus#47386). The store keeps every default but
+`refine_k`.
 
 Measured on Milvus 2.6.24 (180k vectors of 384 dimensions from a mixture of
 64 clusters; tenants of 100k, 10k, 1k, and 100 rows; 100 queries per tenant
 size; recall@k against exact search within the tenant), on the 100k-row
-tenant, over two runs unless marked:
+tenant, over two runs, or one run where marked:
 
 | Index and search | Recall@10 | Recall@100 | Search p50, k=10 / k=100 |
 |---|---|---|---|
@@ -118,59 +129,69 @@ Smaller tenants recall 0.99 or more in every HNSW_SQ row with `refine_k` of
 4 or more. The build is not deterministic: one float32 index scored 0.987 and
 0.998 at recall@10 in two runs, so a difference of 0.01 is noise.
 
-The loss is the 4-bit codes', not the graph's. Across 96 comparisons in two
-runs, MemMachine's own HNSW engines' parameters (hnswlib and usearch: M=16,
+Recall is lost to the 4-bit codes and to keeping too few candidates during the
+walk, not to how the graph is built. Across 96 comparisons in two runs,
+MemMachine's own HNSW engines' parameters (hnswlib and usearch: M=16,
 efConstruction=128) recalled up to 0.03 less than AUTOINDEX's and at most
 0.002 more, and building took 1.3 to 1.7 times as long with AUTOINDEX's.
 Raising `ef` changed little once enough candidates were rescored; `refine_k`
-decided it (with `ef = max(k, 128)`: 0.80, 0.94, and 0.99 at recall@10 for
-`refine_k` of 1, 2, and 4, one run). With the default `ef`, `refine_k = 8` is
-the least measured that comes within 0.01 of float32 HNSW searched with
-`ef = max(k, 128)` at k=10 and beats it at k=100, at a latency within noise
-of `refine_k = 4`; 16 recalls within noise of 8 and adds 1 ms at k=100.
+decided the recall (with `ef = max(k, 128)`: 0.80, 0.94, and 0.99 at recall@10
+for `refine_k` of 1, 2, and 4, one run). With the default `ef`, `refine_k = 8`
+is the smallest value measured that comes within about 0.01 of float32 HNSW
+searched with `ef = max(k, 128)` at k=10 and beats it at k=100, at a latency
+within noise of `refine_k = 4`; 16 recalls within noise of 8 and adds 1 ms at
+k=100.
 
 Memory, measured on Milvus 3.0.2 at 600k vectors of 768 dimensions (tenants
-of 200k, 50k, 5k, and 2,000 of 100; 4 CPUs; one run): HNSW_SQ took 0.8 GB less
-than float32 HNSW and 2.9 against 3.7 ms of CPU per search on the 200k
+of 200k, 50k, 5k, and 2,000 of 100; M=16, efConstruction=200, `ef = 64`,
+`refine_k = 2`, and 4 searches at a time; 4 CPUs; one run): HNSW_SQ took 0.8
+GB less than float32 HNSW and 2.9 against 3.7 ms of CPU per search on the 200k
 tenant, at similar recall. Partition-key isolation halved the index-build CPU
 there (855 against 448 CPU-seconds) for about 0.2 GB more memory, with search
 throughput unchanged.
 
 ## The composite key
 
-The partition UUID is in the primary key because Milvus's upsert deletes by
-primary key in every partition (`AllPartitionsID`) before inserting: with the
-bare record UUID as the key, one partition's upsert would delete another
-partition's record of the same UUID. With the composite key, two partitions'
-records of one UUID are two entities, and a reused UUID's record is simply
+The partition UUID is in the primary key because Milvus's upsert inserts an
+entity and deletes every entity that the native collection already holds under
+the same primary key, whatever its partition key (`AllPartitionsID`): with the
+bare record UUID as the primary key, one partition's upsert would delete
+another partition's record of the same UUID. With the composite key, two
+partitions' records of one UUID are two entities, and a reused UUID's record is
 stored, which meets the [isolation](vector_store_isolation.md) guarantee. The
-record UUID is also kept in its own field, which reads return. Measured
+record UUID is also kept in its own field, which a search returns. Measured
 against bare keys (Milvus 2.6.24, 4 CPUs / 5 GB; 1.3M rows: 1,000 tenants of
 1,000 and 3 dead tenants of 100,000; one run):
 
 | p50 | Composite key | Bare key | Bare, filtered on partition UUID |
 |---|---|---|---|
-| Get 10 ids | 1.29 ms | 0.87 ms | 1.22 ms |
-| Delete 1 id | 1.10 ms | 1.10 ms | 200 ms (a delete by filter queries first) |
-| Upsert 5 | 1.61 ms | 1.50 ms | |
-| Search | 1.56 ms | 1.73 ms | |
-| Memory after load | 1.51 GB | 1.44 GB | |
+| Delete 1 id | 1.16 ms | 0.97 ms | 200 ms (a delete by filter queries first) |
+| Upsert 5 | 1.72 ms | 1.46 ms | |
+| Search | 1.48 ms | 1.69 ms | |
 
-A later sweep (upsert by batch size, get, delete, 8 concurrent writers,
-searches with and without writers) put every difference within run-to-run
-variation.
+A separate sweep (300 tenants x 1,000 rows, read at Session; upsert by batch
+size, delete, 8 concurrent writers, and searches alone) put every difference
+but one within run-to-run variation: overwriting 100 points at a time was
+about 9% slower with the composite key.
 
 ## Purge
 
 Bounded batches. A round lists up to `purge_batch_size` of the partition's
 primary keys, by a query on the partition UUID field at the store's read level,
-and deletes them by key. Measured (Milvus 3.0.2; 2.11M points in this layout,
-deleted partitions of 10k to 1M among live tenants under search, upsert, and
-scroll traffic; 2 CPUs / 4 GB): rounds stayed flat at about 100 ms to the end
-of a 1M purge, with at most a 0.3 s stall for other tenants; one filter-delete
-of 1M points instead stalled every tenant's reads and writes for 2.7-9 s at
-Session consistency. Listing by the partition UUID field took 57-63 ms per round
-of 10,000 against 70-75 ms by primary-key range (1.4M rows, Milvus 2.6.24).
+and deletes them by key. Measured (Milvus 3.0.2; 2.11M points indexed with
+AUTOINDEX, without isolation, and read at Session; deleted partitions of 10k to
+1M among live tenants under search, upsert, and scroll traffic; 2 CPUs / 4 GB):
+rounds stayed flat at about 100 ms to the end of a 1M purge, with at most a 0.3
+s stall for other tenants; one filter-delete of 1M points instead stalled every
+tenant's reads for 3-4 s and writes for 2.5-9 s; it was not measured in the
+store's layout. In that layout, at Bounded, beside searches only (one run
+each), a 1M purge took 100 rounds and 123 s at 6 GB. At 4 GB, Milvus ran into
+its memory quota and refused deletes: one early on, and after 960,000 entities
+every one, until the run gave up after five minutes. In a separate measurement
+(Milvus 2.6.24, 4 CPUs / 5 GB, 1.4M rows, rounds 1 s apart), a round that
+listed and deleted 10,000 keys took a median of 88-106 ms when it listed by the
+partition UUID field and 91 ms when it listed by primary-key range, and listing
+by the field used 16-26% less server CPU.
 
 The listing reads at Bounded, like every other read, and is correct there: a
 Bounded read is at most `common.gracefulTime` (5 s by default) behind, far
@@ -178,12 +199,13 @@ inside the tombstone retention, and waits rather than read staler, so a round
 that lists nothing has found the partition empty. When the query node keeps
 up, a Bounded read waits for nothing, so a round can list entities whose
 deletion by the previous round the node has not applied yet, and delete them
-again. With one purging process and no concurrent writes, the resource
-manager's one-second pause after a busy round left nothing to list again.
-Under concurrent writes the node can apply a delete more than a second late,
-and sweepers in several processes can claim consecutive rounds of one
-partition with no pause between them, so a round can still list entities
-already deleted and delete them again: repeated work, never a wrong result.
+again. With one purging process and no concurrent writes, the one-second pause
+between the rounds of the server's [sweeper](vector_store_purge.md#the-sweeper)
+left nothing to list again. Under concurrent writes the node can apply a delete
+more than a second late, and sweepers in several processes can claim consecutive
+rounds of one partition with no pause between them, so a round can still list
+entities already deleted and delete them again: repeated work, never a wrong
+result.
 Measured with one purger and no writers (Milvus 2.6.24, 4 CPUs / 5 GB; one
 deleted partition of 200,000 entities among 50 live tenants of 2,000, 128
 dimensions; rounds of 10,000 on the async client while 4 tasks search live
@@ -191,18 +213,19 @@ tenants; two runs each):
 
 | Listing level | Pause | Rounds | Entities listed again | Wall | Search p99 |
 |---|---|---|---|---|---|
-| Bounded | 1 s | 20 | 0 | 21.3-21.6 s | 4.2-4.5 ms |
-| Session | 1 s | 20 | 0 | 21.6-22.1 s | 5.1-5.7 ms |
-| Strong | 1 s | 20 | 0 | 24.4-25.2 s | 9.7-10.0 ms |
-| Bounded | none | 83-87 | 630,000-670,000 | 5.7-6.5 s | 23-27 ms |
-| Session | none | 20 | 0 | 4.0-4.5 s | 6.4-9.1 ms |
-| Strong | none | 20 | 0 | 2.2-2.4 s | 7.6-12.9 ms |
+| Bounded | 1 s | 20 | 0 | 21.5-22.7 s | 4.7-8.9 ms |
+| Session | 1 s | 20 | 0 | 21.4-21.7 s | 3.4-5.8 ms |
+| Strong | 1 s | 20 | 0 | 24.2-24.4 s | 3.7-4.2 ms |
+| Bounded | none | 63-78 | 430,000-580,000 | 6.2-7.7 s | 29-47 ms |
+| Session | none | 20 | 0 | 4.2-4.5 s | 7.1-9.1 ms |
+| Strong | none | 20 | 0 | 2.1-2.5 s | 7.8-8.1 ms |
 
-At 1M the pattern held (Milvus 3.0.2, the conditions of the first
-measurement above, one deleted partition of 1M, rounds of 10,000): at the
-one-second pause Bounded took 114.4 and 114.9 s over 101-102 rounds against
-Session's 120.8 and 121.2 s over 101, every entity purged each time; with no
-pause Bounded took 118.9 s over 379 rounds against Session's 25.0 s over 101.
+At 1M the pattern held (Milvus 3.0.2, the collection and traffic of the first
+measurement above, with the listing and the other tenants' reads at the level
+named; one deleted partition of 1M, rounds of 10,000): at the one-second
+pause Bounded took 114.4 and 114.9 s over 101-102 rounds against Session's
+120.8 and 121.2 s over 101, every entity purged each time; with no pause
+Bounded took 118.9 s over 379 rounds against Session's 25.0 s over 101.
 
 ## Consistency
 
@@ -215,7 +238,8 @@ writes take effect in one order everywhere. A query node searches at its
 that reaches the request's guarantee timestamp (`waitTSafe`,
 `internal/querynodev2/delegator/delegator.go`):
 
-- `Strong`: the request's own start, so every write that returned before it;
+- `Strong`: the request's own start, so the read reflects every write that
+  returned before it;
 - `Bounded`: the start less `common.gracefulTime` (5,000 ms by default);
 - `Session`: the searching process's last write, which pymilvus caches per
   process and collection (`GlobalCache.collection_ts`); a process that wrote
@@ -229,7 +253,7 @@ read waits for every tenant's writes. When the node keeps up, a Bounded read
 waits for nothing and reads the node's latest state; when it falls further
 behind, the read waits rather than reads staler, and fails over to another
 replica if the node's tsafe stalls for 3 s (`queryNode.waitTsafeStallTimeout`,
-from 2.6.15).
+from 2.6.16).
 
 **The store reads at Bounded**: it creates its native collection at Bounded
 by name, rather than at whatever level pymilvus defaults to, and names no
@@ -241,29 +265,29 @@ Measured on Milvus 2.6.24 (4 CPUs / 5 GB; one native collection in this
 layout, 300 tenants x 1,000 rows of 128 dimensions; 8 tasks searching tenants
 0-149, top 10, on the async client; 4 writers upserting 5 new points at a time
 into tenants 150-299, which the searches never read; collection created at
-Session, "default" passing no level; 15 s per phase, two rounds, the second in
-reverse order):
+Bounded, the level named on each search; 15 s per phase, two rounds, the
+second in reverse order):
 
 | Writers | Search level | Searches/s | p50 | p99 |
 |---|---|---|---|---|
-| none | default (Session) | 1,272-4,008 | 1.8-4.3 ms | 4.1-36 ms |
-| none | Bounded | 1,256-4,106 | 1.8-4.1 ms | 3.9-33 ms |
-| same process | default (Session) | 4.3-5.5 | 649-850 ms | 5.3-5.8 s |
-| same process | Strong | 7.6-8.4 | 154-188 ms | 6.7-6.9 s |
-| same process | Bounded | 718-1,403 | 4.2-7.1 ms | 39-58 ms |
-| same process | Eventually | 654-1,263 | 4.6-7.9 ms | 37-58 ms |
-| other process | default (Session) | 715-874 | 6.3-7.2 ms | 45-55 ms |
-| other process | Bounded | 769-891 | 6.1-6.7 ms | 45-57 ms |
-| other process | Strong | 40-41 | 5.8-6.3 ms | 6.5 s |
+| none | Session | 852-3,486 | 2.0-5.2 ms | 6.1-57 ms |
+| none | Bounded | 1,143-3,816 | 1.9-4.3 ms | 4.3-36 ms |
+| same process | Session | 4.8-7.5 | 674-898 ms | 3.6-5.9 s |
+| same process | Strong | 5.8-6.9 | 386-565 ms | 6.8-8.9 s |
+| same process | Bounded | 627-1,212 | 4.7-8.1 ms | 38-60 ms |
+| same process | Eventually | 628-1,151 | 4.9-7.6 ms | 42-59 ms |
+| other process | Session | 798-881 | 6.0-6.5 ms | 46-56 ms |
+| other process | Bounded | 665-862 | 6.2-6.6 ms | 47-57 ms |
+| other process | Strong | 34-37 | 5.7-7.0 ms | 5.4-6.7 s |
 
 Writes grow the collection, so later phases run slower; the ranges cover both
 rounds. Session stalls whenever the searching process also writes, which is
 MemMachine's normal case, and Strong stalls whoever writes; Bounded serves as
 many searches as Eventually.
 
-**Tests** run the store at its default and settle before its reads: one Strong
-read of the native collection, after which, with one replica, the store's
-reads reflect every earlier write (see
+**Tests** run the store at Bounded, its only level, and settle before its
+reads: one Strong read of the native collection, after which, with one
+replica, the store's reads reflect every earlier write (see
 [consistency](vector_store_consistency.md)).
 
 ## Client
@@ -280,22 +304,25 @@ synchronous client; two rounds):
 
 | Beside the 8 searches | Client | Searches/s | Search p99 | Get p99 |
 |---|---|---|---|---|
-| nothing | sync | 1,128-1,627 | 20-43 ms | |
-| 4 Strong gets | sync | 806-1,452 | 31-53 ms | 2.9-3.9 s |
-| 32 Bounded gets | sync | 201-293 | 49-96 ms | 49-95 ms |
-| 32 Strong gets | sync | 12-21 | 9.3-10.0 s | 13-15 s |
-| 4 Strong gets | async | 1,055-1,434 | 32-44 ms | 3.0-3.5 s |
-| 32 Strong gets | async | 670-752 | 43-45 ms | 0.4-2.5 s |
+| nothing | sync | 859-1,586 | 30-45 ms | |
+| 4 Strong gets | sync | 995-1,379 | 31-46 ms | 2.8-3.4 s |
+| 32 Bounded gets | sync | 233-237 | 66-81 ms | 66-78 ms |
+| 32 Strong gets | sync | 13-14 | 8.6-9.7 s | 11.9-12.5 s |
+| nothing | async | 1,222-1,624 | 31-41 ms | |
+| 4 Strong gets | async | 887-1,182 | 33-46 ms | 2.6-3.4 s |
+| 32 Bounded gets | async | 210-249 | 76-104 ms | 74-102 ms |
+| 32 Strong gets | async | 315-947 | 46-64 ms | 0.1-5.0 s |
 
 On the synchronous client, once more calls waited than the executor had
 threads, every other call of the process queued behind them; on the async
 client a waiting call holds no thread. The server-side wait is the same on
-both.
+both. So is the drop beside 32 Bounded gets, which keep the server's CPUs
+busy whichever client sends them.
 
 ## Consequences
 
-- A native Milvus collection from an earlier release has another name than
-  this store's, so the store neither reads nor purges it; dropping it frees
-  its space.
+- A native Milvus collection from release 0.4.0 or earlier has another name
+  than this store's, so the store neither reads nor purges it; dropping it
+  frees its space.
 - A deployment that raises `common.gracefulTime` lengthens the store's read
   delay, which the tombstone retention must still exceed by far.
