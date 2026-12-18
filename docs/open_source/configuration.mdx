@@ -361,6 +361,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
               prefer_grpc: false
               https: false
               request_timeout_seconds: 30
+              # pool_size: 100
               # api_key: $QDRANT_API_KEY
           milvus_vector_store:
             provider: milvus
@@ -403,6 +404,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
               prefer_grpc: false # Use gRPC instead of REST
               https: false # Use TLS
               request_timeout_seconds: 30 # Bounds every request to Qdrant
+              # pool_size: 100 # Most connections per client to a remote Qdrant
               # api_key: $QDRANT_API_KEY # Required for Qdrant Cloud
           milvus_vector_store: # VectorStore for event or vector-backed semantic memory
             provider: milvus # Milvus server or Zilliz Cloud
@@ -428,6 +430,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
       | `config.token` | Milvus auth token for Zilliz Cloud or auth-enabled Milvus server.   | `""` |
       | `config.metrics_factory_id` | ID of the metrics exporter factory the database reports to: operation latencies for Qdrant, Milvus, and Neo4j, and connection pool usage for Postgres and SQLite. | `prometheus` |
       | `config.request_timeout_seconds` | Qdrant and Milvus: whole seconds a request to the vector store may take before the client gives up; must be positive. | `30` |
+      | `config.pool_size` | Qdrant: most connections each client opens to a remote Qdrant (requests beyond it wait for a free one); also the gRPC channel count with `prefer_grpc`, on localhost too. Over HTTP, no effect on localhost; must be positive. Unset keeps the client's defaults. | unset |
       | `config.max_varchar_length` | Milvus: bytes a declared string property can hold, at most the server's `proxy.maxVarCharLength`. A native collection keeps the length it was created with. | `65535` |
       | `config.purge_batch_size` | Milvus: the most entities one purge round lists and deletes, at most the server's `quotaAndLimits.limits.maxQueryResultWindow`. | `10000` |
       | `config.path`  | The database file's path. A relative `config.path` or `config.index_directory` is relative to the configuration file's directory. | Depends on provider |
@@ -704,6 +707,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
     | `config`          | A dictionary containing provider-specific configuration.             | *Required*               |
     | `config.reranker_ids` | List of reranker IDs to combine for `rrf-hybrid`.                | *Required for rrf-hybrid*|
     | `config.model_name`| Model name for `cross-encoder`.                                     | Depends on provider |
+    | `config.cross_encoder_kwargs` | Keyword arguments for sentence-transformers' `CrossEncoder` in `cross-encoder`, such as `prompts`, `default_prompt_name`, `max_length`, or `model_kwargs`. It can't contain `model_name_or_path` or `model_name` (set `config.model_name` instead), or `activation_fn` (or its old name, `default_activation_function`), `modules`, or `model_card_data`, which take Python objects. | Empty |
     | `config.embedder_id`| ID of an embedder for `embedder` reranker.                         | *Required for embedder*  |
     | `config.region`   | AWS region for Bedrock.                                              | *Required for Bedrock*   |
     | `config.aws_access_key_id` | AWS access key ID for Bedrock.                              | *Required for Bedrock*   |
@@ -776,6 +780,22 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
     ```
 
     A score template that places the document first gives the other order.
+
+    **Cross-encoder prompts:** a `cross-encoder` reranker passes `config.cross_encoder_kwargs` to sentence-transformers' `CrossEncoder` when it loads the model, so it can set the model's prompts. `prompts` maps each prompt name to its text, and `default_prompt_name` picks the prompt applied to every search. For a model that reads plain text, the prompt is put before the query. For a model with a chat template, such as Qwen3-Reranker, it is passed as the system message, which Qwen3-Reranker's template reads as its instruction. Set a prompt only for a model whose model card says it takes an instruction: other models weren't trained to read one, and it can make their ranking worse. Some models ship their own prompts: `Qwen/Qwen3-Reranker-0.6B` ships a `query` prompt with the web-search instruction and applies it by default, so setting `query` replaces the instruction:
+
+    ```yaml
+    resources:
+      rerankers:
+        memory_search:
+          provider: "cross-encoder"
+          config:
+            model_name: "Qwen/Qwen3-Reranker-0.6B"
+            cross_encoder_kwargs:
+              prompts:
+                query: "Given a question, retrieve the memories that answer it"
+    ```
+
+    A reranker applies only its default prompt. So that a misspelled prompt name can't leave the model's own prompt in place, a reranker fails to load, with an error that names the prompt, when a prompt you set isn't the default one, even an empty one. Each `cross-encoder` reranker loads its own copy of the model, so two rerankers with different prompts need the model's memory twice.
 
   </Accordion>
 </AccordionGroup>

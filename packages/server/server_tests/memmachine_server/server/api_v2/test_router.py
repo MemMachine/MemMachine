@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from datetime import UTC, datetime
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -86,6 +87,7 @@ def test_create_project(client, mock_memmachine):
         vector_graph_store="store",
     )
 
+    mock_session.description = payload["description"]
     mock_memmachine.create_session.return_value = mock_session
 
     response = client.post("/api/v2/projects", json=payload)
@@ -214,6 +216,42 @@ def test_adding_or_searching_a_project_whose_creation_conflicts_returns_409(
     assert response.json()["detail"]["trace"] == ""
 
 
+@pytest.mark.parametrize(
+    ("stored_description", "requested_description"),
+    [("original", "replacement"), ("original", ""), ("", "replacement")],
+)
+def test_recreate_project_returns_stored_description(
+    client, mock_memmachine, stored_description, requested_description
+):
+    # Creating a project again with its configuration returns the existing
+    # session, whose description is the one stored at the first creation.
+    stored_session = MagicMock()
+    stored_session.description = stored_description
+    stored_session.episode_memory_conf.long_term_memory = DeclarativeLongTermMemoryConf(
+        session_id="test_org/test_proj",
+        embedder="openai",
+        reranker="cohere",
+        vector_graph_store="store",
+    )
+    mock_memmachine.create_session.return_value = stored_session
+
+    response = client.post(
+        "/api/v2/projects",
+        json={
+            "org_id": "test_org",
+            "project_id": "test_proj",
+            "description": requested_description,
+        },
+    )
+
+    assert response.status_code == 201
+    assert response.json()["description"] == stored_description
+    assert (
+        mock_memmachine.create_session.call_args.kwargs["description"]
+        == requested_description
+    )
+
+
 def test_create_project_with_invalid_name(client):
     response = client.post(
         "/api/v2/projects",
@@ -316,6 +354,7 @@ def test_create_project_with_explicit_event_backend(client, mock_memmachine):
     mock_session.episode_memory_conf.long_term_memory = EventLongTermMemoryConf(
         session_id="test_org/test_proj",
     )
+    mock_session.description = payload["description"]
     mock_memmachine.create_session.return_value = mock_session
 
     response = client.post("/api/v2/projects", json=payload)
@@ -355,6 +394,7 @@ def test_create_project_without_backend_passes_none_through(client, mock_memmach
         reranker="cohere",
         vector_graph_store="store",
     )
+    mock_session.description = payload["description"]
     mock_memmachine.create_session.return_value = mock_session
 
     response = client.post("/api/v2/projects", json=payload)
@@ -385,6 +425,7 @@ def test_create_project_with_explicit_declarative_backend(client, mock_memmachin
         reranker="cohere",
         vector_graph_store="neo",
     )
+    mock_session.description = payload["description"]
     mock_memmachine.create_session.return_value = mock_session
 
     response = client.post("/api/v2/projects", json=payload)
@@ -730,6 +771,25 @@ def test_list_memories(client, mock_memmachine):
     assert "semantic_memory" not in data["content"]
 
     mock_memmachine.list_search.assert_awaited_once()
+
+
+def test_list_memories_invalid_filter(client, mock_memmachine):
+    payload = {
+        "org_id": "test_org",
+        "project_id": "test_proj",
+        "type": "episodic",
+        "filter": "created_at > '2026-01-01T00:00:00Z'",
+    }
+
+    mock_memmachine.list_search.side_effect = ValueError(
+        "Field 'created_at' holds a datetime"
+    )
+    response = client.post("/api/v2/memories/list", json=payload)
+    assert response.status_code == 422
+    response_detail = response.json()["detail"]
+    assert "invalid argument" in response_detail["message"]
+    assert "holds a datetime" in response_detail["internal_error"]
+    assert response_detail["trace"] == ""
 
 
 def test_list_memories_with_set_metadata(client, mock_memmachine):
@@ -1227,6 +1287,43 @@ def test_rest_error():
     assert err.payload.exception == "RuntimeError"
     assert err.payload.internal_error == "for test"
     assert err.payload.trace == "RuntimeError: for test"
+
+
+def test_rest_error_value_error_trace_depends_on_status():
+    """A ValueError answered with a 4xx is the caller's invalid argument and
+    carries no trace; one answered with a 5xx keeps it."""
+    client_error = RestError(422, "invalid argument", ValueError("bad filter"))
+    assert client_error.payload is not None
+    assert client_error.payload.exception == "ValueError"
+    assert client_error.payload.internal_error == "bad filter"
+    assert client_error.payload.trace == ""
+
+    server_error = RestError(500, "failed", ValueError("bad state"))
+    assert server_error.payload is not None
+    assert server_error.payload.trace == "ValueError: bad state"
+
+
+def test_rest_error_logs_trace_left_out_of_answer(caplog):
+    """A ValueError answered with a 4xx keeps its trace in the server's log,
+    so one raised by a server bug can still be traced; one answered with a
+    5xx already logs its trace in the payload."""
+    cause = ValueError("bad filter")
+    with pytest.raises(ValueError, match="bad filter"):
+        raise cause
+    logger_name = "memmachine_server.server.api_v2.exceptions"
+    with caplog.at_level(logging.WARNING, logger=logger_name):
+        client_error = RestError(422, "invalid argument", cause)
+        RestError(500, "failed", ValueError("bad state"))
+
+    assert client_error.payload is not None
+    assert client_error.payload.trace == ""
+    client_record, server_record = [
+        record for record in caplog.records if record.name == logger_name
+    ]
+    assert client_record.exc_info is not None
+    assert client_record.exc_info[1] is cause
+    assert "Traceback" in caplog.text
+    assert server_record.exc_info is None
 
 
 def test_rest_error_without_exception():
