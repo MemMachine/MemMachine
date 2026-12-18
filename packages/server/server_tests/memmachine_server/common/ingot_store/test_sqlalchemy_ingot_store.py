@@ -1749,6 +1749,24 @@ async def test_tombstones_from_before_a_registration_need_no_passes_from_it(
 
 
 @pytest.mark.asyncio
+async def test_consumers_that_caught_up_stand_at_the_partitions_latest_add(
+    sqlalchemy_engine,
+):
+    store = await _store(sqlalchemy_engine)
+    await store.register_consumer("early")
+    _, partition = await _partition(store)
+    records = await partition.add([_ingot() for _ in range(2)])
+    await partition.delete([records[0].ingot.ingot_uuid])
+    await store.register_consumer("late")
+
+    # The latest add holds the partition's second number and the deletion its
+    # third, whenever a consumer registered.
+    for consumer_name in ("early", "late"):
+        assert await _claim_all_adds(store, consumer_name) == records[1:]
+        assert await _position(store, consumer_name) == (2, None, None)
+
+
+@pytest.mark.asyncio
 async def test_a_consumer_registered_before_any_ingot_gets_each_one(
     sqlalchemy_engine,
 ):
@@ -1998,7 +2016,7 @@ async def test_a_renewal_and_a_batch_end_wait_for_their_partitions_turn(
         await turn.execute(
             update(PartitionRow)
             .where(PartitionRow.partition_uuid == partition_uuid)
-            .values(last_seq=PartitionRow.last_seq)
+            .values(last_add_seq=PartitionRow.last_add_seq)
         )
         renewal = asyncio.create_task(batch.renew(lease_seconds=LEASE_SECONDS))
         assert await _blocked_or_done(sqlalchemy_engine, renewal) == "blocked"
@@ -2008,7 +2026,7 @@ async def test_a_renewal_and_a_batch_end_wait_for_their_partitions_turn(
         await turn.execute(
             update(PartitionRow)
             .where(PartitionRow.partition_uuid == partition_uuid)
-            .values(last_seq=PartitionRow.last_seq)
+            .values(last_add_seq=PartitionRow.last_add_seq)
         )
         end = asyncio.create_task(batch.complete([record.incarnation_uuid]))
         assert await _blocked_or_done(sqlalchemy_engine, end) == "blocked"
@@ -2115,7 +2133,7 @@ async def test_a_deletion_waits_for_a_purge_of_its_partition(sqlalchemy_engine):
         await purge.execute(
             update(PartitionRow)
             .where(PartitionRow.partition_uuid == partition_uuid)
-            .values(last_seq=PartitionRow.last_seq)
+            .values(last_add_seq=PartitionRow.last_add_seq)
         )
         deletion = asyncio.create_task(partition.delete([record.ingot.ingot_uuid]))
         assert await _blocked_or_done(sqlalchemy_engine, deletion) == "blocked"
@@ -2162,7 +2180,7 @@ async def test_an_add_waits_for_a_batch_end_of_its_partition(sqlalchemy_engine):
         await end.execute(
             update(PartitionRow)
             .where(PartitionRow.partition_uuid == partition_uuid)
-            .values(last_seq=PartitionRow.last_seq)
+            .values(last_add_seq=PartitionRow.last_add_seq)
         )
         add = asyncio.create_task(partition.add([_ingot()]))
         assert await _blocked_or_done(sqlalchemy_engine, add) == "blocked"
@@ -2203,17 +2221,12 @@ async def test_a_registration_waits_for_an_add_in_flight(sqlalchemy_engine):
         await add.execute(
             update(PartitionRow)
             .where(PartitionRow.partition_uuid == partition_uuid)
-            .values(last_seq=PartitionRow.last_seq + 1)
+            .values(last_add_seq=PartitionRow.last_add_seq + 1)
         )
         registration = asyncio.create_task(store.register_consumer("late"))
         assert await _blocked_or_done(sqlalchemy_engine, registration) == "blocked"
     await registration
 
-    # The registration's position covers the number the add took.
-    async with store._engine.connect() as connection:
-        assert (
-            await connection.execute(select(PositionRow.head_seq))
-        ).scalar_one() == 2
     claimed = await _claim_all_adds(store, "late")
     assert [record.incarnation_uuid for record in claimed] == [earlier.incarnation_uuid]
 
@@ -2235,7 +2248,7 @@ async def test_a_claim_passes_over_a_partition_whose_turn_is_taken(sqlalchemy_en
         await turn.execute(
             update(PartitionRow)
             .where(PartitionRow.partition_uuid == held_uuid)
-            .values(last_seq=PartitionRow.last_seq)
+            .values(last_add_seq=PartitionRow.last_add_seq)
         )
         # A claim that waited for the turn would wait on this transaction,
         # which outlives it.

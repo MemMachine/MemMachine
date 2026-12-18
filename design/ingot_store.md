@@ -215,9 +215,10 @@ caller chooses, and an identity minted for each life under it.
 
 ### Changes
 
-A counter on each partition's row numbers the partition's changes: each
-takes the next number, adds and deletions alike, so the numbers order the
-partition's history. The log is kept compacted. An add is a change whose
+Each partition's row holds the number of its latest add and of its latest
+deletion, and each change takes the number after the larger, adds and
+deletions alike, so the numbers order the partition's history. The log is
+kept compacted. An add is a change whose
 ingot is kept, while live, in a row of its own that references the add by
 the incarnation. A
 deletion deletes the add, and its ingot with it, and records a *tombstone*,
@@ -240,13 +241,12 @@ An add is checked on its ingots alone, then accepted in one transaction:
    Each ingot is at most the store's maximum size, its content's bytes and
    its properties' encoded bytes, and the request at most the store's
    maximum of bytes.
-2. The partition's counter gives the ingots its next numbers. Each ingot's
+2. The ingots take the partition's next numbers. Each ingot's
    add is stored, its partition, number, incarnation, and the time of
    acceptance, then the ingot under its incarnation: its partition, ingot
    UUID, content kind, content, and properties. A UUID a live ingot of the
    partition holds refuses the request whole.
-3. Each registered consumer's position among the partition's adds is told the
-   number of the latest.
+3. Each registered consumer's position among the partition's adds comes due.
 
 The request is accepted when the transaction commits. A refused request
 writes nothing, and its error says what to change: `RequestTooLargeError`
@@ -260,8 +260,9 @@ Each registered consumer has two *positions* in a partition: one among its
 adds, and one among its deletions. The consumer has ended every change of the
 position's kind numbered at or below the position: it is done with the
 change, or has set it aside as a *failure* after a call that failed. Each add
-and deletion tells the positions of its kind the number of its latest change,
-in its own transaction, and creates the positions the partition lacks.
+and deletion makes the positions of its kind due, in its own transaction, and
+creates the positions the partition lacks. A position has next changes while
+it is behind the number of the partition's latest change of its kind.
 
 A position has two lines of work:
 
@@ -362,8 +363,8 @@ its add and no failure holds it.
 
 A deletion is one transaction: it deletes the adds of its ingots, which
 deletes the ingots, and any failures of their adds, by cascade; records a
-tombstone for each deleted incarnation; and tells the consumers' positions
-among the partition's deletions.
+tombstone for each deleted incarnation; and makes the consumers' positions
+among the partition's deletions due.
 With no consumer registered, it records no tombstone. Reads stop returning
 the ingots when it commits; their content is gone from the store with them.
 
@@ -405,7 +406,7 @@ The registered consumers are the store's own durable state.
 `register_consumer` and `unregister_consumer` lock the partitions' table in
 a mode that a turn's first statement conflicts with: they wait for the adds
 and deletions in flight, and hold off new ones until they commit. So every add
-and deletion tells the positions of the consumers registered when it takes
+and deletion makes due the positions of the consumers registered when it takes
 its turn, whichever process runs it, and a registration may run while other
 processes use the store.
 
@@ -415,7 +416,7 @@ partition's adds as any consumer's do. The tombstones recorded before the
 registration end incarnations it never processed, so they need no passes from
 it: the first deletion in a partition after the registration creates its
 position among the deletions, past them. No add or deletion runs while the
-registration holds the lock, so every later one tells the new positions
+registration holds the lock, so every later one makes the new positions due
 itself.
 
 Unregistering a consumer deletes its positions and its failures, and the
@@ -443,7 +444,7 @@ its purge deletes them.
 | Column | Type | Role |
 |---|---|---|
 | `partition_uuid` | UUID, primary key | The partition. A turn updates the row, which locks it. Its positions reference it and cascade from it. |
-| `last_seq` | integer | The number of the partition's latest change, 0 before its first. |
+| `last_add_seq`, `last_delete_seq` | integer, integer | The numbers of the partition's latest add and of its latest deletion, each 0 before its first. Each change takes the number after the larger. |
 | `changes_purged_through` | integer, nullable | How far the purge's walk got. |
 | `last_claim` | integer | The number of the partition's latest claim, 0 before its first. Each claim, of any consumer, takes the next. |
 
@@ -477,7 +478,6 @@ its purge deletes them.
 | `consumer_name`, `partition_uuid`, `kind` | string, UUID, string; primary key | The position, among the partition's changes of the kind. The consumer and the partition each reference their row and cascade from it; an index on `partition_uuid` serves the partition's adds and deletions, and its cascade. |
 | `first_pass_through` | integer | Every change of the kind numbered at or below it has had its first pass from the consumer, or was set aside. An add has one pass, and a deletion two. |
 | `second_pass_through` | integer, nullable | Every tombstone at or below it had its second pass, was set aside, or was recorded before the consumer registered. NULL among adds, by a check. A check keeps it at or below `first_pass_through`. |
-| `head_seq` | integer | The number of the partition's latest change of the kind, as its add or deletion told the position. A check keeps `first_pass_through` at or below it. |
 | `claimable_at` | timestamp, nullable | When a claim may next take work from one of the position's lines; NULL while neither has any. (`consumer_name`, `kind`, `claimable_at`), over the positions with a time, serves claims. |
 | `calls_per_minute` | integer | The rate at which each of the position's lines may start calls, at least 1 by a check. |
 | `called_at`, `retried_at` | timestamp, nullable | When the latest claim of the next changes, and of a failure, began, from which the rate counts; NULL before the line's first. |
@@ -552,7 +552,7 @@ and the registered consumers are all the store's.
   request, and a request's transaction is bounded by its own size.
 - **A partition is a numbered, compacted log of changes.** Adds and
   deletions are both changes to a partition at a point in its history, so
-  they take numbers from one counter, and the numbers order the history
+  they share one numbering, and the numbers order the history
   whatever the change. The log keeps an add while its ingot is live and a
   tombstone while a consumer needs it, as a compacted Kafka topic keeps the
   latest record of each key, and a tombstone until its consumers have read
@@ -567,9 +567,14 @@ and the registered consumers are all the store's.
   the consumer's positions of one kind that have something due, one per
   partition, never its changes. A claim's other reads are bounded by the
   position: the next changes past it, its failures, and the tombstones up to
-  its first passes. An add or deletion tells one position per consumer,
+  its first passes. An add or deletion writes one position per consumer,
   however many ingots it holds. A position's next changes are delivered in
   number order.
+- **The number of a partition's latest add, and of its latest deletion, is on
+  the partition's row.** The number is the same for every consumer, and the
+  kinds are fixed, so two columns of the partition's row hold it once. A
+  position holds its consumer's progress alone. Every transaction that reads
+  the number has taken the partition's turn, which updates that row.
 - **Adds and deletions have positions of their own.** A consumer's adds and
   deletions can depend on different services: event memory's adds use an
   embedder, and its deletions use its stores alone. With one position for both,
@@ -748,8 +753,8 @@ and the registered consumers are all the store's.
   add costs a second row, and the database does not require an add's ingot:
   the add writes both in one transaction. An ingot carries what a read of
   it returns, so reads never join the changes.
-- **A partition's writes take turns.** The counter's lock orders a
-  partition's changes as they commit, so no number is passed by a later
+- **A partition's writes take turns.** The lock on the partition's row orders
+  a partition's changes as they commit, so no number is passed by a later
   commit, and a position can pass a number knowing nothing will appear
   behind it. Concurrent adds to one partition run one at a time, which a
   partition's usual rate of writes leaves far from binding. A write that
@@ -833,11 +838,11 @@ and the registered consumers are all the store's.
   database keeps its incarnations, which consumers' data is keyed by, and
   the database refuses one that another partition there holds, which random
   UUIDs make vanishingly rare.
-- **Consumers are registered in the store.** Every process tells the same
-  consumers' positions, whatever its configuration. A registration holds off
-  the partitions' writes while it creates the consumer's position in each
-  partition with changes, so each position starts from a head no write can
-  pass meanwhile. The pause lasts as long as the longest write in flight and
+- **Consumers are registered in the store.** Every process makes the same
+  consumers' positions due, whatever its configuration. A registration holds
+  off the partitions' writes while it creates the consumer's position in each
+  partition with changes, so every write commits before the registration reads
+  the partitions or finds the consumer registered. The pause lasts as long as the longest write in flight and
   the registration itself, which grows with the number of partitions.
 - **The claim protocol lives in the runner.** Every consumer gets the same
   claim, renewal, completion, and failure handling, and implements only
@@ -957,6 +962,10 @@ and the registered consumers are all the store's.
 - **The runner canceling a call at its lease's end.** A call that hangs would
   hold its run for one lease at most. A consumer whose work needs longer than
   the limit would have to queue it itself.
+- **The number of the kind's latest change on each position.** Each
+  consumer's position would hold a copy of a number that is the partition's,
+  and a position that a registration creates would hold the partition's
+  latest number of either kind in its place.
 - **A limit on a failure's attempts.** A change past the limit would stay
   set aside until an operator acted, and a deletion among them would stay
   unapplied.
@@ -1051,7 +1060,7 @@ and the registered consumers are all the store's.
 - A request fails only on what it carries: its size, its ingots' sizes and
   shapes, or a UUID already live.
 - Each ingot costs an add and an ingot row; each add or deletion request
-  tells one position per consumer. Each deletion costs a tombstone, which
+  writes one position per consumer. Each deletion costs a tombstone, which
   each consumer passes twice.
 - A partition's writes, and its consumers' claims, renewals, and batch
   ends, take turns. The consumers' own work on a batch runs outside any

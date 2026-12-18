@@ -148,9 +148,14 @@ class PartitionRow(BaseIngotStore):
     __tablename__ = "ingot_store_pt"
 
     partition_uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
-    # The number of the partition's latest change, 0 before its first. Each
-    # change takes the next number.
-    last_seq: MappedColumn[int] = mapped_column(BigInteger, nullable=False, default=0)
+    # The numbers of the partition's latest add and of its latest deletion,
+    # each 0 before its first. Each change takes the number after the larger.
+    last_add_seq: MappedColumn[int] = mapped_column(
+        BigInteger, nullable=False, default=0
+    )
+    last_delete_seq: MappedColumn[int] = mapped_column(
+        BigInteger, nullable=False, default=0
+    )
     # The number of the latest claim of any of the partition's positions, 0
     # before the first. Each claim takes the next number, so no two claims
     # of the partition share one, whichever consumers made them.
@@ -265,8 +270,8 @@ class PositionRow(BaseIngotStore):
 
     The consumer has ended every change of the kind numbered at or below
     `first_pass_through`: processed an add, or ran a tombstone's first pass, or set the
-    change aside as a failure. Every add tells the adds' positions its number,
-    and every deletion the tombstones' positions, in its own transaction.
+    change aside as a failure. Every add makes the adds' positions due, and
+    every deletion the tombstones' positions, in its own transaction.
     The position's next changes and its failures are two lines of work, and
     each line starts calls no faster than `calls_per_minute`.
     Deleted with its consumer, and with its partition's row.
@@ -286,8 +291,6 @@ class PositionRow(BaseIngotStore):
     second_pass_through: MappedColumn[int | None] = mapped_column(
         BigInteger, nullable=True
     )
-    # The number of the partition's latest change of the kind.
-    head_seq: MappedColumn[int] = mapped_column(BigInteger, nullable=False)
     # When a claim may next take work through the position: the earlier of
     # its two lines' times. NULL while neither has any.
     claimable_at: MappedColumn[datetime | None] = mapped_column(
@@ -327,9 +330,6 @@ class PositionRow(BaseIngotStore):
             "(kind = 'add' AND second_pass_through IS NULL)"
             " OR (kind = 'delete' AND second_pass_through IS NOT NULL)",
             name="ingot_store_ps__kind",
-        ),
-        CheckConstraint(
-            "first_pass_through <= head_seq", name="ingot_store_ps__first_behind_head"
         ),
         CheckConstraint(
             "second_pass_through <= first_pass_through",
@@ -687,12 +687,20 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
                 write_connection(self._engine) as connection,
             ):
                 # Taking the numbers takes the partition's turn.
+                larger = func.max if self._is_sqlite else func.greatest
                 last_seq = (
                     await connection.execute(
                         update(PartitionRow)
                         .where(PartitionRow.partition_uuid == self._partition_uuid)
-                        .values(last_seq=PartitionRow.last_seq + len(ingots))
-                        .returning(PartitionRow.last_seq)
+                        .values(
+                            last_add_seq=larger(
+                                PartitionRow.last_add_seq,
+                                PartitionRow.last_delete_seq,
+                                type_=BigInteger(),
+                            )
+                            + len(ingots)
+                        )
+                        .returning(PartitionRow.last_add_seq)
                     )
                 ).scalar_one_or_none()
                 if last_seq is None:
@@ -724,13 +732,12 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
                         for i, ingot in enumerate(ingots)
                     ],
                 )
-                await _tell_positions(
+                await _make_positions_due(
                     connection,
                     self._settings,
                     self._partition_uuid,
                     _ADD,
                     previous_seq=first_seq - 1,
-                    head_seq=last_seq,
                 )
         except IntegrityError as err:
             existing = await self._live_ingot_uuids(
@@ -814,7 +821,7 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
             turn = await _take_turn(connection, self._partition_uuid)
             if turn is None:
                 return
-            last_seq = turn.last_seq
+            last_seq = max(turn.last_add_seq, turn.last_delete_seq)
             # One lookup per key, so the planner chooses its plan for one key
             # at a time.
             deleted = list(
@@ -836,7 +843,7 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
             await connection.execute(
                 update(PartitionRow)
                 .where(PartitionRow.partition_uuid == self._partition_uuid)
-                .values(last_seq=last_seq + len(deleted))
+                .values(last_delete_seq=last_seq + len(deleted))
             )
             # Deleted by incarnation, through the index it leads. The cascades
             # delete the adds' ingots and failures.
@@ -860,13 +867,12 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
                     for i, incarnation_uuid in enumerate(deleted)
                 ],
             )
-            await _tell_positions(
+            await _make_positions_due(
                 connection,
                 self._settings,
                 self._partition_uuid,
                 _DELETE,
                 previous_seq=last_seq,
-                head_seq=last_seq + len(deleted),
             )
 
     @override
@@ -985,7 +991,7 @@ class SQLAlchemyIngotStore(IngotStore):
             # consumer never processed, so they need no passes from it, and
             # the first deletion after them creates the position that follows
             # them. No add or deletion runs while the lock is held, so every
-            # later one tells the consumer's positions itself.
+            # later one makes the consumer's positions due itself.
             await connection.execute(
                 insert(PositionRow).from_select(
                     [
@@ -993,7 +999,6 @@ class SQLAlchemyIngotStore(IngotStore):
                         PositionRow.partition_uuid,
                         PositionRow.kind,
                         PositionRow.first_pass_through,
-                        PositionRow.head_seq,
                         PositionRow.calls_per_minute,
                         PositionRow.claimable_at,
                     ],
@@ -1002,10 +1007,9 @@ class SQLAlchemyIngotStore(IngotStore):
                         PartitionRow.partition_uuid,
                         literal(_ADD, String),
                         literal(0, BigInteger),
-                        PartitionRow.last_seq,
                         literal(self._params.highest_calls_per_minute, Integer),
                         _now(self._engine.dialect.name),
-                    ).where(PartitionRow.last_seq > 0),
+                    ).where(PartitionRow.last_add_seq > 0),
                 )
             )
 
@@ -1136,7 +1140,7 @@ class SQLAlchemyIngotStore(IngotStore):
                         # A dropped partition has no row, and no failures.
                         return made_due
                     if through is None:
-                        through = turn.last_seq
+                        through = max(turn.last_add_seq, turn.last_delete_seq)
                     after, changed = await _make_failures_due(
                         connection,
                         self._claim_settings,
@@ -1643,12 +1647,21 @@ async def _claim_position(
                 == select(due.c.partition_uuid).scalar_subquery()
             )
             .values(last_claim=PartitionRow.last_claim + 1)
-            .returning(PartitionRow.partition_uuid, PartitionRow.last_claim)
+            .returning(
+                PartitionRow.partition_uuid,
+                PartitionRow.last_claim,
+                (
+                    PartitionRow.last_add_seq
+                    if kind == _ADD
+                    else PartitionRow.last_delete_seq
+                ).label("last_of_kind"),
+            )
         )
     ).one_or_none()
     if turn is None:
         return None
     partition_uuid, number = turn.partition_uuid, turn.last_claim
+    last_of_kind = turn.last_of_kind
     at_position = _at_position(consumer_name, partition_uuid, kind)
     retries_in_flight = (
         select(func.count())
@@ -1668,7 +1681,6 @@ async def _claim_position(
             select(
                 PositionRow.first_pass_through,
                 PositionRow.second_pass_through,
-                PositionRow.head_seq,
                 PositionRow.calls_per_minute,
                 PositionRow.called_at,
                 PositionRow.retried_at,
@@ -1705,15 +1717,17 @@ async def _claim_position(
             partition_uuid,
             kind,
             position,
+            last_of_kind=last_of_kind,
             limit=limit,
         ),
         position,
+        last_of_kind=last_of_kind,
         limit=limit,
     )
     values: dict[str, object] = {}
-    if taken.reached_head:
+    if taken.caught_up:
         # Past the numbers whose changes are gone.
-        values["first_pass_through"] = position.head_seq
+        values["first_pass_through"] = last_of_kind
     if taken.source == _FAILURE:
         attempt = await _lease_failure(
             connection,
@@ -1769,10 +1783,13 @@ async def _read_changes(
     kind: str,
     position: Row,
     *,
+    last_of_kind: int,
     limit: int,
 ) -> Sequence[Row]:
     """
     Read, in one statement, what the position's lines may deliver, each add with its ingot.
+
+    `last_of_kind` is the number of the partition's latest change of the kind.
 
     The line of next changes, where it may start a call, offers the
     tombstones due for their second passes and the next changes of the kind,
@@ -1821,7 +1838,7 @@ async def _read_changes(
                 .order_by(ChangeRow.seq)
                 .limit(limit)
             )
-        if position.head_seq > position.first_pass_through:
+        if last_of_kind > position.first_pass_through:
             parts.append(
                 change(_WINDOW, ChangeRow.changed_at, due=true())
                 .where(ChangeRow.seq > position.first_pass_through)
@@ -1917,11 +1934,13 @@ class _Taken(NamedTuple):
     start: int
     end: int
     # Whether no change of the kind is left past the position.
-    reached_head: bool
+    caught_up: bool
     attempt: int = 1
 
 
-def _take(rows: Sequence[Row], position: Row, *, limit: int) -> _Taken:
+def _take(
+    rows: Sequence[Row], position: Row, *, last_of_kind: int, limit: int
+) -> _Taken:
     """
     Choose one of the kinds of work a claim read: the one that has waited the longest, since it came due or since its line's last claim.
 
@@ -1932,11 +1951,11 @@ def _take(rows: Sequence[Row], position: Row, *, limit: int) -> _Taken:
     by_source: dict[str, list[Row]] = {}
     for row in sorted(rows, key=lambda row: row.seq):
         by_source.setdefault(row.source, []).append(row)
-    reached_head = (
+    caught_up = (
         position.claim_number is None and position.may_call and _WINDOW not in by_source
     )
     if not by_source:
-        return _Taken(None, [], 0, 0, reached_head)
+        return _Taken(None, [], 0, 0, caught_up)
 
     def waiting_since(source: str) -> datetime:
         due_since = by_source[source][0].due_since
@@ -1955,10 +1974,10 @@ def _take(rows: Sequence[Row], position: Row, *, limit: int) -> _Taken:
         # A read short of its limit found every change left, so the claim
         # reaches the kind's latest number.
         start = position.first_pass_through
-        end = taken[-1].seq if len(read) >= limit else position.head_seq
+        end = taken[-1].seq if len(read) >= limit else last_of_kind
     else:
         start = end = 0
-    return _Taken(source, taken, start, end, reached_head)
+    return _Taken(source, taken, start, end, caught_up)
 
 
 async def _lease_failure(
@@ -2128,10 +2147,17 @@ async def _schedule_position(
     dialect_name = settings.dialect_name
     now = _now(dialect_name)
     may_call_at = _paced(dialect_name, PositionRow.called_at)
+    last_of_kind = (
+        select(
+            PartitionRow.last_add_seq if kind == _ADD else PartitionRow.last_delete_seq
+        )
+        .where(PartitionRow.partition_uuid == partition_uuid)
+        .scalar_subquery()
+    )
     next_times: list[ColumnElement[Any]] = [
         case(
             (
-                PositionRow.first_pass_through < PositionRow.head_seq,
+                PositionRow.first_pass_through < last_of_kind,
                 _latest_present(dialect_name, now, may_call_at),
             )
         )
@@ -2268,28 +2294,31 @@ async def _take_turn(connection: AsyncConnection, partition_uuid: UUID) -> Row |
         await connection.execute(
             update(PartitionRow)
             .where(PartitionRow.partition_uuid == partition_uuid)
-            .values(last_seq=PartitionRow.last_seq)
-            .returning(PartitionRow.last_seq, PartitionRow.changes_purged_through)
+            .values(last_add_seq=PartitionRow.last_add_seq)
+            .returning(
+                PartitionRow.last_add_seq,
+                PartitionRow.last_delete_seq,
+                PartitionRow.changes_purged_through,
+            )
         )
     ).one_or_none()
 
 
-async def _tell_positions(
+async def _make_positions_due(
     connection: AsyncConnection,
     settings: _ClaimSettings,
     partition_uuid: UUID,
     kind: str,
     *,
     previous_seq: int,
-    head_seq: int,
 ) -> None:
     """
-    Tell each registered consumer's position of the kind the number of the partition's latest change of it, creating the positions the partition lacks.
+    Make each registered consumer's position of the kind due for the changes of it that the partition just accepted, creating the positions the partition lacks.
 
     A position the partition lacks starts after `previous_seq`, the
-    partition's latest number before the changes told of: a consumer without
-    one is owed no earlier change of the kind. A position comes due as soon
-    as its line of next changes may start a call.
+    partition's latest number before those changes: a consumer without one is
+    owed no earlier change of the kind. A position comes due as soon as its
+    line of next changes may start a call.
     """
     dialect_name = settings.dialect_name
     now = _now(dialect_name)
@@ -2301,7 +2330,6 @@ async def _tell_positions(
             PositionRow.kind,
             PositionRow.first_pass_through,
             PositionRow.second_pass_through,
-            PositionRow.head_seq,
             PositionRow.calls_per_minute,
             PositionRow.claimable_at,
         ],
@@ -2312,7 +2340,6 @@ async def _tell_positions(
             literal(kind, String),
             literal(previous_seq, BigInteger),
             literal(previous_seq if kind == _DELETE else None, BigInteger),
-            literal(head_seq, BigInteger),
             literal(settings.highest_calls_per_minute, Integer),
             now,
         ).where(true()),
@@ -2333,7 +2360,6 @@ async def _tell_positions(
                 PositionRow.kind,
             ],
             set_={
-                "head_seq": statement.excluded.head_seq,
                 "claimable_at": _least_present(
                     dialect_name, PositionRow.claimable_at, may_call_at
                 ),
