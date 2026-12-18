@@ -1110,6 +1110,32 @@ async def test_a_claim_that_never_ended_has_its_changes_set_aside(sqlalchemy_eng
 
 
 @pytest.mark.asyncio
+async def test_a_change_a_claim_failed_keeps_its_retry_when_the_claim_never_ends(
+    sqlalchemy_engine,
+):
+    store = await _store(sqlalchemy_engine)
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    held, failed = await partition.add([_ingot() for _ in range(2)])
+    abandoned = await _claim_adds(store, "memory")
+    await abandoned.fail([failed.incarnation_uuid])
+    retry = await _claim_adds(store, "memory")
+    assert retry.attempts == {failed.incarnation_uuid: 2}
+
+    # The claim's lease passes with the first change still held.
+    await _move_back(
+        store, PositionRow, PositionRow.claimable_at, PositionRow.leased_until
+    )
+    alone = await _claim_adds(store, "memory")
+    assert alone.attempts == {held.incarnation_uuid: 2}
+    await alone.complete(alone.attempts)
+
+    await retry.complete(retry.attempts)
+    assert await _count(store, FailureRow) == 0
+    assert await _adds(store, "memory") is None
+
+
+@pytest.mark.asyncio
 async def test_a_batch_of_an_earlier_registration_ends_nothing(sqlalchemy_engine):
     store = await _store(sqlalchemy_engine)
     await store.register_consumer("memory")
@@ -1504,6 +1530,7 @@ async def test_a_second_pass_that_failed_replaces_its_first_passs_retry(
     first_pass = await _claim_deletes(store, "memory")
     await first_pass.fail([incarnation_uuid])
     retry = await _claim_deletes(store, "memory")
+    wait = await _retry_wait(store)
     await _move_back(store, ChangeRow, ChangeRow.changed_at)
     await _move_back(store, PositionRow, PositionRow.claimable_at)
     second_pass = await _claim_deletes(store, "memory")
@@ -1513,8 +1540,11 @@ async def test_a_second_pass_that_failed_replaces_its_first_passs_retry(
     # second.
     with pytest.raises(JobClaimStaleError):
         await retry.complete([incarnation_uuid])
+    # The failure keeps its wait and its three attempts, and its retry is due
+    # at once.
+    assert await _retry_wait(store) == wait
     latest = await _claim_deletes(store, "memory")
-    assert [(job.second_pass, job.attempt) for job in latest.jobs] == [(True, 2)]
+    assert [(job.second_pass, job.attempt) for job in latest.jobs] == [(True, 4)]
     await latest.complete([incarnation_uuid])
     assert await _tombstones(store) == 0
 
@@ -1566,12 +1596,16 @@ async def test_second_passes_that_never_ended_are_set_aside(sqlalchemy_engine):
     ]
     await _make_claimable(store)
 
-    # Each is retried as a second pass, the one whose first pass had failed
-    # included.
+    # Each is retried as a second pass. The one whose first pass had failed
+    # goes on from that failure's two attempts.
+    attempts = {}
     for _ in records:
         alone = await _claim_deletes(store, "memory")
-        assert [(job.second_pass, job.attempt) for job in alone.jobs] == [(True, 2)]
-        await alone.complete([job.incarnation_uuid for job in alone.jobs])
+        [job] = alone.jobs
+        assert job.second_pass
+        attempts[job.incarnation_uuid] = job.attempt
+        await alone.complete([job.incarnation_uuid])
+    assert attempts == dict(zip(incarnation_uuids, (2, 4), strict=True))
     assert await _tombstones(store) == 0
     assert await _deletes(store, "memory") is None
 

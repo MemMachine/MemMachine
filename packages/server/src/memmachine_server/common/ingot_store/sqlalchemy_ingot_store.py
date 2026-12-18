@@ -64,6 +64,7 @@ from sqlalchemy import (
     insert,
     literal,
     literal_column,
+    not_,
     select,
     text,
     true,
@@ -375,7 +376,9 @@ class FailureRow(BaseIngotStore):
     seq: MappedColumn[int] = mapped_column(BigInteger, primary_key=True)
     # For a tombstone, whether the pass that failed is its second.
     second_pass: MappedColumn[bool] = mapped_column(Boolean, nullable=False)
-    # Claims taken since the change's last pass, the open one included.
+    # The attempts on the change since its last progress: each failed call
+    # for next changes or second passes that held it, and each claim of its
+    # retry, an open one included.
     attempts: MappedColumn[int] = mapped_column(Integer, nullable=False)
     # The wait in seconds after its latest failed retry, lengthened by each.
     retry_wait_seconds: MappedColumn[int] = mapped_column(BigInteger, nullable=False)
@@ -2342,10 +2345,13 @@ async def _set_aside(
     second_pass: bool,
 ) -> None:
     """
-    Set aside, for the consumer, the partition's changes of the kind that `changes` selects, each over any failure the consumer had set aside for it, with its first retry due now.
+    Set aside, for the consumer, the partition's changes of the kind that `changes` selects, each with a retry due now.
 
-    A change the partition no longer holds is not set aside. The partition's
-    turn keeps a change from being deleted between the read and the write.
+    A second pass takes over the failure of its tombstone's first pass: the
+    failure counts one more attempt and keeps its wait. A change that has a
+    failure of the pass keeps it as it is. A change the partition no longer
+    holds is not set aside. The partition's turn keeps a change from being
+    deleted between the read and the write.
     """
     dialect_insert = sqlite_insert if dialect_name == "sqlite" else postgresql_insert
     statement = dialect_insert(FailureRow).from_select(
@@ -2384,12 +2390,12 @@ async def _set_aside(
             ],
             set_={
                 "second_pass": statement.excluded.second_pass,
-                "attempts": statement.excluded.attempts,
-                "retry_wait_seconds": statement.excluded.retry_wait_seconds,
+                "attempts": FailureRow.attempts + 1,
                 "claimable_at": statement.excluded.claimable_at,
                 "claim_number": None,
                 "leased_until": None,
             },
+            where=and_(not_(FailureRow.second_pass), statement.excluded.second_pass),
         )
     )
 

@@ -379,9 +379,10 @@ within the longest a write can be in flight after its renewal: the delay
 must exceed that by a wide margin, and one delay serves every consumer,
 whenever each one's first pass ran. A position's second passes trail its
 first: they take the tombstones its first passes are past, once due, and a
-second pass also covers a first pass that failed. A tombstone is deleted
-once every consumer's second passes are past it and no failure references
-it.
+second pass also covers a first pass that failed. A second pass that fails
+takes over that first pass's failure, which counts one more attempt and
+keeps its wait. A tombstone is deleted once every consumer's second passes
+are past it and no failure references it.
 
 An ingot's deletion is fully applied to a consumer once the consumer's
 second passes are past its tombstone and no failure holds it. What a
@@ -490,7 +491,7 @@ its purge deletes them.
 |---|---|---|
 | `consumer_name`, `partition_uuid`, `kind`, `seq` | string, UUID, string, integer; primary key | The change a consumer set aside, read only through its position. References the position and the change, and cascades from each; an index on (`partition_uuid`, `seq`) serves the change's cascade and the check whether a failure still references a tombstone. |
 | `second_pass` | boolean | For a tombstone, whether the pass that failed is its second. |
-| `attempts` | integer | The claims that have taken the change since its last pass, the one that set it aside included. |
+| `attempts` | integer | The attempts on the change since its last progress: each failed call for next changes or second passes that held it, and each claim of its retry, an open one included. |
 | `retry_wait_seconds` | integer | The wait after its latest failed retry. |
 | `claimable_at` | timestamp | When a claim may retry it: under an open claim, its wait after the end of the lease. |
 | `claim_number` | integer, nullable | The number of the claim that holds it, which every renewal and end of its batch matches; NULL under none. |
@@ -606,6 +607,11 @@ and the registered consumers are all the store's.
   less the longer it fails, with no limit to choose. The first retry is due
   at once, for the changes that only shared a failed call. The row's count of
   claims shows which changes are not finishing.
+- **A second pass that fails takes over its first pass's failure.** No pass
+  of the tombstone completed between the two failures, so the failure's
+  count of attempts without progress goes on, and its wait stays as its
+  retries left it. Its retry is due at once, as after every failed call for
+  next changes or second passes.
 - **A change that no call can finish is a defect of the consumer.** The store
   accepts a change on what it carries, so a change that a consumer's calls can
   never finish is a fault on our side, as grave as an outage of what the
@@ -952,6 +958,9 @@ and the registered consumers are all the store's.
 - **A limit on a failure's attempts.** A change past the limit would stay
   set aside until an operator acted, and a deletion among them would stay
   unapplied.
+- **A failure that starts over when its tombstone's second pass fails.** Its
+  count would show one attempt for a deletion that earlier calls had failed
+  to apply, and its waits would begin again at the first.
 - **Leaving a failed call's changes at the position**, claimed again after a
   wait, with one set aside only after a number of attempts. Nothing would
   be set aside during an outage. A change at fault would hold its partition

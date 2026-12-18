@@ -98,8 +98,10 @@ class DeleteJob:
             Whether the job is due for its second pass; it is due for its
             first otherwise.
         attempt (int):
-            The claim's attempt number on the job since its last pass, from
-            1: one more than the claims on it since, each of which failed.
+            The claim's attempt number on the job. A job on the first try of
+            its pass is at 1. A job being retried counts every attempt on it
+            since a pass of it last completed, or since its first, the
+            claim's own included.
     """
 
     incarnation_uuid: UUID
