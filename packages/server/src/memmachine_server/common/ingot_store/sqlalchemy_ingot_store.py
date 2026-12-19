@@ -1040,40 +1040,12 @@ class SQLAlchemyIngotStore(IngotStore):
             if not await _is_registered(connection, consumer_name):
                 return
             await self._lock_out_turns(connection)
-            # The tombstones the consumer still owes passes, the only ones the
-            # unregistration can free: past its second passes, or set aside
-            # as its failures.
-            owed: dict[UUID, set[int]] = {}
-            for partition_uuid, seq in await connection.execute(
-                select(ChangeRow.partition_uuid, ChangeRow.seq)
-                .select_from(PositionRow)
-                .join(
-                    ChangeRow,
-                    and_(
-                        ChangeRow.partition_uuid == PositionRow.partition_uuid,
-                        _kind_is(ChangeRow.kind, _DELETE),
-                        ChangeRow.seq > PositionRow.second_pass_through,
-                    ),
-                )
-                .where(
-                    PositionRow.consumer_name == consumer_name,
-                    PositionRow.kind == _DELETE,
-                )
-            ):
-                owed.setdefault(partition_uuid, set()).add(seq)
-            for partition_uuid, seq in await connection.execute(
-                select(FailureRow.partition_uuid, FailureRow.seq).where(
-                    FailureRow.consumer_name == consumer_name,
-                    FailureRow.kind == _DELETE,
-                )
-            ):
-                owed.setdefault(partition_uuid, set()).add(seq)
             # The cascades delete the consumer's positions and failures.
             await connection.execute(
                 delete(ConsumerRow).where(ConsumerRow.consumer_name == consumer_name)
             )
-            for partition_uuid, seqs in owed.items():
-                await _delete_passed_tombstones(connection, partition_uuid, seqs)
+            # The tombstones that the consumer alone still owed a pass.
+            await _delete_unowed_tombstones(connection)
 
     async def _lock_out_turns(self, connection: AsyncConnection) -> None:
         """
@@ -2508,6 +2480,39 @@ async def _delete_passed_tombstones(
                 ~referenced,
             )
         )
+
+
+async def _delete_unowed_tombstones(connection: AsyncConnection) -> None:
+    """
+    Delete, in every partition, the tombstones that every consumer's second passes are past and no failure references.
+
+    One statement for the whole store, so its caller holds off every
+    partition's turn while it runs.
+    """
+    least_second_pass_through = (
+        select(func.min(PositionRow.second_pass_through))
+        .where(
+            PositionRow.partition_uuid == ChangeRow.partition_uuid,
+            PositionRow.kind == _DELETE,
+        )
+        .correlate(ChangeRow)
+        .scalar_subquery()
+    )
+    referencing = select(FailureRow.seq).where(
+        FailureRow.partition_uuid == ChangeRow.partition_uuid,
+        FailureRow.seq == ChangeRow.seq,
+    )
+    if connection.dialect.name != "sqlite":
+        # The OFFSET keeps the planner from turning the check into a join
+        # over the failures, so each tombstone's are looked up by its number.
+        referencing = referencing.offset(literal_column("0"))
+    await connection.execute(
+        delete(ChangeRow).where(
+            _kind_is(ChangeRow.kind, _DELETE),
+            ChangeRow.seq <= func.coalesce(least_second_pass_through, ChangeRow.seq),
+            ~referencing.exists(),
+        )
+    )
 
 
 def _chunks(seqs: Sequence[int]) -> list[Sequence[int]]:

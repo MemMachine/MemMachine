@@ -1905,6 +1905,43 @@ async def test_unregistering_a_consumer_frees_the_tombstones_it_kept(
     assert await _tombstones(store) == 0
 
 
+@pytest.mark.asyncio
+async def test_unregistering_a_consumer_frees_its_tombstones_in_every_partition(
+    sqlalchemy_engine,
+):
+    store = await _store(sqlalchemy_engine)
+    await store.register_consumer("kept")
+    await store.register_consumer("dropped")
+    for _ in range(3):
+        _, partition = await _partition(store)
+        [record] = await partition.add([_ingot()])
+        await partition.delete([record.ingot.ingot_uuid])
+    # The consumer that stays has its second pass done in one partition,
+    # failed in another, and still to come in the third.
+    assert len(await _claim_all_deletes(store, "kept")) == 3
+    await _make_claimable(store, second_passes=True)
+    done = await _claim_deletes(store, "kept")
+    await done.complete([job.incarnation_uuid for job in done.jobs])
+    failed = await _claim_deletes(store, "kept")
+    await failed.fail([job.incarnation_uuid for job in failed.jobs])
+    assert await _tombstones(store) == 3
+
+    await store.unregister_consumer("dropped")
+
+    # Only the tombstone that the other consumer was done with is deleted.
+    async with store._engine.connect() as connection:
+        left = set(
+            (
+                await connection.execute(
+                    select(ChangeRow.partition_uuid).where(ChangeRow.kind == "delete")
+                )
+            ).scalars()
+        )
+    assert len(left) == 2
+    assert done.partition_uuid not in left
+    assert failed.partition_uuid in left
+
+
 # Partitions
 
 
