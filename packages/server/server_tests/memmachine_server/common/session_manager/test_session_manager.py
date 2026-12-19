@@ -148,7 +148,7 @@ async def test_create_or_validate_existing_session_with_matching_data_succeeds(
         session_key,
         {"setting": "value"},
         episodic_memory_conf,
-        "new description",
+        "original description",
         {"owner": "tester"},
     )
 
@@ -160,7 +160,40 @@ async def test_create_or_validate_existing_session_with_matching_data_succeeds(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("changed_field", [None, "configuration", "param", "metadata"])
+@pytest.mark.parametrize("description", ["new description", ""])
+async def test_create_or_validate_existing_session_with_another_description_fails(
+    session_manager: SessionDataManager,
+    episodic_memory_conf: EpisodicMemoryConf,
+    description: str,
+):
+    """A retry asking for another description is a conflict, not a success."""
+    session_key = "session1"
+    await session_manager.create_or_validate_session(
+        session_key,
+        {"setting": "value"},
+        episodic_memory_conf,
+        "original description",
+        {"owner": "tester"},
+    )
+
+    with pytest.raises(SessionAlreadyExistsError):
+        await session_manager.create_or_validate_session(
+            session_key,
+            {"setting": "value"},
+            episodic_memory_conf,
+            description,
+            {"owner": "tester"},
+        )
+
+    session_info = await session_manager.get_session_info(session_key)
+    assert session_info is not None
+    assert session_info.description == "original description"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "changed_field", [None, "configuration", "param", "metadata", "description"]
+)
 async def test_concurrent_creation_validates_the_committed_session(
     session_manager: SessionDataManager,
     episodic_memory_conf: EpisodicMemoryConf,
@@ -202,9 +235,15 @@ async def test_concurrent_creation_validates_the_committed_session(
         {"source": "second" if changed_field == "metadata" else "first"},
     ]
 
+    descriptions = ["", "second" if changed_field == "description" else ""]
+
     async def create_session(index: int) -> None:
         await session_manager.create_or_validate_session(
-            "shared-session", configurations[index], params[index], "", metadata[index]
+            "shared-session",
+            configurations[index],
+            params[index],
+            descriptions[index],
+            metadata[index],
         )
 
     results = await asyncio.gather(

@@ -279,6 +279,7 @@ class SessionDataManagerSQL(SessionDataManager):
                     session.configuration == configuration
                     and session.param_data == param_data
                     and session.user_metadata == metadata
+                    and session.description == description
                 ):
                     return
                 raise SessionAlreadyExistsError(session_key)
