@@ -1,5 +1,6 @@
 """Atomic SQL storage for exclusive leases."""
 
+import sqlite3
 from dataclasses import dataclass
 from uuid import uuid4
 
@@ -20,7 +21,9 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from memmachine_server.common.sql import write_connection
+from memmachine_server.common.sql import validate_engine_connections, write_connection
+
+_MIN_SQLITE_VERSION = (3, 35)
 
 _metadata = MetaData()
 _lease_lock = Table(
@@ -55,6 +58,16 @@ class SQLLeaseStore:
     def __init__(self, engine: AsyncEngine) -> None:
         if engine.dialect.name not in {"postgresql", "sqlite"}:
             raise ValueError("SQL lease locks require PostgreSQL or SQLite")
+        validate_engine_connections(engine)
+        if (
+            engine.dialect.name == "sqlite"
+            and sqlite3.sqlite_version_info < _MIN_SQLITE_VERSION
+        ):
+            minimum = ".".join(map(str, _MIN_SQLITE_VERSION))
+            raise ValueError(
+                f"SQLite runtime {sqlite3.sqlite_version} lacks the RETURNING "
+                f"support SQL lease locks require. Use SQLite {minimum} or newer."
+            )
         self._engine = engine
 
     async def prepare(self) -> None:
