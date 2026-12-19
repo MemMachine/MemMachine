@@ -50,6 +50,9 @@ from memmachine_server.common.filter.filter_parser import (
 )
 from memmachine_server.common.filter.filter_parser import (
     FilterExpr,
+    demangle_user_metadata_key,
+    filter_fields,
+    normalize_filter_field,
     parse_filter,
 )
 from memmachine_server.common.metrics_factory import OperationTracker
@@ -63,7 +66,10 @@ from memmachine_server.common.partition_registry import (
     Registration,
     validate_partition_name,
 )
-from memmachine_server.common.property_keys import validate_user_property_key
+from memmachine_server.common.property_keys import (
+    is_reserved_property_key,
+    validate_user_property_key,
+)
 from memmachine_server.common.resource_manager.resource_manager import (
     ResourceManagerImpl,
 )
@@ -1437,7 +1443,13 @@ class MemMachine:
         episodic_task: Task | None = None
         semantic_task: Task | None = None
 
-        property_filter = parse_filter(search_filter) if search_filter else None
+        property_filter = parse_filter(search_filter)
+        if property_filter is not None:
+            for field in filter_fields(property_filter):
+                name, _ = normalize_filter_field(field)
+                if is_reserved_property_key(demangle_user_metadata_key(name)):
+                    raise ValueError(f"Filter field {field!r} names a reserved key")
+
         if MemoryType.Episodic in target_memories:
             retrieval_agent = await self._get_retrieval_agent() if agent_mode else None
             episodic_task = asyncio.create_task(
