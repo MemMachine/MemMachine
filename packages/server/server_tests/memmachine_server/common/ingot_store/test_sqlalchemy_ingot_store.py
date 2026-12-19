@@ -1384,6 +1384,28 @@ async def test_a_line_starts_calls_no_faster_than_its_rate(sqlalchemy_engine):
 
 
 @pytest.mark.asyncio
+async def test_a_lines_interval_counts_fractions_of_a_second(sqlalchemy_engine):
+    store = await _store(sqlalchemy_engine, highest_calls_per_minute=7)
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    await partition.add([_ingot() for _ in range(2)])
+    batch = await _claim_adds(store, "memory", limit=1)
+    await batch.complete(batch.attempts)
+
+    # The line of next changes may start its next call a seventh of a minute
+    # after its last.
+    async with store._engine.connect() as connection:
+        called_at, claimable_at = (
+            await connection.execute(
+                select(PositionRow.called_at, PositionRow.claimable_at)
+            )
+        ).one()
+    assert (claimable_at - called_at).total_seconds() == pytest.approx(
+        60 / 7, abs=0.002
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_line_that_may_not_start_a_call_gives_way_to_the_other(
     sqlalchemy_engine,
 ):

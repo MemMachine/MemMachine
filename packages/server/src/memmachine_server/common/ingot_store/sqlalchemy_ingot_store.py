@@ -2665,19 +2665,22 @@ def _restrict_to_keys(
     return select(rows_of_key).select_from(key_table.join(rows_of_key, true()))
 
 
+# SQLite's times as text, to the millisecond, in the form of the stamps that
+# SQLAlchemy stores, so that every stored time compares in time order.
+_SQLITE_TIME_FORMAT = "%Y-%m-%d %H:%M:%f000"
+
+
 def _now(dialect_name: str) -> ColumnElement[datetime]:
     """Now, on the database clock: the transaction's start on PostgreSQL."""
     if dialect_name == "sqlite":
-        # datetime() emits CURRENT_TIMESTAMP's text form, so stored stamps
-        # compare with it in time order.
-        return func.datetime("now", type_=DateTime(timezone=True))
+        return func.strftime(_SQLITE_TIME_FORMAT, "now", type_=DateTime(timezone=True))
     return func.now()
 
 
 def _clock(dialect_name: str) -> ColumnElement[datetime]:
     """Now, on the database clock, read when the statement runs, after the locks the transaction took before it."""
     if dialect_name == "sqlite":
-        return func.datetime("now", type_=DateTime(timezone=True))
+        return func.strftime(_SQLITE_TIME_FORMAT, "now", type_=DateTime(timezone=True))
     return func.clock_timestamp(type_=DateTime(timezone=True))
 
 
@@ -2686,10 +2689,13 @@ def _shifted(
     at: SQLColumnExpression[Any],
     seconds: int | SQLColumnExpression[Any],
 ) -> ColumnElement[datetime]:
-    """The time `seconds` after `at`, before it for a negative count; NULL for a NULL time."""
+    """The time `seconds` after `at`, before it for a negative count, to the millisecond at least; NULL for a NULL time."""
     if dialect_name == "sqlite":
-        return func.datetime(
-            at, func.printf("%+d seconds", seconds), type_=DateTime(timezone=True)
+        return func.strftime(
+            _SQLITE_TIME_FORMAT,
+            at,
+            func.printf("%+.3f seconds", seconds),
+            type_=DateTime(timezone=True),
         )
     return at + literal(timedelta(seconds=1), Interval) * seconds
 
