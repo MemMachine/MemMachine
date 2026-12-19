@@ -238,6 +238,69 @@ def test_save_configuration_to_original_path(tmp_path):
     assert reloaded.server.port == 9999
 
 
+def test_save_preserves_empty_values_instead_of_restoring_defaults(tmp_path):
+    data = _sample_config_data()
+    database = data["resources"]["databases"]["profile_storage"]["config"]
+    database.update(command_timeout=None, connect_timeout=None)
+    data["prompt"].update(default_project_categories=[], default_org_categories=[])
+    data["logging"]["path"] = ""
+    path = tmp_path / "config.yml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    Configuration.load_yml_file(str(path)).save()
+    saved = yaml.safe_load(path.read_text(encoding="utf-8"))
+    reloaded = Configuration.load_yml_file(str(path))
+
+    assert saved["prompt"]["default_org_categories"] == []
+    assert "default_user_categories" not in saved["prompt"]
+    postgres = reloaded.resources.databases.relational_db_confs["profile_storage"]
+    assert postgres.command_timeout is None
+    assert postgres.connect_timeout is None
+    assert reloaded.prompt.default_project_categories == []
+    assert saved["logging"]["path"] == ""
+    assert reloaded.logging.path is None
+    assert reloaded.logging.model_dump()["path"] is None
+
+
+def test_save_preserves_required_null_reranker_credentials(tmp_path):
+    data = _sample_config_data()
+    rerankers = data["resources"]["rerankers"]
+    rerankers["cohere_reranker_id"]["config"]["cohere_key"] = None
+    rerankers["aws_reranker_id"]["config"].update(
+        aws_access_key_id=None,
+        aws_secret_access_key=None,
+    )
+    path = tmp_path / "config.yml"
+
+    Configuration(**data).save(str(path))
+    reloaded = Configuration.load_yml_file(str(path)).resources.rerankers
+
+    assert reloaded.cohere["cohere_reranker_id"].cohere_key is None
+    bedrock = reloaded.amazon_bedrock["aws_reranker_id"]
+    assert bedrock.aws_access_key_id is None
+    assert bedrock.aws_secret_access_key is None
+
+
+def test_yaml_preserves_in_place_changes_to_default_containers():
+    data = _sample_config_data()
+    del data["prompt"]
+    conf = Configuration(**data)
+    conf.prompt.default_project_categories.clear()
+    fields = {
+        "instruction": "",
+        "nested": {"weights": [1, None, 0.5], "options": {}},
+        "stop": [],
+    }
+    bedrock = conf.resources.rerankers.amazon_bedrock["aws_reranker_id"]
+    bedrock.additional_model_request_fields.update(fields)
+
+    reloaded = Configuration(**yaml.safe_load(conf.to_yaml()))
+
+    assert reloaded.prompt.default_project_categories == []
+    reranker = reloaded.resources.rerankers.amazon_bedrock["aws_reranker_id"]
+    assert reranker.additional_model_request_fields == fields
+
+
 def test_save_raises_error_when_no_path():
     """Test that save() raises ValueError when no path is available."""
     config_path = find_config_file("episodic_memory_config.gpu.sample")
@@ -469,7 +532,7 @@ def test_disabled_semantic_memory_round_trips_through_yaml():
 
 
 def test_bare_disabled_semantic_memory_round_trips_through_yaml():
-    """The minimal {enabled: false} section survives the serializer's empty-value drop."""
+    """A disabled section does not acquire unset storage settings on save."""
     data = _sample_config_data()
     data["semantic_memory"] = {"enabled": False}
     conf = Configuration(**data)
