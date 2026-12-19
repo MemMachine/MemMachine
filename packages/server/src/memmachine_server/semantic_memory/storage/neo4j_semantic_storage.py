@@ -25,7 +25,7 @@ from neo4j.graph import Node as Neo4jNode
 from pydantic import InstanceOf
 
 from memmachine_server.common.data_types import FilterValue, PropertyValue
-from memmachine_server.common.errors import InvalidArgumentError
+from memmachine_server.common.errors import InvalidArgumentError, NotPreparedError
 from memmachine_server.common.filter.filter_parser import (
     And as FilterAnd,
 )
@@ -117,6 +117,10 @@ def _neo4j_query(text: str) -> Query:
     return Query(cast(LiteralString, text))
 
 
+_CONSTRAINT_NAMES = ("set_history_unique", "set_embedding_unique")
+"""The constraints `prepare` creates, by name."""
+
+
 class Neo4jSemanticStorage(SemanticStorage):
     """Concrete :class:`SemanticStorageBase` backed by Neo4j."""
 
@@ -166,7 +170,19 @@ class Neo4jSemanticStorage(SemanticStorage):
         await self._ensure_existing_set_labels()
         await self._drop_orphan_vector_indexes()
 
+    async def validate_prepared(self) -> None:
+        records, _, _ = await self._driver.execute_query(
+            _neo4j_query("SHOW CONSTRAINTS YIELD name RETURN name"),
+        )
+        missing = set(_CONSTRAINT_NAMES) - {record["name"] for record in records}
+        if missing:
+            raise NotPreparedError(
+                f"The Neo4j semantic memory constraints {', '.join(sorted(missing))} "
+                "are missing. Run `memmachine-server prepare`."
+            )
+
     async def startup(self) -> None:
+        await self.validate_prepared()
         await self._load_set_embedding_dimensions()
         await self._hydrate_vector_index_state()
 

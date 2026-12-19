@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from memmachine_server.common.errors import NotPreparedError
 from memmachine_server.common.sql import (
     enable_sqlite_explicit_begin,
 )
@@ -42,6 +43,20 @@ async def two_stores(
     finally:
         await first_engine.dispose()
         await second_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_database_without_the_fencing_counter_is_refused(
+    tmp_path: Path,
+) -> None:
+    async with two_stores(tmp_path / "locks.db") as (first, second):
+        async with first._engine.begin() as connection:
+            await connection.execute(text("DELETE FROM lease_lock_counter"))
+
+        with pytest.raises(NotPreparedError, match="fencing counter"):
+            await second.validate_prepared()
+        with pytest.raises(NotPreparedError, match="fencing counter"):
+            await second.startup()
 
 
 @pytest.mark.asyncio

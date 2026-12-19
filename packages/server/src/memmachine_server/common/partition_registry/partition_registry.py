@@ -241,8 +241,28 @@ class PartitionRegistry(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    async def validate_prepared(self) -> None:
+        """
+        Validate that what `prepare` creates is there, and is what the registry needs.
+
+        It changes nothing, and can be called without `startup`.
+
+        Raises:
+            NotPreparedError:
+                If a durable resource is missing, or is not what the registry
+                needs.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
     async def startup(self) -> None:
-        """Start the registry on the durable resources `prepare` created."""
+        """
+        Start the registry on the durable resources `prepare` created, creating none.
+
+        Raises:
+            NotPreparedError:
+                If `validate_prepared` refuses them.
+        """
         raise NotImplementedError
 
     async def reserve(self, partition_name: str) -> Reservation:

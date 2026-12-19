@@ -37,6 +37,7 @@ from memmachine_server.common.episode_store import (
 from memmachine_server.common.errors import (
     ConfigurationError,
     InvalidArgumentError,
+    NotPreparedReport,
     ResourceNotFoundError,
     ResourceNotReadyError,
     SessionAlreadyExistsError,
@@ -2167,3 +2168,20 @@ async def prepare_memmachine_partition_registry(
         tombstone_retention_seconds=session_manager.tombstone_retention_seconds,
     )
     await partition_registry.prepare()
+
+
+async def check_memmachine_partition_registry_prepared(
+    resource_manager: ResourceManagerImpl,
+    report: NotPreparedReport,
+) -> None:
+    """Validate the registry `prepare_memmachine_partition_registry` prepares, adding it to the report if it is not prepared."""
+    session_manager = resource_manager.config.session_manager
+    partition_registry = await resource_manager.build_partition_registry(
+        session_manager.database,
+        partition_namespace=_PARTITION_NAMESPACE,
+        tombstone_retention_seconds=session_manager.tombstone_retention_seconds,
+    )
+    await report.validate(
+        f"MemMachine's partition registry on '{session_manager.database}'",
+        partition_registry.validate_prepared(),
+    )

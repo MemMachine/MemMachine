@@ -20,7 +20,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from memmachine_server.common.sql import write_connection
+from memmachine_server.common.errors import NotPreparedError
+from memmachine_server.common.sql import validate_tables, write_connection
 
 _metadata = MetaData()
 _lease_lock = Table(
@@ -70,8 +71,21 @@ class SQLLeaseStore:
                 statement = pg_insert(_counter).values(**values)
             await conn.execute(statement.on_conflict_do_nothing(index_elements=["id"]))
 
+    async def validate_prepared(self) -> None:
+        """Validate that the lock and fencing counter tables, and the counter, exist."""
+        await validate_tables(self._engine, _metadata)
+        async with self._engine.connect() as conn:
+            counter = await conn.scalar(
+                select(_counter.c.value).where(_counter.c.id == 1)
+            )
+        if counter is None:
+            raise NotPreparedError(
+                f"The database {self._engine.url.database!r} is missing the lease "
+                "lock's fencing counter. Run `memmachine-server prepare`."
+            )
+
     async def startup(self) -> None:
-        pass
+        await self.validate_prepared()
 
     async def _lock_resource(
         self, conn: AsyncConnection, key: str, *, create: bool = False

@@ -71,12 +71,26 @@ class CommonResourceManager(Protocol):
         """Prepare the store of one name on a configured vector store."""
         raise NotImplementedError
 
+    async def validate_vector_store(
+        self,
+        vector_store_id: str,
+        *,
+        vector_store_name: str,
+        store_schema: VectorStoreSchema,
+    ) -> None:
+        """Validate the store of one name on a configured vector store, without starting it."""
+        raise NotImplementedError
+
     async def get_segment_store(self, name: str) -> SegmentStore:
         """Return the segment store by name."""
         raise NotImplementedError
 
     async def prepare_segment_store(self, name: str) -> None:
         """Prepare the segment store of the given name."""
+        raise NotImplementedError
+
+    async def validate_segment_store(self, name: str) -> None:
+        """Validate the segment store of the given name, without starting it."""
         raise NotImplementedError
 
     async def get_partition_registry(

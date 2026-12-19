@@ -53,8 +53,15 @@ registry](partition_registry.md),
   created afterward. A declared property's field name is its key, at most 32
   bytes, under `_p_`, within `proxy.maxNameLength` (255 unless configured).
 - **Preparation converges:** `prepare` creates the collection and its indexes
-  (named by their fields) only when missing. `startup` loads the collection,
-  a no-op when it is loaded already.
+  (named by their fields) only when missing.
+- **Validation** requires the collection with an index on its vector and on
+  each declared property; its `id`, `record_uuid`, and `partition_key` fields
+  as `prepare` defines them; the store's dimensions and metric, on the
+  `HNSW_SQ` index with the parameters `prepare` gives it; `_p_` fields that
+  are exactly the declared properties, by type, each nullable, and each string
+  field `max_varchar_length` bytes long; and partition key isolation.
+  `startup` validates, then loads the collection, a no-op when it is loaded
+  already.
 - **A delete raises unless Milvus accepted every key sent.** Milvus counts the
   primary keys a delete accepts, present or not (milvus-io/milvus#51566), and
   pymilvus's async client returns that count for a delete Milvus rejected, so

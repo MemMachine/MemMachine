@@ -34,6 +34,11 @@ registry](partition_registry.md),
 - **Preparation converges:** `prepare` creates the collection and each payload
   index under separate already-exists guards, so a preparation that failed
   between them is completed by the next. `startup` creates nothing.
+- **Validation** requires the collection, with the store's dimensions and
+  metric; payload indexes on exactly the declared properties, by type; a
+  tenant keyword index on the partition UUID; an HNSW graph built per
+  partition (`m` 0, `payload_m` 16); and strict mode refusing filters on
+  unindexed keys.
 - **Client:** `AsyncQdrantClient`, with `request_timeout_seconds` as its
   timeout.
 - **Oversized upserts are halved.** Qdrant's REST API refuses a request over
