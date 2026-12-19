@@ -139,6 +139,17 @@ def _sql_engine_kwargs(conf: SqlAlchemyConf) -> dict[str, Any]:
     return kwargs
 
 
+def _terminate_timed_out_asyncpg_connection(
+    _connection: DBAPIConnection,
+    entry: ConnectionPoolEntry,
+    error: BaseException | None,
+) -> None:
+    # asyncpg 0.31 waits for a cancellation reply before applying close's timeout.
+    # The pool has already discarded this connection, so skip the graceful close.
+    if isinstance(error, TimeoutError) and entry.driver_connection is not None:
+        entry.driver_connection.terminate()
+
+
 class _TimedCheckoutQueuePool(AsyncAdaptedQueuePool):
     """Asyncio queue pool that reports how long each checkout takes."""
 
@@ -465,6 +476,12 @@ class DatabaseManager:
                 else nullcontext()
             ):
                 engine = create_async_engine(conf.uri, **_sql_engine_kwargs(conf))
+            if conf.driver == "asyncpg":
+                event.listen(
+                    engine.sync_engine,
+                    "invalidate",
+                    _terminate_timed_out_asyncpg_connection,
+                )
             enable_sqlite_foreign_keys(engine)
             enable_sqlite_explicit_begin(engine)
             _report_sql_pool_metrics(

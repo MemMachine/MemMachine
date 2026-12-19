@@ -1396,3 +1396,64 @@ async def test_close_disposes_vector_store_engines_and_shuts_down_stores():
     assert builder.vector_store_sql_engines == {}
     mock_store_cls.return_value.shutdown.assert_awaited_once()
     mock_engine.dispose.assert_awaited()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pre_ping", [False, True])
+async def test_command_timeout_does_not_wait_for_postgres_recovery(pg_server, pre_ping):
+    import asyncio
+
+    forwarding = asyncio.Event()
+    forwarding.set()
+
+    async def relay(reader, writer):
+        try:
+            while data := await reader.read(65536):
+                await forwarding.wait()
+                writer.write(data)
+                await writer.drain()
+        except ConnectionError:
+            pass
+        finally:
+            writer.close()
+
+    async def proxy(reader, writer):
+        upstream, downstream = await asyncio.open_connection(
+            pg_server["host"], pg_server["port"]
+        )
+        await asyncio.gather(relay(reader, downstream), relay(upstream, writer))
+
+    async with await asyncio.start_server(proxy, "127.0.0.1", 0) as server:
+        conf = SqlAlchemyConf(
+            dialect="postgresql",
+            driver="asyncpg",
+            host="127.0.0.1",
+            port=server.sockets[0].getsockname()[1],
+            user=pg_server["user"],
+            password=SecretStr(pg_server["password"]),
+            db_name=pg_server["database"],
+            command_timeout=0.5,
+            pool_pre_ping=pre_ping,
+        )
+        manager = DatabaseManager(DatabasesConf(relational_db_confs={"semantic": conf}))
+        engine = await manager.async_get_sql_engine("semantic")
+        try:
+
+            async def query():
+                async with engine.connect() as connection:
+                    return await connection.scalar(text("SELECT 1"))
+
+            assert await query() == 1
+            forwarding.clear()
+            task = asyncio.create_task(query())
+            try:
+                done, _ = await asyncio.wait({task}, timeout=0.9)
+            finally:
+                forwarding.set()
+            with pytest.raises(TimeoutError):
+                await task
+            assert done, "the timed-out checkout waited for PostgreSQL to recover"
+            assert await query() == 1
+        finally:
+            await manager.close()
