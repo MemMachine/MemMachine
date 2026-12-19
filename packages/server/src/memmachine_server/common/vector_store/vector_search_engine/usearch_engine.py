@@ -80,7 +80,8 @@ class USearchVectorSearchEngine(VectorSearchEngine):
     def _sync_add(self, vectors: Mapping[int, Sequence[float]]) -> None:
         keys_array = np.array(list(vectors.keys()), dtype=np.int64)
         vectors_array = np.array(list(vectors.values()), dtype=np.float32)
-        self._index.add(keys_array, vectors_array)
+        # Parallel graph construction can miss even self-matches after bulk replay.
+        self._index.add(keys_array, vectors_array, threads=1)
 
     @override
     async def search(
