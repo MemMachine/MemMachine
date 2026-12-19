@@ -72,7 +72,12 @@ It does not validate:
 A 3 does not promise that `prepare` will change the answer. The pgvector
 semantic storage's tables come from Alembic migrations, and `prepare` applies
 only migrations the database has not recorded: if one of those tables is
-dropped afterwards, the check answers 3 before and after `prepare`.
+dropped afterwards, the check answers 3 before and after `prepare`. The same
+holds for a table or collection that exists with a shape other than the one
+this version defines, since `prepare` creates only what is missing. A SQLite
+vector store whose index directory is missing answers 3 even when it holds
+data: `prepare` then creates an empty directory, the check passes, and the
+lost indexes show only when a request fails to load one.
 
 It builds embedders and opens stores as `prepare` does, so it makes the same
 network calls, and on SQLite it creates a database file that is missing.
