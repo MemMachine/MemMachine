@@ -805,10 +805,11 @@ and the registered consumers are all the store's.
   find ingots and changes by incarnation alone; and the purge walks a
   partition's changes by number. On PostgreSQL 18, with one partition of
   250,000 changes among 200,000 partitions of one, the median of 15 runs was
-  at most 7.2 ms for a claim of 100 adds, 7.5 ms for a claim of 100
-  deletions, 2.0 ms for a read of 100 ingots, and 7.5 ms for the deletion of
+  at most 9.4 ms for a claim of 100 adds, 9.1 ms for a claim of 100
+  deletions, 2.4 ms for a read of 100 ingots, and 8.4 ms for the deletion of
   100 ingots, and the median of 5 runs at most 65 ms for a purge of 10,000
-  changes. That held in each of four states of the tables' statistics, never
+  changes, over three repetitions. That held in each of four states of the
+  tables' statistics, never
   analyzed, freshly analyzed, analyzed before the large partition arrived, and
   recording the tables empty while they held these rows, with plans made for
   each call's values and with generic plans.
