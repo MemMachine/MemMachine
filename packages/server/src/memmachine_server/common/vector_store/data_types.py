@@ -16,6 +16,7 @@ from pydantic import (
     ConfigDict,
     Field,
     FiniteFloat,
+    field_validator,
 )
 
 from memmachine_server.common.data_types import (
@@ -25,6 +26,13 @@ from memmachine_server.common.data_types import (
     PropertyValue,
     SimilarityMetric,
 )
+
+# Matched with fullmatch: `$` also matches before a trailing newline.
+_IDENTIFIER_RE = re.compile(r"[a-z0-9_]+")
+# Also sets SQLite catalog column widths; changing it alters declared DDL and
+# causes exact table validation to refuse existing prepared SQLite databases.
+IDENTIFIER_MAX_BYTES: Final[int] = 32
+"""Maximum length in UTF-8 bytes of a vector store identifier (store name or property key)."""
 
 
 def _coerce_property_types(value: object) -> object:
@@ -45,20 +53,26 @@ def _coerce_property_types(value: object) -> object:
     return resolved
 
 
-def _validate_property_keys[T](value: dict[str, T]) -> dict[str, T]:
-    for key in value:
+def _validate_property_keys(keys: Iterable[str]) -> None:
+    for key in keys:
         if not is_valid_identifier(key):
             raise ValueError(
                 f"Property key {key!r} must match [a-z0-9_]+ and be at most "
                 f"{IDENTIFIER_MAX_BYTES} bytes"
             )
+
+
+def _validate_indexed_property_keys(
+    value: dict[str, PropertyType],
+) -> dict[str, PropertyType]:
+    _validate_property_keys(value)
     return value
 
 
 IndexedProperties = Annotated[
     dict[str, PropertyType],
     BeforeValidator(_coerce_property_types),
-    AfterValidator(_validate_property_keys),
+    AfterValidator(_validate_indexed_property_keys),
 ]
 """
 The properties a store declares for every partition it holds: each key the
@@ -74,14 +88,6 @@ def validate_vector_store_name(name: str) -> None:
             f"Vector store name {name!r} must match [a-z0-9_]+ and be at most "
             f"{IDENTIFIER_MAX_BYTES} bytes."
         )
-
-
-# Matched with fullmatch: `$` also matches before a trailing newline.
-_IDENTIFIER_RE = re.compile(r"[a-z0-9_]+")
-# Also sets SQLite catalog column widths; changing it alters declared DDL and
-# causes exact table validation to refuse existing prepared SQLite databases.
-IDENTIFIER_MAX_BYTES: Final[int] = 32
-"""Maximum length in UTF-8 bytes of a vector store identifier (store name or property key)."""
 
 
 def is_valid_identifier(value: str) -> bool:
@@ -169,9 +175,15 @@ class Record(BaseModel):
 
     uuid: UUID
     vector: list[FiniteFloat]
-    properties: Annotated[
-        dict[str, PropertyValue], AfterValidator(_validate_property_keys)
-    ] = Field(default_factory=dict)
+    properties: dict[str, PropertyValue] = Field(default_factory=dict)
+
+    @field_validator("properties", mode="after")
+    @classmethod
+    def _validate_record_property_keys(
+        cls, value: dict[str, PropertyValue]
+    ) -> dict[str, PropertyValue]:
+        _validate_property_keys(value)
+        return value
 
     def __hash__(self) -> int:
         """Hash a record by its UID."""
