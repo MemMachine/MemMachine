@@ -622,7 +622,7 @@ and the registered consumers are all the store's.
 - **A change that no call can finish is MemMachine's defect.** The store
   accepts a change on what it carries, so a change that stays among the
   failures because no call can finish it is MemMachine's fault, however its
-  calls fail: most likely a defect of the consumer. It is as grave as an
+  calls fail, and most likely a defect of the consumer. It is as grave as an
   outage of what the consumer depends on. The aim is to remove such cases, not
   to serve a partition well while they pile up. So the design loses nothing,
   shows which change it is, and limits what it costs other partitions; it

@@ -2318,9 +2318,9 @@ async def _make_positions_due(
     Make each registered consumer's position of the kind due for the changes of it that the partition just accepted, creating the positions the partition lacks.
 
     A position the partition lacks starts after `previous_seq`, the
-    partition's latest number before those changes: a consumer without one is
-    owed no earlier change of the kind. A position comes due as soon as its
-    line of next changes may start a call.
+    partition's latest number before those changes, because a consumer without
+    one is owed no earlier change of the kind. A position comes due as soon as
+    its line of next changes may start a call.
     """
     dialect_name = settings.dialect_name
     now = _now(dialect_name)
@@ -2383,11 +2383,11 @@ async def _set_aside(
     """
     Set aside, for the consumer, the partition's changes of the kind that `changes` selects, each with a retry due now.
 
-    A second pass takes over the failure of its tombstone's first pass: the
-    failure counts one more attempt and keeps its wait. A change that has a
-    failure of the pass keeps it as it is. A change the partition no longer
-    holds is not set aside. The partition's turn keeps a change from being
-    deleted between the read and the write.
+    A second pass takes over the failure of its tombstone's first pass, which
+    counts one more attempt and keeps its wait. A change that has a failure of
+    the pass keeps it as it is. A change the partition no longer holds is not
+    set aside. The partition's turn keeps a change from being deleted between
+    the read and the write.
     """
     dialect_insert = sqlite_insert if dialect_name == "sqlite" else postgresql_insert
     statement = dialect_insert(FailureRow).from_select(
