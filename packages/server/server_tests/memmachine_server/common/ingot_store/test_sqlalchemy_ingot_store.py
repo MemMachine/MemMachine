@@ -370,6 +370,16 @@ async def test_an_add_under_a_live_uuid_is_refused_whole(sqlalchemy_engine):
     assert raised.value.ingot_uuids == {existing.ingot_uuid}
     assert await _count(store, ChangeRow) == 1
     assert await _claim_all_adds(store, "memory") == [record]
+    # The refused add took no number.
+    [later] = await partition.add([other])
+    async with store._engine.connect() as connection:
+        assert (
+            await connection.execute(
+                select(ChangeRow.seq).where(
+                    ChangeRow.incarnation_uuid == later.incarnation_uuid
+                )
+            )
+        ).scalar_one() == 2
 
 
 @pytest.mark.asyncio

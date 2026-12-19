@@ -681,73 +681,103 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
         if not ingots:
             return []
         encoded_properties = self._check_add_request(ingots)
-
-        incarnation_uuids = {ingot.ingot_uuid: uuid4() for ingot in ingots}
         try:
-            async with (
-                self._tracker("add"),
-                write_connection(self._engine) as connection,
-            ):
-                # Taking the numbers takes the partition's turn.
-                larger = func.max if self._is_sqlite else func.greatest
-                last_seq = (
-                    await connection.execute(
-                        update(PartitionRow)
-                        .where(PartitionRow.partition_uuid == self._partition_uuid)
-                        .values(
-                            last_add_seq=larger(
-                                PartitionRow.last_add_seq,
-                                PartitionRow.last_delete_seq,
-                                type_=BigInteger(),
-                            )
-                            + len(ingots)
+            return await self._add(ingots, encoded_properties, refuse_live_uuids=False)
+        except IntegrityError:
+            # A live ingot held one of the UUIDs when the add wrote its
+            # ingots. The add runs once more and looks for such UUIDs in its
+            # turn, where no deletion comes between the look and the write.
+            return await self._add(ingots, encoded_properties, refuse_live_uuids=True)
+
+    async def _add(
+        self,
+        ingots: list[Ingot],
+        encoded_properties: list[dict[str, dict[str, bool | int | float | str]]],
+        *,
+        refuse_live_uuids: bool,
+    ) -> list[IngotRecord]:
+        """
+        Accept the ingots in one transaction; with `refuse_live_uuids`, raise IngotAlreadyExistsError for the UUIDs that live ingots hold, before any write of an ingot.
+
+        Without it, a UUID that a live ingot holds fails the transaction with
+        the database's error, and an add of other UUIDs runs no statement to
+        look for one.
+        """
+        incarnation_uuids = {ingot.ingot_uuid: uuid4() for ingot in ingots}
+        async with (
+            self._tracker("add"),
+            write_connection(self._engine) as connection,
+        ):
+            # Taking the numbers takes the partition's turn.
+            larger = func.max if self._is_sqlite else func.greatest
+            last_seq = (
+                await connection.execute(
+                    update(PartitionRow)
+                    .where(PartitionRow.partition_uuid == self._partition_uuid)
+                    .values(
+                        last_add_seq=larger(
+                            PartitionRow.last_add_seq,
+                            PartitionRow.last_delete_seq,
+                            type_=BigInteger(),
                         )
-                        .returning(PartitionRow.last_add_seq)
+                        + len(ingots)
                     )
-                ).scalar_one_or_none()
-                if last_seq is None:
-                    raise PartitionDroppedError(self._partition_uuid)
-                first_seq = last_seq - len(ingots) + 1
-                await connection.execute(
-                    insert(ChangeRow).values(changed_at=_clock(self._dialect_name)),
-                    [
-                        {
-                            "partition_uuid": self._partition_uuid,
-                            "seq": first_seq + i,
-                            "kind": _ADD,
-                            "incarnation_uuid": incarnation_uuids[ingot.ingot_uuid],
-                        }
-                        for i, ingot in enumerate(ingots)
-                    ],
+                    .returning(PartitionRow.last_add_seq)
                 )
-                await connection.execute(
-                    insert(IngotRow),
-                    [
-                        {
-                            "incarnation_uuid": incarnation_uuids[ingot.ingot_uuid],
-                            "partition_uuid": self._partition_uuid,
-                            "ingot_uuid": ingot.ingot_uuid,
-                            "content_kind": ingot.content_kind,
-                            "content": ingot.content,
-                            "properties": encoded_properties[i],
-                        }
-                        for i, ingot in enumerate(ingots)
-                    ],
+            ).scalar_one_or_none()
+            if last_seq is None:
+                raise PartitionDroppedError(self._partition_uuid)
+            if refuse_live_uuids:
+                existing = set(
+                    (
+                        await connection.execute(
+                            _restrict_to_keys(
+                                select(IngotRow.ingot_uuid).where(
+                                    IngotRow.partition_uuid == self._partition_uuid
+                                ),
+                                IngotRow.ingot_uuid,
+                                set(incarnation_uuids),
+                                is_sqlite=self._is_sqlite,
+                            )
+                        )
+                    ).scalars()
                 )
-                await _make_positions_due(
-                    connection,
-                    self._settings,
-                    self._partition_uuid,
-                    _ADD,
-                    previous_seq=first_seq - 1,
-                )
-        except IntegrityError as err:
-            existing = await self._live_ingot_uuids(
-                ingot.ingot_uuid for ingot in ingots
+                if existing:
+                    raise IngotAlreadyExistsError(existing)
+            first_seq = last_seq - len(ingots) + 1
+            await connection.execute(
+                insert(ChangeRow).values(changed_at=_clock(self._dialect_name)),
+                [
+                    {
+                        "partition_uuid": self._partition_uuid,
+                        "seq": first_seq + i,
+                        "kind": _ADD,
+                        "incarnation_uuid": incarnation_uuids[ingot.ingot_uuid],
+                    }
+                    for i, ingot in enumerate(ingots)
+                ],
             )
-            if existing:
-                raise IngotAlreadyExistsError(existing) from err
-            raise
+            await connection.execute(
+                insert(IngotRow),
+                [
+                    {
+                        "incarnation_uuid": incarnation_uuids[ingot.ingot_uuid],
+                        "partition_uuid": self._partition_uuid,
+                        "ingot_uuid": ingot.ingot_uuid,
+                        "content_kind": ingot.content_kind,
+                        "content": ingot.content,
+                        "properties": encoded_properties[i],
+                    }
+                    for i, ingot in enumerate(ingots)
+                ],
+            )
+            await _make_positions_due(
+                connection,
+                self._settings,
+                self._partition_uuid,
+                _ADD,
+                previous_seq=first_seq - 1,
+            )
 
         return [
             IngotRecord(
@@ -787,21 +817,6 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
                 unit="bytes", requested=sum(sizes), maximum=self._max_request_bytes
             )
         return encoded_properties
-
-    async def _live_ingot_uuids(self, ingot_uuids: Iterable[UUID]) -> set[UUID]:
-        """Which of the UUIDs live ingots of the partition hold."""
-        async with self._engine.connect() as connection:
-            rows = await connection.execute(
-                _restrict_to_keys(
-                    select(IngotRow.ingot_uuid).where(
-                        IngotRow.partition_uuid == self._partition_uuid
-                    ),
-                    IngotRow.ingot_uuid,
-                    set(ingot_uuids),
-                    is_sqlite=self._is_sqlite,
-                )
-            )
-            return set(rows.scalars())
 
     @override
     async def delete(self, ingot_uuids: Iterable[UUID]) -> None:
