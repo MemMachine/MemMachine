@@ -591,6 +591,11 @@ class EventMemoryPartition:
             )
 
     @property
+    def max_vector_search_limit(self) -> int | None:
+        """Largest candidate window supported by the vector store, if known."""
+        return self._vector_store_partition.max_query_limit
+
+    @property
     def similarity_metric(self) -> SimilarityMetric:
         """Similarity metric by which the vector search scores matches."""
         return self._similarity_metric
