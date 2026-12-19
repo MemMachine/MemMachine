@@ -1399,6 +1399,32 @@ async def test_a_line_starts_calls_no_faster_than_its_rate(sqlalchemy_engine):
 
 
 @pytest.mark.asyncio
+async def test_with_every_retry_slot_taken_a_position_is_due_when_a_failure_is(
+    sqlalchemy_engine,
+):
+    store = await _store(
+        sqlalchemy_engine, max_retries_in_flight=1, first_retry_wait_seconds=1000
+    )
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    await partition.add([_ingot() for _ in range(2)])
+    batch = await _claim_adds(store, "memory")
+    await batch.fail(batch.attempts)
+    # One failure waits out its first wait, and the retry of the other holds
+    # the one slot under a lease that ends before that wait.
+    waiting = await _claim_adds(store, "memory")
+    await waiting.fail(waiting.attempts)
+    await _claim_adds(store, "memory")
+
+    async with store._engine.connect() as connection:
+        due = (await connection.execute(select(PositionRow.claimable_at))).scalar_one()
+        next_failure = (
+            await connection.execute(select(func.min(FailureRow.claimable_at)))
+        ).scalar_one()
+    assert due == next_failure
+
+
+@pytest.mark.asyncio
 async def test_a_lines_interval_counts_fractions_of_a_second(sqlalchemy_engine):
     store = await _store(sqlalchemy_engine, highest_calls_per_minute=7)
     await store.register_consumer("memory")
