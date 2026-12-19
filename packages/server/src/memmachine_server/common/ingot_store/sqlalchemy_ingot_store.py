@@ -148,8 +148,10 @@ class PartitionRow(BaseIngotStore):
     __tablename__ = "ingot_store_pt"
 
     partition_uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
-    # The numbers of the partition's latest add and of its latest deletion,
-    # each 0 before its first. Each change takes the number after the larger.
+    # The partition numbers its changes of both kinds in one sequence. These
+    # hold the numbers of its latest add and of its latest deletion in it,
+    # each 0 before its first, and each change takes the number after the
+    # larger of the two.
     last_add_seq: MappedColumn[int] = mapped_column(
         BigInteger, nullable=False, default=0
     )

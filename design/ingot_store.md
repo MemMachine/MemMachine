@@ -444,7 +444,7 @@ its purge deletes them.
 | Column | Type | Role |
 |---|---|---|
 | `partition_uuid` | UUID, primary key | The partition. A turn updates the row, which locks it. Its positions reference it and cascade from it. |
-| `last_add_seq`, `last_delete_seq` | integer, integer | The numbers of the partition's latest add and of its latest deletion, each 0 before its first. Each change takes the number after the larger. |
+| `last_add_seq`, `last_delete_seq` | integer, integer | The partition numbers its changes of both kinds in one sequence. These hold the numbers of its latest add and of its latest deletion in it, each 0 before its first, and each change takes the number after the larger of the two. |
 | `changes_purged_through` | integer, nullable | How far the purge's walk got. |
 | `last_claim` | integer | The number of the partition's latest claim, 0 before its first. Each claim, of any consumer, takes the next. |
 
@@ -572,7 +572,9 @@ and the registered consumers are all the store's.
   number order.
 - **The number of a partition's latest add, and of its latest deletion, is on
   the partition's row.** The number is the same for every consumer, and the
-  kinds are fixed, so two columns of the partition's row hold it once. A
+  kinds are fixed, so two columns of the partition's row hold it once. Both
+  are numbers of the partition's one sequence, in which a change of either
+  kind takes the number after the larger of the two. A
   position holds its consumer's progress alone. Every transaction that reads
   the number has taken the partition's turn, which updates that row.
 - **Adds and deletions have positions of their own.** A consumer's adds and
