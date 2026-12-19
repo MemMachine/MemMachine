@@ -616,3 +616,56 @@ async def test_unset_and_resolved_settings_reach_exactly_the_required_stores(
         # still the ones reached.
         assert isinstance(add_refusal, refusal)
         assert isinstance(search_refusal, refusal)
+
+
+@pytest.mark.asyncio
+async def test_startup_purges_a_previous_servers_event_memory_tombstone(
+    tmp_path: Path,
+) -> None:
+    configuration = _configuration(
+        tmp_path,
+        backend="event",
+        long_term_memory_enabled=True,
+        semantic_enabled=False,
+        storage_backend=SemanticMemoryStorageBackend.VECTOR_STORE,
+    )
+    _skip_if_sqlite_cannot_load_the_vector_extension(configuration)
+    await _prepare(configuration)
+    previous = _resource_manager(configuration)
+    try:
+        registry = await previous.build_partition_registry(
+            "db_registry",
+            partition_namespace="event_memory",
+            tombstone_retention_seconds=1,
+        )
+        await registry.startup()
+        await (await registry.reserve("deleted")).confirm()
+        await registry.unregister("deleted")
+        with contextlib.closing(sqlite3.connect(tmp_path / "db_registry.db")) as db:
+            db.execute(
+                "UPDATE partition_registry_gc SET enqueued_at = '2000-01-01 00:00:00'"
+            )
+            db.commit()
+        claim = await registry.claim_tombstone()
+        assert claim is not None
+        await claim.fail(RuntimeError("vector store unavailable"))
+    finally:
+        await previous.close()
+
+    with contextlib.closing(sqlite3.connect(tmp_path / "db_registry.db")) as db:
+        db.execute(
+            "UPDATE partition_registry_gc SET claimable_at = '2000-01-01 00:00:00'"
+        )
+        db.commit()
+        count = "SELECT COUNT(*) FROM partition_registry_gc"
+        assert db.execute(count).fetchone() == (1,)
+        resources = _resource_manager(configuration)
+        try:
+            await MemMachine(configuration, resources).start()
+            for _ in range(50):
+                if db.execute(count).fetchone() == (0,):
+                    return
+                await asyncio.sleep(0.1)
+            pytest.fail("Event memory tombstone still queued after startup")
+        finally:
+            await resources.close()
