@@ -605,12 +605,17 @@ async def test_a_claim_takes_up_to_its_limit_of_the_partition_that_came_due_firs
     assert second.records == newer_records
     assert third.partition_uuid == older_uuid
     assert third.records == older_records[2:]
+    with pytest.raises(ValueError, match="at least 1"):
+        await third.renew(lease_seconds=0)
     await third.complete(third.attempts)
     assert await _adds(store, "memory") is None
-    with pytest.raises(ValueError, match="at least 1"):
-        await _adds(store, "memory", limit=0)
-    with pytest.raises(ValueError, match="at least 1"):
-        await _deletes(store, "memory", limit=0)
+    for claim in (store.claim_add_jobs, store.claim_delete_jobs):
+        with pytest.raises(ValueError, match="at least 1"):
+            await claim("memory", limit=0, lease_seconds=LEASE_SECONDS)
+        with pytest.raises(ValueError, match="at least 1"):
+            await claim("memory", limit=1, lease_seconds=0)
+        with pytest.raises(ValueError, match="Consumer name"):
+            await claim("\x00", limit=1, lease_seconds=LEASE_SECONDS)
 
 
 @pytest.mark.asyncio

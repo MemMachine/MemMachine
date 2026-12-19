@@ -6,7 +6,7 @@ from uuid import UUID
 
 from memmachine_server.common.metrics_factory import OperationTracker
 
-from .data_types import JobClaimStaleError
+from .data_types import JobClaimStaleError, validate_consumer_name
 from .ingot_consumer import IngotConsumer
 from .ingot_store import IngotStore, JobBatch
 
@@ -40,7 +40,19 @@ class IngotJobRunner:
         lease_seconds: int,
         tracker: OperationTracker,
     ) -> None:
-        """Initialize with the store, the name the consumer is registered under, the consumer, the most jobs a batch takes, the lease each batch holds its jobs for, and the tracker that times the runs."""
+        """
+        Initialize with the store, the name the consumer is registered under, the consumer, the most jobs a batch takes, the lease each batch holds its jobs for, and the tracker that times the runs.
+
+        Raises:
+            ValueError:
+                If the consumer name is invalid, or `batch_size` or
+                `lease_seconds` is less than 1.
+        """
+        validate_consumer_name(consumer_name)
+        if batch_size < 1:
+            raise ValueError(f"Batch size {batch_size} must be at least 1")
+        if lease_seconds < 1:
+            raise ValueError(f"Lease of {lease_seconds} seconds must be at least 1")
         self._ingot_store = ingot_store
         self._consumer_name = consumer_name
         self._consumer = consumer

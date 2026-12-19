@@ -1207,8 +1207,11 @@ class SQLAlchemyIngotStore(IngotStore):
         self, consumer_name: str, kind: str, *, limit: int, lease_seconds: int
     ) -> "tuple[_Claim, _Taken] | None":
         """Claim the consumer's work of the kind that came due first, or None if none is claimable."""
+        validate_consumer_name(consumer_name)
         if limit < 1:
             raise ValueError(f"Claim limit {limit} must be at least 1")
+        if lease_seconds < 1:
+            raise ValueError(f"Lease of {lease_seconds} seconds must be at least 1")
         # Each round takes the position that came due first. A round whose
         # position has nothing to deliver sets when it next comes due, and the
         # next round takes the position due after it.
@@ -1355,6 +1358,8 @@ class _Claim:
 
     async def renew(self, *, lease_seconds: int) -> set[UUID]:
         """Extend the claim's lease; return the incarnations it still holds, and for adds only those whose ingots are live."""
+        if lease_seconds < 1:
+            raise ValueError(f"Lease of {lease_seconds} seconds must be at least 1")
         settings = self.settings
         dialect_name = settings.dialect_name
         async with (

@@ -52,11 +52,15 @@ class JobBatch(ABC):
 
         Args:
             lease_seconds (int):
-                Seconds from now the batch holds its jobs.
+                Seconds from now the batch holds its jobs, at least 1.
 
         Returns:
             set[UUID]:
                 The incarnations of the jobs the batch still holds.
+
+        Raises:
+            ValueError:
+                If `lease_seconds` is less than 1.
         """
         raise NotImplementedError
 
@@ -402,7 +406,7 @@ class IngotStore(PartitionedStore):
             limit (int):
                 The most jobs the claim takes, at least 1.
             lease_seconds (int):
-                Seconds the claim holds its jobs.
+                Seconds the claim holds its jobs, at least 1.
 
         Returns:
             AddJobBatch | None:
@@ -411,7 +415,8 @@ class IngotStore(PartitionedStore):
 
         Raises:
             ValueError:
-                If `limit` is less than 1.
+                If the consumer name is invalid, or `limit` or `lease_seconds`
+                is less than 1.
         """
         raise NotImplementedError
 
@@ -435,7 +440,7 @@ class IngotStore(PartitionedStore):
             limit (int):
                 The most jobs the claim takes, at least 1.
             lease_seconds (int):
-                Seconds the claim holds its jobs.
+                Seconds the claim holds its jobs, at least 1.
 
         Returns:
             DeleteJobBatch | None:
@@ -444,7 +449,8 @@ class IngotStore(PartitionedStore):
 
         Raises:
             ValueError:
-                If `limit` is less than 1.
+                If the consumer name is invalid, or `limit` or `lease_seconds`
+                is less than 1.
         """
         raise NotImplementedError
 

@@ -320,6 +320,27 @@ async def test_a_failing_kind_of_job_leaves_the_other_running(sqlalchemy_engine)
 
 
 @pytest.mark.asyncio
+async def test_a_runner_is_built_with_a_valid_name_batch_size_and_lease(
+    sqlalchemy_engine,
+):
+    store, _, consumer, _ = await _setup(sqlalchemy_engine)
+    tracker = OperationTracker(None, prefix="test")
+
+    with pytest.raises(ValueError, match="Consumer name"):
+        IngotJobRunner(
+            store, "", consumer, batch_size=10, lease_seconds=300, tracker=tracker
+        )
+    with pytest.raises(ValueError, match="at least 1"):
+        IngotJobRunner(
+            store, "memory", consumer, batch_size=0, lease_seconds=300, tracker=tracker
+        )
+    with pytest.raises(ValueError, match="at least 1"):
+        IngotJobRunner(
+            store, "memory", consumer, batch_size=10, lease_seconds=0, tracker=tracker
+        )
+
+
+@pytest.mark.asyncio
 async def test_a_runner_may_have_many_runs_at_once(sqlalchemy_engine):
     store, partition, consumer, runner = await _setup(sqlalchemy_engine)
     records = await partition.add([_ingot() for _ in range(30)])
