@@ -72,7 +72,10 @@ resources:
 # Each semantic memory backend these containers can serve, with a table its
 # storage needs and whether `prepare` creates that table again once it is
 # dropped. The pgvector backend's tables come from Alembic migrations, which
-# have nothing to apply to a database already at their head.
+# have nothing to apply to a database already at their head. The vector store
+# backend's table is one no foreign key refers to: dropping a referenced table
+# with CASCADE also drops the key on the table referring to it, which
+# `prepare` does not add back to a table that exists.
 _POSTGRES_SEMANTIC_STORAGE = {
     "vector_store": (
         (
@@ -81,7 +84,7 @@ _POSTGRES_SEMANTIC_STORAGE = {
             "  vector_collection: qdrant_vectors\n"
             "  vector_dimensions: 1536\n"
         ),
-        "vector_semantic_feature",
+        "vector_semantic_citations",
         True,
     ),
     "pgvector": (
