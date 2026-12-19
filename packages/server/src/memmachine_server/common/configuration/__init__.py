@@ -50,6 +50,56 @@ YamlValue = dict[str, "YamlValue"] | list["YamlValue"] | str | int | float | boo
 
 logger = logging.getLogger(__name__)
 
+
+def _warn_unknown_config_fields(
+    data: dict[str, YamlValue], model: BaseModel, path: str = ""
+) -> None:
+    """Report ignored YAML keys against the models selected during validation."""
+    if isinstance(
+        model, (DatabasesConf, EmbeddersConf, LanguageModelsConf, RerankersConf)
+    ):
+        _warn_unknown_resource_fields(data, model, path)
+        return
+
+    for key, value in data.items():
+        field_path = f"{path}.{key}" if path else key
+        if key not in type(model).model_fields:
+            logger.warning("Unknown configuration field '%s' is ignored", field_path)
+            continue
+        field_value = getattr(model, key)
+        if isinstance(value, dict) and isinstance(field_value, BaseModel):
+            _warn_unknown_config_fields(value, field_value, field_path)
+
+
+def _warn_unknown_resource_fields(
+    data: dict[str, YamlValue],
+    model: DatabasesConf | EmbeddersConf | LanguageModelsConf | RerankersConf,
+    path: str,
+) -> None:
+    """Match YAML resource IDs to their parsed provider configuration models."""
+    # Resource parsers group configurations by provider, while YAML keys them by ID.
+    configurations: dict[str, BaseModel] = {
+        resource_id: configuration
+        for field_name in type(model).model_fields
+        for resource_id, configuration in getattr(model, field_name).items()
+    }
+    for resource_id, definition in data.items():
+        if not isinstance(definition, dict):
+            continue
+        resource_path = f"{path}.{resource_id}"
+        for key in definition:
+            if key not in {"provider", "config"}:
+                logger.warning(
+                    "Unknown configuration field '%s' is ignored",
+                    f"{resource_path}.{key}",
+                )
+        config_data = definition.get("config")
+        if isinstance(config_data, dict):
+            _warn_unknown_config_fields(
+                config_data, configurations[resource_id], f"{resource_path}.config"
+            )
+
+
 # The floor of event memory's tombstone retention on a remote vector store: a
 # write in flight when its partition is deleted lands within its client's
 # request timeout plus the server's delay, so the floor is the request
@@ -896,5 +946,6 @@ class Configuration(BaseModel):
         mapping_config = cast(dict[str, Any], yaml_config)
 
         config = Configuration(**mapping_config)
+        _warn_unknown_config_fields(yaml_config, config)
         config._config_file_path = config_file
         return config
