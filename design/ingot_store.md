@@ -344,13 +344,14 @@ rate.
 `retry_now` makes each of a consumer's failures due at once, for use once
 what failed them is put right. It changes when failures are due and nothing
 else: a failure that fails again waits as long as it would have, and each
-line still starts calls no faster than its rate. A failure whose retry is
-running is due when that retry's lease ends, and if the retry fails, at once,
-with its waits starting over. The call visits each failure once: the
-partitions that hold failures of the consumer in the order of their UUIDs,
-and within each, the failures of each kind in number order up to the
-partition's latest number as the call found it, a bounded count in each
-transaction. `retry_partition_now` does the same for one partition.
+line still starts calls no faster than its rate. A failure whose retry holds
+it under a lease that has not ended is due when that lease ends, and if the
+retry fails, at once, with its waits starting over. A failure that is due
+already keeps its due time, and the call returns how many it made due sooner.
+The call visits each failure once: the partitions that hold failures of the
+consumer in the order of their UUIDs, and within each, the failures of each
+kind in number order up to the number of the partition's latest change of the
+kind as the call found it, a bounded count in each transaction. `retry_partition_now` does the same for one partition.
 
 Changes may be delivered more than once, so each call is safe to repeat: work
 the consumer already holds is a success. Calls for adds, and calls for

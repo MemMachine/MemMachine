@@ -959,6 +959,8 @@ async def test_retry_now_leaves_a_running_retry_to_its_claim_and_starts_its_wait
     assert running.attempts == {record.incarnation_uuid: 4}
 
     assert await store.retry_now("memory") == 1
+    # A second call finds it as the first left it.
+    assert await store.retry_now("memory") == 0
 
     # The claim still holds the job.
     assert await _adds(store, "memory") is None
@@ -971,6 +973,62 @@ async def test_retry_now_leaves_a_running_retry_to_its_claim_and_starts_its_wait
     await retry.fail(retry.attempts)
     assert await _retry_wait(store) == 5
     assert await _adds(store, "memory") is None
+
+
+@pytest.mark.asyncio
+async def test_retry_now_keeps_the_wait_of_a_retry_whose_lease_has_passed(
+    sqlalchemy_engine,
+):
+    store = await _store(
+        sqlalchemy_engine, first_retry_wait_seconds=5, retry_wait_growth=2.0
+    )
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    [record] = await partition.add([_ingot()])
+    batch = await _claim_adds(store, "memory")
+    await batch.fail(batch.attempts)
+    # A retry whose worker died: its lease has passed, and its wait has not.
+    await _claim_adds(store, "memory")
+    await _end_leases(store)
+    assert await _adds(store, "memory") is None
+
+    assert await store.retry_now("memory") == 1
+    assert await _retry_wait(store) == 5
+    assert await store.retry_now("memory") == 0
+
+    # The retry that follows lengthens the wait it kept.
+    retry = await _claim_adds(store, "memory")
+    assert retry.attempts == {record.incarnation_uuid: 3}
+    assert await _retry_wait(store) == 10
+
+
+@pytest.mark.asyncio
+async def test_retry_now_leaves_a_failure_that_is_due_as_it_is(sqlalchemy_engine):
+    store = await _store(sqlalchemy_engine)
+    await store.register_consumer("memory")
+    _, partition = await _partition(store)
+    await partition.add([_ingot()])
+    batch = await _claim_adds(store, "memory")
+    await batch.fail(batch.attempts)
+    # A retry whose worker died, with its lease and its wait both passed.
+    await _claim_adds(store, "memory")
+    await _make_claimable(store)
+
+    async def due_times() -> tuple:
+        async with store._engine.connect() as connection:
+            return (
+                (
+                    await connection.execute(select(FailureRow.claimable_at))
+                ).scalar_one(),
+                (
+                    await connection.execute(select(PositionRow.claimable_at))
+                ).scalar_one(),
+            )
+
+    before = await due_times()
+    assert await store.retry_now("memory") == 0
+    # Neither the failure nor its position loses its place among those due.
+    assert await due_times() == before
 
 
 @pytest.mark.asyncio

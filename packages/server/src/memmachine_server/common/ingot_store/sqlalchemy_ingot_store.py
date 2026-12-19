@@ -1126,23 +1126,27 @@ class SQLAlchemyIngotStore(IngotStore):
         Make the consumer's failures in one partition due; return how many it changed.
 
         Each kind's failures are walked once in number order, up to the
-        partition's latest number as the walk found it, a bounded count in
-        each transaction. So the walk ends whatever fails or is set aside
-        meanwhile: a failure it has passed is not visited again, and a change
-        accepted later has a number past the walk's end.
+        number of the partition's latest change of the kind as the walk found
+        it, a bounded count in each transaction. So the walk ends whatever
+        fails or is set aside meanwhile, because a failure it has passed is
+        not visited again, and a change accepted later has a number past the
+        walk's end.
         """
         made_due = 0
-        through: int | None = None
+        through: dict[str, int] | None = None
         for kind in (_ADD, _DELETE):
             after = 0
-            while through is None or after < through:
+            while through is None or after < through[kind]:
                 async with write_connection(self._engine) as connection:
                     turn = await _take_turn(connection, partition_uuid)
                     if turn is None:
                         # A dropped partition has no row, and no failures.
                         return made_due
                     if through is None:
-                        through = max(turn.last_add_seq, turn.last_delete_seq)
+                        through = {
+                            _ADD: turn.last_add_seq,
+                            _DELETE: turn.last_delete_seq,
+                        }
                     after, changed = await _make_failures_due(
                         connection,
                         self._claim_settings,
@@ -1150,7 +1154,7 @@ class SQLAlchemyIngotStore(IngotStore):
                         partition_uuid,
                         kind,
                         after=after,
-                        through=through,
+                        through=through[kind],
                         limit=self._retry_now_max_rows,
                     )
                     made_due += changed
@@ -2088,10 +2092,12 @@ async def _make_failures_due(
     """
     Make due up to `limit` of a position's failures numbered past `after` and at most `through`, in number order; return the number the step reached and how many failures it changed.
 
-    A failure under no claim is due now, with its wait as it was. A failure
-    under an open claim is due when the claim's lease ends, and its wait is
-    none: if the claim's call fails, the failure is due at once and its waits
-    start over, instead of the call's end setting the wait it had.
+    A failure whose retry holds it under a lease that has not ended is due
+    when the lease ends, and its wait is none, so that if the retry's call
+    fails, the failure is due at once and its waits start over, instead of
+    the call's end setting the wait it had. Every other failure is due now,
+    with its wait as it was. A failure that is so already is left as it is and
+    is not counted, and the position keeps its due time if none changed.
     """
     dialect_name = settings.dialect_name
     now = _now(dialect_name)
@@ -2109,26 +2115,33 @@ async def _make_failures_due(
     ).scalar_one_or_none()
     if reached is None:
         reached = through
+    leased = FailureRow.leased_until > now
     changed = await connection.execute(
         update(FailureRow)
         .where(
             of_position,
             FailureRow.seq > after,
             FailureRow.seq <= reached,
-            # A failure that is due already, under no claim, needs nothing.
-            (FailureRow.claim_number.is_not(None)) | (FailureRow.claimable_at > now),
+            case(
+                (
+                    leased,
+                    (FailureRow.claimable_at > FailureRow.leased_until)
+                    | (FailureRow.retry_wait_seconds > 0),
+                ),
+                else_=FailureRow.claimable_at > now,
+            ),
         )
         .values(
-            claimable_at=_latest_present(dialect_name, now, FailureRow.leased_until),
-            retry_wait_seconds=case(
-                (FailureRow.claim_number.is_(None), FailureRow.retry_wait_seconds),
-                else_=0,
-            ),
+            claimable_at=case((leased, FailureRow.leased_until), else_=now),
+            retry_wait_seconds=case((leased, 0), else_=FailureRow.retry_wait_seconds),
         )
         .returning(literal(1))
     )
     count = len(changed.all())
-    await _schedule_position(connection, settings, consumer_name, partition_uuid, kind)
+    if count:
+        await _schedule_position(
+            connection, settings, consumer_name, partition_uuid, kind
+        )
     return reached, count
 
 
