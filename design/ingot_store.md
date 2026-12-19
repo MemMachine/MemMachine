@@ -692,26 +692,32 @@ and the registered consumers are all the store's.
   settle near what a service can take instead of overshooting, as TCP's
   congestion control does. The rate is the least time between the starts of
   calls, so it needs no measure of how long a call takes. In a simulation of
-  300 partitions with 0.8 changes a second each, one in 50 a deletion, with one
-  position for both kinds, 400 runs at once, half of them for each line, and
-  failed calls of one second:
+  300 partitions with 0.8 changes a second each, one in 50 a deletion, with
+  400 runs of add jobs and 20 of delete jobs at once, and failed calls of one
+  second:
 
   | | With the rate, at the store's defaults | Without it |
   |---|---|---|
-  | Every call fails for 5 hours: failed calls | 185,000 | 7,100,000 |
-  | The same: until every change is done, once calls succeed again | 6.0 to 6.1 minutes | 1.9 hours |
-  | For an hour, calls past the first 100 of each second fail: 99th percentile of the adds' wait | 23 to 26 seconds | 55 minutes |
+  | Every call fails for 5 hours: failed calls | 368,000 | 7,600,000 |
+  | The same: changes set aside | 206,000 | 4,400,000 |
+  | The same: until every change from before is done, once calls succeed again | 4.8 minutes | 1.0 to 1.1 hours |
+  | For two hours, calls for adds past the first 100 of each second fail: 99th percentile of the adds' wait | 3.9 to 4.3 minutes | 1.4 hours |
 
-  (Three simulations with the rate, and one without it.)
+  (Three simulations with the rate, and one without it. In these partitions
+  the third row was the same with `retry_now` called when the calls succeeded
+  again and without it. The partitions that wait hours without the call are
+  those with few changes, in the decision on the operator's call.)
 - **At the lowest rate, next changes are taken one at a time.** Every change of
   a failed call is set aside and then retried by itself. With full batches at
   the lowest rate, the simulated five hours of failures set aside 4.4 million
-  changes, which took 1.9 hours to clear; one at a time, 108,000 and 6 minutes
-  (one simulation with full batches, and three one at a time).
+  changes, and the last change from before was done 1.1 hours after the calls
+  succeeded again; one at a time, 206,000 and 4.8 minutes (one simulation with
+  full batches, and three one at a time).
 - **A position's next changes and its failures share a rate.** The rate stands
   for how fast the services behind a kind's calls can take them, and both lines
   use the same ones. Failures without a rate would repeat an outage's failed
-  calls: the simulated five hours made 3.7 million.
+  calls, and the simulated five hours made 1.4 million, against 368,000 (one
+  simulation, and three).
 - **A failed retry leaves the rate as it is.** A failure is a change whose call
   already failed, so its failing again says little about the service. If it
   lowered the rate, a few changes that never succeed would slow the retries of
@@ -845,8 +851,11 @@ and the registered consumers are all the store's.
   consumers' positions due, whatever its configuration. A registration holds
   off the partitions' writes while it creates the consumer's position in each
   partition with changes, so every write commits before the registration reads
-  the partitions or finds the consumer registered. The pause lasts as long as the longest write in flight and
-  the registration itself, which grows with the number of partitions.
+  the partitions or finds the consumer registered. The pause lasts as long as
+  the longest write in flight and the registration itself, which grows with
+  the number of partitions. An unregistration pauses the writes in the same
+  way while one statement deletes the tombstones that the consumer alone still
+  owed a pass, which grows with the tombstones the store holds.
 - **The claim protocol lives in the runner.** Every consumer gets the same
   claim, renewal, completion, and failure handling, and implements only
   `add` and `delete`. The runner logs a failed call by its jobs' incarnations
