@@ -12,7 +12,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from itertools import batched
 from pathlib import Path
-from typing import NoReturn, override
+from typing import override
 from uuid import UUID
 
 import numpy as np
@@ -37,12 +37,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Engine
 from sqlalchemy.engine.interfaces import DBAPIConnection
-from sqlalchemy.ext.asyncio import (
-    AsyncConnection,
-    AsyncEngine,
-    AsyncSession,
-    async_sessionmaker,
-)
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase, MappedColumn, Session, mapped_column
 from sqlalchemy.pool import ConnectionPoolEntry
 from sqlalchemy.sql.elements import ColumnElement
@@ -705,43 +700,18 @@ class SQLiteVectorStore(VectorStore):
     def store_schema(self) -> VectorStoreSchema:
         return self._store_schema
 
-    async def _has_saved_index(self, connection: AsyncConnection) -> bool:
-        row = await connection.scalar(
-            select(_PartitionRow.partition_uuid)
-            .where(
-                _PartitionRow.vector_store_name == self._vector_store_name,
-                _PartitionRow.index_saved.is_(True),
-            )
-            .limit(1)
-        )
-        return row is not None
-
-    def _raise_missing_saved_index_directory(self) -> NoReturn:
-        raise RuntimeError(
-            f"The index directory {str(self._index_directory)!r} of the vector "
-            f"store {self._vector_store_name!r} is missing, but partitions of "
-            "this store have saved indexes. Restore the directory; "
-            "`memmachine-server prepare` cannot recreate the saved indexes."
-        )
-
     @override
     async def prepare(self) -> None:
+        if self._index_directory is not None:
+            self._index_directory.mkdir(parents=True, exist_ok=True)
         async with write_connection(self._sqlalchemy_engine) as connection:
             await connection.run_sync(BaseSQLiteVectorStore.metadata.create_all)
-            if (
-                self._index_directory is not None
-                and not self._index_directory.is_dir()
-                and await self._has_saved_index(connection)
-            ):
-                self._raise_missing_saved_index_directory()
             await record_store_schema(
                 connection=connection,
                 tables=_STORE_SCHEMA_TABLES,
                 vector_store_name=self._vector_store_name,
                 store_schema=self._store_schema,
             )
-        if self._index_directory is not None:
-            self._index_directory.mkdir(parents=True, exist_ok=True)
         # The recorded schema is an earlier preparation's, if there was one.
         await self.validate_prepared()
 
@@ -755,18 +725,13 @@ class SQLiteVectorStore(VectorStore):
                 vector_store_name=self._vector_store_name,
                 store_schema=self._store_schema,
             )
-            missing_directory = (
-                self._index_directory is not None and not self._index_directory.is_dir()
-            )
-            has_saved_index = (
-                await self._has_saved_index(connection) if missing_directory else False
-            )
-        if missing_directory:
-            if has_saved_index:
-                self._raise_missing_saved_index_directory()
+        # A new directory holds no indexes, so `prepare` is the answer only for
+        # a store that has saved none.
+        if self._index_directory is not None and not self._index_directory.is_dir():
             raise NotPreparedError(
                 f"The index directory {str(self._index_directory)!r} of the vector "
-                f"store {self._vector_store_name!r} is missing. Run "
+                f"store {self._vector_store_name!r} is missing. If the store holds "
+                "data, restore the directory; otherwise, run "
                 "`memmachine-server prepare`."
             )
 

@@ -2,7 +2,6 @@
 
 import asyncio
 import math
-import shutil
 import sqlite3
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
@@ -2002,41 +2001,3 @@ class TestValidatePrepared(ValidatePreparedContract):
             await saving.validate_prepared()
         with pytest.raises(NotPreparedError, match="index directory"):
             await saving.startup()
-        await saving.prepare()
-        await saving.validate_prepared()
-
-    @pytest.mark.asyncio
-    async def test_a_store_whose_index_directory_is_missing_with_saved_indexes_is_refused(
-        self, store, tmp_path
-    ):
-        index_directory = tmp_path / "saved_indexes"
-        saving = SQLiteVectorStore(
-            _params(
-                store._sqlalchemy_engine,
-                vector_store_name="saved_dir_store",
-                index_directory=str(index_directory),
-            )
-        )
-        await saving.prepare()
-        await saving.startup()
-        partition = await _created(saving)
-        await partition.upsert(
-            records=[_make_record(vector=_normalize([1.0, 0.0, 0.0]))]
-        )
-        await saving.shutdown()
-        assert list(index_directory.glob("*.idx"))
-
-        shutil.rmtree(index_directory)
-
-        reopened = SQLiteVectorStore(
-            _params(
-                store._sqlalchemy_engine,
-                vector_store_name="saved_dir_store",
-                index_directory=str(index_directory),
-            )
-        )
-        for check in (reopened.validate_prepared, reopened.startup, reopened.prepare):
-            with pytest.raises(RuntimeError, match="saved indexes") as exc_info:
-                await check()
-            assert not isinstance(exc_info.value, NotPreparedError)
-        assert not index_directory.exists()
