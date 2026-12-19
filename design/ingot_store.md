@@ -1054,6 +1054,25 @@ and the registered consumers are all the store's.
   could hold the same one in any database. Every lookup by one would name
   the partition as well, and a plan could read a partition, or an index that
   ends with the partition, instead.
+- **A foreign key from an ingot to its add on the incarnation and the
+  partition**, so that the database refuses an ingot whose partition differs
+  from its add's. The database deletes an add's ingot by a lookup of its own,
+  which would then name the partition as well, and the store cannot keep that
+  lookup apart from its statement as it does its own. On PostgreSQL 18, with
+  statistics from before a partition of 250,000 changes arrived among 200,000
+  partitions of one, the lookup was planned through the index that the
+  partition leads, with the incarnation as a filter, so it read the
+  partition's ingots for each deleted change, and a purge of 10,000 changes
+  had run for more than seven minutes when it was stopped, against 50 to 70
+  ms (the one run observed).
+- **A foreign key from a failure to its change on the partition, the number,
+  and the kind**, so that the database refuses a failure whose kind differs
+  from its change's. The changes' table would hold one more unique index,
+  written by every add and deletion, to guard a value that the statement
+  which sets a change aside copies from the change's own row. With this key
+  and the one above, an add wrote 235 to 241 more bytes of WAL for each
+  ingot, beside 1,057 to 1,324 (PostgreSQL 18, full-page images off, one run
+  of each).
 
 ## Consequences
 
