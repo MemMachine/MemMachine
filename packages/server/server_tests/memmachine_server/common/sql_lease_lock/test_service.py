@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import sqlite3
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
 from datetime import timedelta
@@ -11,6 +12,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.pool import NullPool, StaticPool
 
 from memmachine_server.common.sql import (
     enable_sqlite_explicit_begin,
@@ -22,6 +24,38 @@ from memmachine_server.common.sql_lease_lock import (
 )
 from memmachine_server.common.sql_lease_lock import service as lease_service_module
 from memmachine_server.common.sql_lease_lock._store import SQLLeaseStore, StoredLease
+
+
+def test_store_rejects_static_pool(tmp_path: Path) -> None:
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{tmp_path / 'locks.db'}", poolclass=StaticPool
+    )
+    with pytest.raises(ValueError, match="StaticPool"):
+        SQLLeaseStore(engine)
+
+
+@pytest.mark.parametrize("url", ["sqlite+aiosqlite://", "sqlite+aiosqlite:///:memory:"])
+def test_store_rejects_in_memory_sqlite(url: str) -> None:
+    engine = create_async_engine(url, poolclass=NullPool)
+    with pytest.raises(ValueError, match="in-memory"):
+        SQLLeaseStore(engine)
+
+
+def test_store_rejects_sqlite_without_returning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'locks.db'}")
+    monkeypatch.setattr(sqlite3, "sqlite_version_info", (3, 34, 1))
+    with pytest.raises(ValueError, match="RETURNING"):
+        SQLLeaseStore(engine)
+
+
+def test_store_accepts_sqlite_3_35(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'locks.db'}")
+    monkeypatch.setattr(sqlite3, "sqlite_version_info", (3, 35, 0))
+    SQLLeaseStore(engine)
 
 
 @asynccontextmanager
