@@ -304,6 +304,8 @@ async def delete_project(
     )
     try:
         await memmachine.delete_session(session_data)
+    except TimeoutError as e:
+        raise RestError(code=503, message="Project deletion timed out", ex=e) from e
     except SessionNotFoundError as e:
         raise RestError(code=404, message="Project does not exist", ex=e) from e
     except Exception as e:
