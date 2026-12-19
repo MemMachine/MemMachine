@@ -27,6 +27,7 @@ from typing import Any, Literal
 from unittest.mock import MagicMock
 
 import pytest
+from httpx import ASGITransport, AsyncClient
 
 from memmachine_server.common.configuration import (
     Configuration,
@@ -63,6 +64,8 @@ from memmachine_server.main.memmachine import (
     MemMachine,
     prepare_memmachine_partition_registry,
 )
+from memmachine_server.server.api_v2.router import get_memmachine
+from memmachine_server.server.app import MemMachineAPI
 from server_tests.memmachine_server.common.reranker.fake_embedder import FakeEmbedder
 from server_tests.memmachine_server.semantic_memory.storage.in_memory_semantic_storage import (
     InMemorySemanticStorage,
@@ -616,3 +619,58 @@ async def test_unset_and_resolved_settings_reach_exactly_the_required_stores(
         # still the ones reached.
         assert isinstance(add_refusal, refusal)
         assert isinstance(search_refusal, refusal)
+
+
+@pytest.mark.asyncio
+async def test_search_refuses_reserved_filter_without_long_term_memory(tmp_path):
+    configuration = _configuration(
+        tmp_path,
+        backend="declarative",
+        long_term_memory_enabled=False,
+        semantic_enabled=False,
+        unset=frozenset({"vector_store", "segment_store", "partition_registry"}),
+    )
+    resources = ResourceManagerImpl(configuration)
+    machine = MemMachine(configuration, resources)
+    app = MemMachineAPI()
+    app.dependency_overrides[get_memmachine] = lambda: machine
+    path = "/api/v2/memories/search"
+    payload = {"org_id": "org", "project_id": "project", "query": "hello"}
+    try:
+        await (await resources._build_session_data_manager()).prepare()
+        await (await resources._build_sql_lock_service()).prepare()
+        await (await resources._build_episode_storage()).prepare()
+        await prepare_memmachine_partition_registry(resources)
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            response = await client.post(
+                path, json={**payload, "filter": "m.owner = 'memmachine_owner'"}
+            )
+            assert response.status_code == 200, response.text
+            for field in (
+                "metadata.memmachine_owner",
+                "m.memmachine_owner",
+                "metadata.memmachine_ltm_producer_id",
+                "metadata.memmachine_em_x",
+                "memmachine_ltm_session_key",
+            ):
+                response = await client.post(
+                    path,
+                    json={**payload, "filter": f"{field} = 'x'"},
+                )
+                assert response.status_code == 422, response.text
+                assert field in response.text
+
+            response = await client.post(
+                path,
+                json={
+                    **payload,
+                    "types": ["semantic"],
+                    "filter": "m.owner = 'x' OR NOT m.memmachine_owner IS NULL",
+                },
+            )
+            assert response.status_code == 422, response.text
+            assert "m.memmachine_owner" in response.text
+    finally:
+        await resources.close()
