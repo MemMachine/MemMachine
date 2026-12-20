@@ -582,6 +582,29 @@ def test_parse_filter_in_rejects_mixed_types() -> None:
         parse_filter("x IN (1, 'two')")
 
 
+def test_parse_filter_in_mixed_types_error_names_the_field() -> None:
+    """A wrong-typed IN value is refused with the field named, as for '='."""
+    with pytest.raises(
+        FilterParseError, match=r"Field 'producer_id': Mixed types in IN list"
+    ):
+        parse_filter("producer_id IN ('a', 5)")
+
+
+def test_parse_filter_in_unsupported_type_error_names_the_field() -> None:
+    with pytest.raises(
+        FilterParseError,
+        match=r"Field 'metadata\.k': IN lists only support int and str",
+    ):
+        parse_filter("metadata.k IN ('v', date('2026-01-01T00:00:00+00:00'))")
+
+
+def test_parse_filter_not_in_error_names_the_field() -> None:
+    with pytest.raises(
+        FilterParseError, match=r"Field 'feature': Mixed types in IN list"
+    ):
+        parse_filter("feature NOT IN ('x', 5)")
+
+
 def test_map_filter_fields_with_normalize() -> None:
     """Test map_filter_fields combined with normalize_filter_field."""
     expr = And(
