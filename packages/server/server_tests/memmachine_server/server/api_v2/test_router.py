@@ -1,12 +1,21 @@
+import asyncio
+import logging
 from datetime import UTC, datetime
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 from memmachine_common.api.spec import ContentType, Episode, SearchResult
 
+from memmachine_server.common.configuration import Configuration
+from memmachine_server.common.configuration.database_conf import (
+    DatabasesConf,
+    Neo4jConf,
+    QdrantConf,
+    SqlAlchemyConf,
+)
 from memmachine_server.common.configuration.episodic_config import (
     DeclarativeLongTermMemoryConf,
     EventLongTermMemoryConf,
@@ -19,10 +28,27 @@ from memmachine_server.common.errors import (
     SessionAlreadyExistsError,
     SessionNotFoundError,
 )
-from memmachine_server.main.memmachine import ALL_MEMORY_TYPES, MemoryType
+from memmachine_server.common.partition_registry import (
+    ListedPartition,
+    PartitionCreateAttemptsExhaustedError,
+    PartitionPendingError,
+)
+from memmachine_server.common.resource_manager.database_manager import DatabaseManager
+from memmachine_server.main.memmachine import (
+    ALL_MEMORY_TYPES,
+    FoundSession,
+    MemoryType,
+)
+from memmachine_server.server.api_v2.health import (
+    StoreHealthChecker,
+    get_store_health_checker,
+)
 from memmachine_server.server.api_v2.router import RestError, get_memmachine
 from memmachine_server.server.api_v2.service import _SessionData
 from memmachine_server.server.app import MemMachineAPI
+from server_tests.memmachine_server.common.configuration.helm_default_configuration import (
+    helm_default_configuration,
+)
 
 EPISODE_UID_1 = "550e8400-e29b-41d4-a716-446655440001"
 EPISODE_UID_2 = "550e8400-e29b-41d4-a716-446655440002"
@@ -61,6 +87,7 @@ def test_create_project(client, mock_memmachine):
         vector_graph_store="store",
     )
 
+    mock_session.description = payload["description"]
     mock_memmachine.create_session.return_value = mock_session
 
     response = client.post("/api/v2/projects", json=payload)
@@ -71,6 +98,7 @@ def test_create_project(client, mock_memmachine):
     assert response.json()["description"] == "A test project"
     assert response.json()["config"]["embedder"] == "openai"
     assert response.json()["config"]["reranker"] == "cohere"
+    assert response.json()["live"] is True
 
     mock_memmachine.create_session.assert_awaited_once()
     call_args = mock_memmachine.create_session.call_args[1]
@@ -106,6 +134,124 @@ def test_create_project(client, mock_memmachine):
     assert response_detail["trace"] == ""
 
 
+def test_create_project_under_a_pending_project_returns_409(client, mock_memmachine):
+    mock_memmachine.create_session.side_effect = PartitionPendingError(
+        "memmachine", "test_org/test_proj", uuid4(), datetime(2026, 1, 2, tzinfo=UTC)
+    )
+
+    response = client.post(
+        "/api/v2/projects", json={"org_id": "test_org", "project_id": "test_proj"}
+    )
+
+    assert response.status_code == 409
+    response_detail = response.json()["detail"]
+    assert response_detail["message"] == "Project creation has not completed"
+    assert response_detail["exception"] == "PartitionPendingError"
+    assert "pending since 2026-01-02" in response_detail["internal_error"]
+    assert response_detail["trace"] == ""
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (
+            SessionNotFoundError("test_org/test_proj"),
+            "Project was deleted while it was created",
+        ),
+        (
+            PartitionCreateAttemptsExhaustedError("no progress"),
+            "Project creation was interrupted by concurrent creations or deletions",
+        ),
+    ],
+)
+def test_create_project_that_conflicts_with_a_concurrent_request_returns_409(
+    client, mock_memmachine, error, message
+):
+    mock_memmachine.create_session.side_effect = error
+
+    response = client.post(
+        "/api/v2/projects", json={"org_id": "test_org", "project_id": "test_proj"}
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["message"] == message
+    assert response.json()["detail"]["trace"] == ""
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (
+            PartitionPendingError(
+                "memmachine",
+                "test_org/test_proj",
+                uuid4(),
+                datetime(2026, 1, 2, tzinfo=UTC),
+            ),
+            "Project creation has not completed",
+        ),
+        (
+            PartitionCreateAttemptsExhaustedError("no progress"),
+            "Project creation was interrupted by concurrent creations or deletions",
+        ),
+    ],
+)
+@pytest.mark.parametrize("route", ["/api/v2/memories", "/api/v2/memories/search"])
+def test_adding_or_searching_a_project_whose_creation_conflicts_returns_409(
+    client, mock_memmachine, route, error, message
+):
+    mock_memmachine.add_episodes.side_effect = error
+    mock_memmachine.query_search.side_effect = error
+    payload = {
+        "org_id": "test_org",
+        "project_id": "test_proj",
+        "messages": [{"role": "user", "content": "hello"}],
+        "query": "hello",
+    }
+
+    response = client.post(route, json=payload)
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["message"] == message
+    assert response.json()["detail"]["trace"] == ""
+
+
+@pytest.mark.parametrize(
+    ("stored_description", "requested_description"),
+    [("original", "replacement"), ("original", ""), ("", "replacement")],
+)
+def test_recreate_project_returns_stored_description(
+    client, mock_memmachine, stored_description, requested_description
+):
+    # Creating a project again with its configuration returns the existing
+    # session, whose description is the one stored at the first creation.
+    stored_session = MagicMock()
+    stored_session.description = stored_description
+    stored_session.episode_memory_conf.long_term_memory = DeclarativeLongTermMemoryConf(
+        session_id="test_org/test_proj",
+        embedder="openai",
+        reranker="cohere",
+        vector_graph_store="store",
+    )
+    mock_memmachine.create_session.return_value = stored_session
+
+    response = client.post(
+        "/api/v2/projects",
+        json={
+            "org_id": "test_org",
+            "project_id": "test_proj",
+            "description": requested_description,
+        },
+    )
+
+    assert response.status_code == 201
+    assert response.json()["description"] == stored_description
+    assert (
+        mock_memmachine.create_session.call_args.kwargs["description"]
+        == requested_description
+    )
+
+
 def test_create_project_with_invalid_name(client):
     response = client.post(
         "/api/v2/projects",
@@ -138,7 +284,9 @@ def test_get_project(client, mock_memmachine):
             vector_graph_store="store",
         )
     )
-    mock_memmachine.get_session.return_value = mock_session_info
+    mock_memmachine.find_session.return_value = FoundSession(
+        live=True, info=mock_session_info
+    )
 
     response = client.post("/api/v2/projects/get", json=payload)
     assert response.status_code == 200
@@ -147,23 +295,45 @@ def test_get_project(client, mock_memmachine):
     assert response.json()["description"] == "A test project"
     assert response.json()["config"]["embedder"] == "openai"
     assert response.json()["config"]["reranker"] == "cohere"
+    assert response.json()["live"] is True
 
-    mock_memmachine.get_session.assert_awaited_once()
-    call_args = mock_memmachine.get_session.call_args[1]
+    mock_memmachine.find_session.assert_awaited_once()
+    call_args = mock_memmachine.find_session.call_args[1]
     assert call_args["session_key"] == "test_org/test_proj"
 
-    mock_memmachine.get_session.reset_mock()
-    mock_memmachine.get_session.side_effect = Exception("Some other error")
+    mock_memmachine.find_session.reset_mock()
+    mock_memmachine.find_session.side_effect = Exception("Some other error")
     response = client.post("/api/v2/projects/get", json=payload)
     assert response.status_code == 500
     assert response.json()["detail"]["message"] == "Internal server error"
 
-    mock_memmachine.get_session.reset_mock()
-    mock_memmachine.get_session.side_effect = None
-    mock_memmachine.get_session.return_value = None
+    mock_memmachine.find_session.reset_mock()
+    mock_memmachine.find_session.side_effect = None
+    mock_memmachine.find_session.return_value = None
     response = client.post("/api/v2/projects/get", json=payload)
     assert response.status_code == 404
     assert response.json()["detail"] == "Project does not exist"
+
+
+def test_get_project_returns_a_pending_project_as_not_live(client, mock_memmachine):
+    payload = {"org_id": "test_org", "project_id": "test_proj"}
+    mock_session_info = MagicMock()
+    mock_session_info.description = "A test project"
+    mock_session_info.episode_memory_conf.long_term_memory = None
+
+    mock_memmachine.find_session.return_value = FoundSession(
+        live=False, info=mock_session_info
+    )
+    recorded = client.post("/api/v2/projects/get", json=payload)
+    mock_memmachine.find_session.return_value = FoundSession(live=False, info=None)
+    unrecorded = client.post("/api/v2/projects/get", json=payload)
+
+    assert recorded.status_code == 200
+    assert recorded.json()["live"] is False
+    assert recorded.json()["description"] == "A test project"
+    assert unrecorded.status_code == 200
+    assert unrecorded.json()["live"] is False
+    assert unrecorded.json()["description"] == ""
 
 
 def test_create_project_with_explicit_event_backend(client, mock_memmachine):
@@ -184,6 +354,7 @@ def test_create_project_with_explicit_event_backend(client, mock_memmachine):
     mock_session.episode_memory_conf.long_term_memory = EventLongTermMemoryConf(
         session_id="test_org/test_proj",
     )
+    mock_session.description = payload["description"]
     mock_memmachine.create_session.return_value = mock_session
 
     response = client.post("/api/v2/projects", json=payload)
@@ -223,6 +394,7 @@ def test_create_project_without_backend_passes_none_through(client, mock_memmach
         reranker="cohere",
         vector_graph_store="store",
     )
+    mock_session.description = payload["description"]
     mock_memmachine.create_session.return_value = mock_session
 
     response = client.post("/api/v2/projects", json=payload)
@@ -253,6 +425,7 @@ def test_create_project_with_explicit_declarative_backend(client, mock_memmachin
         reranker="cohere",
         vector_graph_store="neo",
     )
+    mock_session.description = payload["description"]
     mock_memmachine.create_session.return_value = mock_session
 
     response = client.post("/api/v2/projects", json=payload)
@@ -291,22 +464,37 @@ def test_get_episode_count(client, mock_memmachine):
 
 def test_list_projects(client, mock_memmachine):
     mock_memmachine.search_sessions.return_value = [
-        "org1/proj1",
-        "org1/proj2",
-        "org2/proj2",
-        "org10/proj3",
-        "not-project-session",
+        ListedPartition(
+            partition_name="org1/proj1",
+            partition_uuid=uuid4(),
+            live=True,
+        ),
+        ListedPartition(
+            partition_name="org1/proj2",
+            partition_uuid=uuid4(),
+            live=False,
+        ),
     ]
 
     response = client.post("/api/v2/projects/list", json={"org_id": "org1"})
 
     assert response.status_code == 200
-    data = response.json()
-    assert len(data) == 2
-    assert data[0] == {"org_id": "org1", "project_id": "proj1"}
-    assert data[1] == {"org_id": "org1", "project_id": "proj2"}
+    assert response.json() == [
+        {"org_id": "org1", "project_id": "proj1", "live": True},
+        {"org_id": "org1", "project_id": "proj2", "live": False},
+    ]
+    mock_memmachine.search_sessions.assert_awaited_once_with("org1/")
 
-    mock_memmachine.search_sessions.assert_awaited_once()
+
+def test_list_projects_of_an_org_no_project_name_can_start_with_is_empty(
+    client, mock_memmachine
+):
+    mock_memmachine.search_sessions.side_effect = ValueError("prefix too long")
+
+    response = client.post("/api/v2/projects/list", json={"org_id": "a" * 255})
+
+    assert response.status_code == 200
+    assert response.json() == []
 
 
 def test_list_projects_requires_org_id(client, mock_memmachine):
@@ -397,6 +585,24 @@ def test_add_memories_refuses_an_invalid_argument_with_422(client, mock_memmachi
     assert response.status_code == 422
     assert "invalid argument" in response.json()["detail"]["message"]
     assert "userId" in response.json()["detail"]["internal_error"]
+
+
+def test_add_memories_to_a_project_deleted_meanwhile_returns_404(
+    client, mock_memmachine
+):
+    payload = {
+        "org_id": "test_org",
+        "project_id": "test_proj",
+        "messages": [{"role": "user", "content": "hello"}],
+    }
+    mock_memmachine.add_episodes.side_effect = SessionNotFoundError(
+        "test_org/test_proj"
+    )
+
+    response = client.post("/api/v2/memories", json=payload)
+
+    assert response.status_code == 404
+    assert response.json()["detail"]["message"] == "Project does not exist"
 
 
 def test_add_memories_episode_type_forwarded(client, mock_memmachine):
@@ -567,6 +773,25 @@ def test_list_memories(client, mock_memmachine):
     mock_memmachine.list_search.assert_awaited_once()
 
 
+def test_list_memories_invalid_filter(client, mock_memmachine):
+    payload = {
+        "org_id": "test_org",
+        "project_id": "test_proj",
+        "type": "episodic",
+        "filter": "created_at > '2026-01-01T00:00:00Z'",
+    }
+
+    mock_memmachine.list_search.side_effect = ValueError(
+        "Field 'created_at' holds a datetime"
+    )
+    response = client.post("/api/v2/memories/list", json=payload)
+    assert response.status_code == 422
+    response_detail = response.json()["detail"]
+    assert "invalid argument" in response_detail["message"]
+    assert "holds a datetime" in response_detail["internal_error"]
+    assert response_detail["trace"] == ""
+
+
 def test_list_memories_with_set_metadata(client, mock_memmachine):
     """set_metadata in the request body is forwarded to list_search via _list_target_memories."""
     payload = {
@@ -731,13 +956,324 @@ def test_metrics(client):
     assert response.status_code == 200
 
 
-def test_health_check(client):
-    response = client.get("/api/v2/health")
+def _serve_qdrant_client(
+    mock_memmachine, get_collections: AsyncMock, *, required: bool = True
+) -> None:
+    """Give the mocked server one Qdrant client whose ping is `get_collections`."""
+    database_manager = DatabaseManager(DatabasesConf())
+    qdrant_client = AsyncMock()
+    qdrant_client.get_collections = get_collections
+    database_manager.qdrant_clients = {"db_qdrant": qdrant_client}
+    mock_memmachine.resource_manager.database_manager = database_manager
+    named = {"db_qdrant"}
+    configuration = mock_memmachine.resource_manager.config
+    configuration.required_database_ids = MagicMock(
+        return_value=named if required else set()
+    )
+    configuration.optional_database_ids = MagicMock(
+        return_value=set() if required else named
+    )
+
+
+def test_readiness_checks_share_one_round_inside_the_reuse_window(
+    client, mock_memmachine
+):
+    get_collections = AsyncMock(return_value=[])
+    _serve_qdrant_client(mock_memmachine, get_collections)
+
+    first = client.get("/api/v2/ready")
+    second = client.get("/api/v2/ready")
+
+    assert [first.status_code, second.status_code] == [200, 200]
+    get_collections.assert_awaited_once()
+
+
+def test_readiness_check(client, mock_memmachine):
+    _serve_qdrant_client(mock_memmachine, AsyncMock(return_value=[]))
+
+    response = client.get("/api/v2/ready")
+
     assert response.status_code == 200
     resp_json = response.json()
     assert resp_json["status"] == "healthy"
     assert resp_json["service"] == "memmachine"
     assert len(resp_json["version"]) > 0
+    assert resp_json["stores"] == [
+        {"name": "db_qdrant", "kind": "qdrant", "status": "ok", "required": True}
+    ]
+
+
+def test_readiness_check_answers_503_without_the_error_text(client, mock_memmachine):
+    _serve_qdrant_client(
+        mock_memmachine,
+        AsyncMock(side_effect=ConnectionError("db-secret.internal:6333 refused")),
+    )
+
+    response = client.get("/api/v2/ready")
+
+    assert response.status_code == 503
+    resp_json = response.json()
+    assert resp_json["status"] == "unhealthy"
+    assert resp_json["service"] == "memmachine"
+    assert len(resp_json["version"]) > 0
+    assert resp_json["stores"] == [
+        {
+            "name": "db_qdrant",
+            "kind": "qdrant",
+            "status": "unreachable",
+            "required": True,
+        }
+    ]
+    assert "db-secret" not in response.text
+    assert "refused" not in response.text
+
+
+def test_readiness_check_answers_200_degraded_when_only_an_optional_store_fails(
+    client, mock_memmachine
+):
+    _serve_qdrant_client(
+        mock_memmachine,
+        AsyncMock(side_effect=ConnectionError("refused")),
+        required=False,
+    )
+
+    response = client.get("/api/v2/ready")
+
+    assert response.status_code == 200
+    resp_json = response.json()
+    assert resp_json["status"] == "degraded"
+    assert resp_json["stores"] == [
+        {
+            "name": "db_qdrant",
+            "kind": "qdrant",
+            "status": "unreachable",
+            "required": False,
+        }
+    ]
+
+
+def test_readiness_check_answers_503_for_a_configured_store_never_reached(
+    client, mock_memmachine
+):
+    mock_memmachine.resource_manager.database_manager = DatabaseManager(
+        DatabasesConf(qdrant_confs={"db_qdrant": QdrantConf()})
+    )
+    configuration = mock_memmachine.resource_manager.config
+    configuration.required_database_ids = MagicMock(return_value={"db_qdrant"})
+    configuration.optional_database_ids = MagicMock(return_value=set())
+    refused = AsyncMock()
+    refused.get_collections = AsyncMock(side_effect=ConnectionError("refused"))
+
+    with patch("qdrant_client.AsyncQdrantClient", return_value=refused):
+        response = client.get("/api/v2/ready")
+
+    assert response.status_code == 503
+    assert response.json()["status"] == "unhealthy"
+    assert response.json()["stores"] == [
+        {
+            "name": "db_qdrant",
+            "kind": "qdrant",
+            "status": "unreachable",
+            "required": True,
+        }
+    ]
+
+
+def _postgres(host: str) -> SqlAlchemyConf:
+    return SqlAlchemyConf(
+        dialect="postgresql", driver="asyncpg", host=host, db_name="memmachine"
+    )
+
+
+def _serve_helm_event_default(
+    mock_memmachine,
+    configuration: Configuration,
+    *,
+    down: set[str],
+) -> DatabaseManager:
+    """
+    Serve the chart's databases, plus `db_neo4j` and `db_semantic`, under `configuration`.
+
+    Connecting to a database `down` names fails; every other connects.
+    """
+    database_manager = DatabaseManager(
+        DatabasesConf(
+            relational_db_confs={
+                "db_postgres": _postgres("postgres"),
+                "db_semantic": _postgres("semantic"),
+            },
+            neo4j_confs={"db_neo4j": Neo4jConf(host="neo4j")},
+            qdrant_confs={"event_vector_store": QdrantConf(host="qdrant")},
+        )
+    )
+    mock_memmachine.resource_manager.database_manager = database_manager
+    mock_memmachine.resource_manager.config = configuration
+
+    async def connect(name: str, validate: bool = False) -> MagicMock:
+        if name in down:
+            raise ConnectionError("refused")
+        return MagicMock()
+
+    for getter in (
+        "async_get_sql_engine",
+        "async_get_neo4j_driver",
+        "async_get_qdrant_client",
+    ):
+        setattr(database_manager, getter, AsyncMock(side_effect=connect))
+    return database_manager
+
+
+def _stores_by_name(response) -> dict[str, tuple[str, bool]]:
+    return {
+        store["name"]: (store["status"], store["required"])
+        for store in response.json()["stores"]
+    }
+
+
+def test_readiness_answers_503_for_the_helm_default_with_its_vector_store_down(
+    client, mock_memmachine
+):
+    _serve_helm_event_default(
+        mock_memmachine,
+        helm_default_configuration("event"),
+        down={"event_vector_store"},
+    )
+
+    response = client.get("/api/v2/ready")
+
+    assert response.status_code == 503
+    assert response.json()["status"] == "unhealthy"
+    assert _stores_by_name(response) == {
+        "db_postgres": ("ok", True),
+        "event_vector_store": ("unreachable", True),
+    }
+
+
+def test_readiness_answers_200_degraded_with_the_other_backends_store_down(
+    client, mock_memmachine
+):
+    configuration = helm_default_configuration("event")
+    long_term_memory = configuration.episodic_memory.long_term_memory
+    assert long_term_memory is not None
+    long_term_memory.vector_graph_store = "db_neo4j"
+    _serve_helm_event_default(mock_memmachine, configuration, down={"db_neo4j"})
+
+    response = client.get("/api/v2/ready")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "degraded"
+    assert _stores_by_name(response) == {
+        "db_postgres": ("ok", True),
+        "event_vector_store": ("ok", True),
+        "db_neo4j": ("unreachable", False),
+    }
+
+
+def test_readiness_answers_503_when_a_required_and_an_optional_store_fail(
+    client, mock_memmachine
+):
+    configuration = helm_default_configuration("event")
+    long_term_memory = configuration.episodic_memory.long_term_memory
+    assert long_term_memory is not None
+    long_term_memory.vector_graph_store = "db_neo4j"
+    _serve_helm_event_default(
+        mock_memmachine, configuration, down={"event_vector_store", "db_neo4j"}
+    )
+
+    response = client.get("/api/v2/ready")
+
+    assert response.status_code == 503
+    assert response.json()["status"] == "unhealthy"
+    assert _stores_by_name(response) == {
+        "db_postgres": ("ok", True),
+        "event_vector_store": ("unreachable", True),
+        "db_neo4j": ("unreachable", False),
+    }
+
+
+def test_readiness_answers_200_degraded_with_a_disabled_semantic_storage_down(
+    client, mock_memmachine
+):
+    configuration = helm_default_configuration("event")
+    configuration.semantic_memory.database = "db_semantic"
+    configuration.semantic_memory.enabled = False
+    _serve_helm_event_default(mock_memmachine, configuration, down={"db_semantic"})
+
+    response = client.get("/api/v2/ready")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "degraded"
+    assert _stores_by_name(response)["db_semantic"] == ("unreachable", False)
+
+
+def test_readiness_answers_503_with_an_enabled_semantic_storage_down(
+    client, mock_memmachine
+):
+    configuration = helm_default_configuration("event")
+    configuration.semantic_memory.database = "db_semantic"
+    assert configuration.semantic_memory.enabled
+    _serve_helm_event_default(mock_memmachine, configuration, down={"db_semantic"})
+
+    response = client.get("/api/v2/ready")
+
+    assert response.status_code == 503
+    assert response.json()["status"] == "unhealthy"
+    assert _stores_by_name(response)["db_semantic"] == ("unreachable", True)
+
+
+def test_readiness_check_answers_503_for_a_store_that_times_out(client):
+    async def never_answer() -> None:
+        await asyncio.Event().wait()
+
+    database_manager = DatabaseManager(DatabasesConf())
+    paused = AsyncMock()
+    paused.get_collections = AsyncMock(side_effect=never_answer)
+    database_manager.qdrant_clients = {"db_qdrant": paused}
+    client.app.dependency_overrides[get_store_health_checker] = lambda: (
+        StoreHealthChecker(
+            database_manager,
+            required_database_ids=lambda: {"db_qdrant"},
+            optional_database_ids=frozenset,
+            deadline_seconds=0.05,
+        )
+    )
+
+    response = client.get("/api/v2/ready")
+
+    assert response.status_code == 503
+    assert response.json()["status"] == "unhealthy"
+    assert response.json()["stores"] == [
+        {"name": "db_qdrant", "kind": "qdrant", "status": "timeout", "required": True}
+    ]
+
+
+def test_readiness_check_describes_200_and_503_in_the_openapi_schema(client):
+    responses = client.app.openapi()["paths"]["/api/v2/ready"]["get"]["responses"]
+
+    for status_code in ("200", "503"):
+        schema = responses[status_code]["content"]["application/json"]["schema"]
+        assert schema == {"$ref": "#/components/schemas/HealthResponse"}
+
+
+def test_liveness_answers_200_while_the_stores_fail(client, mock_memmachine):
+    get_collections = AsyncMock(side_effect=ConnectionError("refused"))
+    _serve_qdrant_client(mock_memmachine, get_collections)
+
+    response = client.get("/api/v2/live")
+
+    assert response.status_code == 200
+    resp_json = response.json()
+    assert resp_json["status"] == "alive"
+    assert resp_json["service"] == "memmachine"
+    assert len(resp_json["version"]) > 0
+    get_collections.assert_not_awaited()
+
+
+def test_health_path_is_not_served(client):
+    # Liveness and readiness each have their own path; a bare health path
+    # would repeat one of them under a name conventions read either way.
+    assert client.get("/api/v2/health").status_code == 404
+    assert "/api/v2/health" not in client.app.openapi()["paths"]
 
 
 def test_rest_error():
@@ -751,6 +1287,43 @@ def test_rest_error():
     assert err.payload.exception == "RuntimeError"
     assert err.payload.internal_error == "for test"
     assert err.payload.trace == "RuntimeError: for test"
+
+
+def test_rest_error_value_error_trace_depends_on_status():
+    """A ValueError answered with a 4xx is the caller's invalid argument and
+    carries no trace; one answered with a 5xx keeps it."""
+    client_error = RestError(422, "invalid argument", ValueError("bad filter"))
+    assert client_error.payload is not None
+    assert client_error.payload.exception == "ValueError"
+    assert client_error.payload.internal_error == "bad filter"
+    assert client_error.payload.trace == ""
+
+    server_error = RestError(500, "failed", ValueError("bad state"))
+    assert server_error.payload is not None
+    assert server_error.payload.trace == "ValueError: bad state"
+
+
+def test_rest_error_logs_trace_left_out_of_answer(caplog):
+    """A ValueError answered with a 4xx keeps its trace in the server's log,
+    so one raised by a server bug can still be traced; one answered with a
+    5xx already logs its trace in the payload."""
+    cause = ValueError("bad filter")
+    with pytest.raises(ValueError, match="bad filter"):
+        raise cause
+    logger_name = "memmachine_server.server.api_v2.exceptions"
+    with caplog.at_level(logging.WARNING, logger=logger_name):
+        client_error = RestError(422, "invalid argument", cause)
+        RestError(500, "failed", ValueError("bad state"))
+
+    assert client_error.payload is not None
+    assert client_error.payload.trace == ""
+    client_record, server_record = [
+        record for record in caplog.records if record.name == logger_name
+    ]
+    assert client_record.exc_info is not None
+    assert client_record.exc_info[1] is cause
+    assert "Traceback" in caplog.text
+    assert server_record.exc_info is None
 
 
 def test_rest_error_without_exception():

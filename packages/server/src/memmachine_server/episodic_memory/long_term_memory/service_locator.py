@@ -192,6 +192,47 @@ async def delete_long_term_memory_storage(
             )
 
 
+async def create_event_memory_storage(
+    session_id: str,
+    resource_manager: InstanceOf[CommonResourceManager],
+) -> None:
+    """
+    Create a session's event memory partition, on a deployment that configures event memory.
+
+    Raises:
+        PartitionAlreadyExistsError:
+            If event memory already has a partition under the name derived
+            from the session id.
+        PartitionDeletedError:
+            If event memory's partition is deleted before its reservation is
+            confirmed.
+        PartitionCreateAttemptsExhaustedError:
+            If event memory's registry gave up reserving the name.
+        Exception:
+            Whatever one of event memory's stores raised while creating the
+            partition.
+    """
+    if resource_manager.config.event_memory_ids() is None:
+        return
+    # Creating a partition uses no reranker, segmenter, or deriver.
+    event_memory = await _event_memory(
+        EventLongTermMemoryConf(session_id=session_id), resource_manager, reranker=None
+    )
+    await event_memory.create_partition(partition_name_for_session(session_id))
+
+
+async def delete_event_memory_storage(
+    session_id: str,
+    resource_manager: InstanceOf[CommonResourceManager],
+) -> None:
+    """Delete a session's event memory partition by name, on a deployment that configures event memory."""
+    if resource_manager.config.event_memory_ids() is None:
+        return
+    await delete_long_term_memory_storage(
+        EventLongTermMemoryConf(session_id=session_id), resource_manager
+    )
+
+
 async def _declarative_memory(
     config: DeclarativeLongTermMemoryConf,
     resource_manager: InstanceOf[CommonResourceManager],
@@ -309,16 +350,14 @@ def deployment_event_memory_ids(configuration: Configuration) -> tuple[str, str,
             embedder unset.
 
     """
-    deployment = configuration.episodic_memory.long_term_memory
-    if (
-        deployment is None
-        or deployment.vector_store is None
-        or deployment.segment_store is None
-        or deployment.partition_registry is None
-        or deployment.embedder is None
-    ):
+    event_memory_ids = configuration.event_memory_ids()
+    if event_memory_ids is None:
         raise ConfigurationError("The deployment configures no event memory")
-    return deployment.vector_store, deployment.segment_store, deployment.embedder
+    return (
+        event_memory_ids.vector_store,
+        event_memory_ids.segment_store,
+        event_memory_ids.embedder,
+    )
 
 
 async def event_backend_vector_store(

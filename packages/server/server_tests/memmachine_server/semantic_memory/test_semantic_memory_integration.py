@@ -31,6 +31,9 @@ from memmachine_server.server.prompt.coding_style_prompt import (
     CodingStyleSemanticCategory,
 )
 from memmachine_server.server.prompt.profile_prompt import UserProfileSemanticCategory
+from server_tests.memmachine_server.semantic_memory.semantic_test_utils import (
+    every_episode_is_live,
+)
 
 
 async def _collect_async(iterator):
@@ -125,7 +128,7 @@ async def semantic_service(
             resource_manager=cast(ResourceManager, _ResourceManager()),
         ),
     )
-    await mem.start()
+    await mem.start(is_episode_live=every_episode_is_live)
     yield mem
     await mem.stop()
 

@@ -1,7 +1,12 @@
 import { MemMachineClient } from '@/client'
 
 const mockProjectContext = { org_id: 'test-org', project_id: 'test-project' }
-const mockProject = { org_id: 'test-org', project_id: 'test-project', description: 'Test Project' }
+const mockProject = {
+  org_id: 'test-org',
+  project_id: 'test-project',
+  description: 'Test Project',
+  live: true
+}
 
 describe('MemMachine Project', () => {
   afterEach(() => {

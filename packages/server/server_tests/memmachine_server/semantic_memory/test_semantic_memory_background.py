@@ -19,6 +19,7 @@ from memmachine_server.semantic_memory.semantic_model import (
 from server_tests.memmachine_server.semantic_memory.semantic_test_utils import (
     SpyEmbedder,
     add_history,
+    every_episode_is_live,
 )
 from server_tests.memmachine_server.semantic_memory.storage.in_memory_semantic_storage import (
     SemanticStorage,
@@ -36,7 +37,7 @@ async def test_service_starts_and_stops_cleanly(
     semantic_service: SemanticService,
 ):
     # When starting the service
-    await semantic_service.start()
+    await semantic_service.start(is_episode_live=every_episode_is_live)
 
     # Then the ingestion task is created
     assert semantic_service._ingestion_task is not None
@@ -55,9 +56,9 @@ async def test_start_idempotent(
     # Given a semantic service
 
     # When starting the service multiple times
-    await semantic_service.start()
+    await semantic_service.start(is_episode_live=every_episode_is_live)
     first_task = semantic_service._ingestion_task
-    await semantic_service.start()
+    await semantic_service.start(is_episode_live=every_episode_is_live)
     second_task = semantic_service._ingestion_task
 
     # Then the same task is reused
@@ -105,7 +106,7 @@ async def test_background_age_trigger_uses_storage_clock(
         "memmachine_server.semantic_memory.semantic_memory.datetime",
         SkewedDatetime,
     )
-    await semantic_service._background_ingestion_task()
+    await semantic_service._background_ingestion_task(every_episode_is_live)
     clock.assert_awaited_once()
     assert captured == [storage_now - semantic_service._feature_time_limit]
 
@@ -217,7 +218,7 @@ async def test_multiple_sets_processed_independently(
         default_category_retriever=semantic_category_retriever,
     )
     service = SemanticService(params)
-    await service.start()
+    await service.start(is_episode_live=every_episode_is_live)
 
     async def mock_llm_update(*args, **kwargs):
         message = kwargs.get("message_content", "")

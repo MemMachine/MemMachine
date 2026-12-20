@@ -93,7 +93,8 @@ The v2 API uses a project-based model where all operations are scoped to an orga
 - `POST /api/v2/memories/search` - Search memories
 - `POST /api/v2/memories/episodic/delete` - Delete episodic memories
 - `POST /api/v2/memories/semantic/delete` - Delete semantic memories
-- `GET /api/v2/health` - Health check endpoint
+- `GET /api/v2/live` - Liveness check, answers whenever the server runs
+- `GET /api/v2/ready` - Readiness check, answers 503 when a database a default request needs does not answer, and 200 with status `degraded` when only another configured database fails
 - `GET /api/v2/metrics` - Prometheus metrics endpoint
 
 ## Python SDK Usage

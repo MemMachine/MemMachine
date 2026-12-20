@@ -7,7 +7,7 @@ import os
 from datetime import timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, TypeGuard, cast
+from typing import Any, Literal, NamedTuple, TypeGuard, cast
 
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -16,6 +16,7 @@ from memmachine_server.common.configuration.database_conf import DatabasesConf
 from memmachine_server.common.configuration.embedder_conf import EmbeddersConf
 from memmachine_server.common.configuration.episodic_config import (
     EpisodicMemoryConfPartial,
+    LongTermMemoryConfPartial,
 )
 from memmachine_server.common.configuration.language_model_conf import (
     LanguageModelsConf,
@@ -83,6 +84,14 @@ class SessionManagerConf(YamlSerializableMixin):
         default=0,
         ge=0,
         description="Maximum number of episodic memory instances to cache; 0 disables idle caching",
+    )
+    tombstone_retention_seconds: int = Field(
+        default=86400,
+        gt=0,
+        description=(
+            "Seconds between a session's deletion and the start of its purge. "
+            "It must be longer than any request takes to finish its writes"
+        ),
     )
 
 
@@ -419,6 +428,15 @@ class ServerConf(YamlSerializableMixin):
         return data
 
 
+class EventMemoryIds(NamedTuple):
+    """The ids of the stores and the embedder that every project's event memory uses."""
+
+    vector_store: str
+    segment_store: str
+    partition_registry: str
+    embedder: str
+
+
 class Configuration(BaseModel):
     """Aggregate configuration for MemMachine services."""
 
@@ -632,6 +650,163 @@ class Configuration(BaseModel):
             raise DefaultLLMModelNotConfiguredError
         if not self.resources.language_models.contains_language_model(llm_model_name):
             raise LanguageModelNotFoundError(llm_model_name)
+
+    def required_database_ids(self) -> set[str]:
+        """
+        Return the ids of the databases a default request on a new project reaches.
+
+        A default request is an add or a search that names no memory types.
+        It reaches the session and episode store databases; the stores of the
+        deployment's long-term memory backend while episodic memory and
+        long-term memory are enabled; event memory's stores whenever the
+        deployment configures event memory, because the add creates the
+        project, even when it then refuses the request, and creating a
+        project creates its event memory partition; and semantic memory's
+        storage and config database while semantic memory is enabled. Every replica
+        shares these stores, so an outage of one fails such requests on every
+        replica alike.
+
+        It reflects the configuration as it stands. MemMachine resolves the
+        configuration once, at startup: it turns long-term memory off when it
+        lacks an embedder, a declarative reranker, or an event store, and
+        names the declarative backend's default graph store. A later change
+        through the configuration API is not resolved again, and what was
+        built from the old values, such as semantic storage, keeps serving.
+
+        A database listed under `resources.databases` that no memory section
+        names is in neither set. A field that a memory section gains to name a
+        database or store must be added to this set or to
+        `optional_database_ids()`.
+        """
+        ids = {self.session_manager.database, self.episode_store.database}
+        long_term_memory = self.episodic_memory.long_term_memory
+        if long_term_memory is not None and self._default_long_term_memory_runs():
+            ids.update(
+                self._long_term_memory_store_ids(
+                    long_term_memory, self._default_long_term_memory_backend()
+                )
+            )
+        event_memory_ids = self.event_memory_ids()
+        if event_memory_ids is not None:
+            ids.update(
+                (
+                    event_memory_ids.vector_store,
+                    event_memory_ids.segment_store,
+                    event_memory_ids.partition_registry,
+                )
+            )
+        semantic_memory = self.semantic_memory
+        if semantic_memory.enabled:
+            ids.update(self._semantic_storage_ids())
+            ids.add(semantic_memory.config_database)
+        return {database_id for database_id in ids if database_id}
+
+    def optional_database_ids(self) -> set[str]:
+        """
+        Return the ids of the databases the memory configuration names that a default request does not reach.
+
+        These are the stores of the long-term memory backend that is not the
+        deployment's, which a project that selects it uses; the default
+        backend's stores while episodic memory or long-term memory is
+        disabled; and semantic memory's storage and config database while
+        semantic memory is disabled. Event memory's stores are never among
+        them while the deployment configures event memory, since every new
+        project then reaches them. Only some requests reach them, so their
+        outage fails only those requests. They are still checked and reported;
+        deleting a project still uses semantic memory's storage while semantic
+        memory is disabled, though not its `config_database`.
+
+        An id that a required store also uses is listed here too when an
+        optional store names it; required wins wherever the two are compared.
+        """
+        ids: set[str | None] = set()
+        long_term_memory = self.episodic_memory.long_term_memory
+        if long_term_memory is not None:
+            default_backend = self._default_long_term_memory_backend()
+            other_backend: Literal["declarative", "event"] = (
+                "event" if default_backend == "declarative" else "declarative"
+            )
+            backends = {other_backend}
+            if not self._default_long_term_memory_runs():
+                backends.add(default_backend)
+            if self.event_memory_ids() is not None:
+                backends.discard("event")
+            for backend in backends:
+                ids.update(self._long_term_memory_store_ids(long_term_memory, backend))
+        semantic_memory = self.semantic_memory
+        if not semantic_memory.enabled:
+            ids.update(self._semantic_storage_ids())
+            ids.add(semantic_memory.config_database)
+        return {database_id for database_id in ids if database_id}
+
+    def event_memory_ids(self) -> EventMemoryIds | None:
+        """
+        Return the ids every project's event memory uses, or None if the deployment configures no event memory.
+
+        The deployment configures event memory when its long-term memory
+        section sets the vector store, segment store, partition registry, and
+        embedder.
+        """
+        deployment = self.episodic_memory.long_term_memory
+        if (
+            deployment is None
+            or deployment.vector_store is None
+            or deployment.segment_store is None
+            or deployment.partition_registry is None
+            or deployment.embedder is None
+        ):
+            return None
+        return EventMemoryIds(
+            vector_store=deployment.vector_store,
+            segment_store=deployment.segment_store,
+            partition_registry=deployment.partition_registry,
+            embedder=deployment.embedder,
+        )
+
+    def _default_long_term_memory_backend(self) -> Literal["declarative", "event"]:
+        """The backend a new project's long-term memory uses: the deployment's, `declarative` when unset."""
+        long_term_memory = self.episodic_memory.long_term_memory
+        if long_term_memory is None or long_term_memory.backend is None:
+            return "declarative"
+        return long_term_memory.backend
+
+    def _default_long_term_memory_runs(self) -> bool:
+        """
+        Whether a new project's requests reach its long-term memory.
+
+        `MemMachine` refuses episodic requests while `episodic_memory.enabled`
+        is false or null; a configuration that omits it gets its default,
+        true. A new project's merged configuration turns
+        long-term memory on unless the deployment sets
+        `long_term_memory_enabled` to false.
+        """
+        episodic_memory = self.episodic_memory
+        return bool(episodic_memory.enabled) and (
+            episodic_memory.long_term_memory_enabled is not False
+        )
+
+    @staticmethod
+    def _long_term_memory_store_ids(
+        long_term_memory: LongTermMemoryConfPartial,
+        backend: Literal["declarative", "event"],
+    ) -> set[str | None]:
+        """The ids of the stores one long-term memory backend uses."""
+        if backend == "declarative":
+            return {long_term_memory.vector_graph_store}
+        return {
+            long_term_memory.vector_store,
+            long_term_memory.segment_store,
+            long_term_memory.partition_registry,
+        }
+
+    def _semantic_storage_ids(self) -> set[str | None]:
+        """The ids of semantic memory's storage for its storage backend, when it is set."""
+        semantic_memory = self.semantic_memory
+        if not semantic_memory.storage_configured():
+            return set()
+        if semantic_memory.storage_backend == SemanticMemoryStorageBackend.VECTOR_STORE:
+            return {semantic_memory.feature_store, semantic_memory.vector_collection}
+        return {semantic_memory.database}
 
     def to_yaml(self) -> str:
         data = {

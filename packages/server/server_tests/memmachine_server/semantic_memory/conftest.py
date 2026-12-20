@@ -16,6 +16,7 @@ from memmachine_server.semantic_memory.storage.storage_base import SemanticStora
 from server_tests.memmachine_server.semantic_memory.semantic_test_utils import (
     LengthEmbedder,
     SpyEmbedder,
+    every_episode_is_live,
 )
 
 
@@ -93,6 +94,6 @@ async def semantic_service(
         default_category_retriever=semantic_category_retriever,
     )
     service = SemanticService(params)
-    await service.start()
+    await service.start(is_episode_live=every_episode_is_live)
     yield service
     await service.stop()

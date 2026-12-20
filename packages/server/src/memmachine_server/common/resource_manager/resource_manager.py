@@ -86,9 +86,8 @@ async def _run_purge_rounds_forever(
     time.
 
     A module-level coroutine on purpose: the event loop keeps a pending task
-    alive while it sleeps, so the task pins whatever its frame references.
-    Referencing only the partition manager and the namespace lets a
-    resource manager dropped without close() be collected instead of pinned.
+    alive while it sleeps, so the task pins whatever its frame references,
+    which for a method would include the resource manager.
     """
     while True:
         try:
