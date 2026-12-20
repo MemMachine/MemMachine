@@ -130,9 +130,9 @@ jobs:
           # ollama` builds its toolchain (llvm, rust, go, ...) from source and
           # exceeds the job timeout. Use Ollama's official universal build.
           mkdir -p "$RUNNER_TEMP/ollama"
-          curl -fsSL --retry 5 --retry-all-errors \
-            https://github.com/ollama/ollama/releases/latest/download/ollama-darwin.tgz \
-            | tar -xz -C "$RUNNER_TEMP/ollama"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/ollama.tgz" \
+            https://github.com/ollama/ollama/releases/latest/download/ollama-darwin.tgz
+          tar -xzf "$RUNNER_TEMP/ollama.tgz" -C "$RUNNER_TEMP/ollama"
           nohup "$RUNNER_TEMP/ollama/ollama" serve > "$RUNNER_TEMP/ollama-serve.log" 2>&1 &
 
       - name: macOS - Test installation
