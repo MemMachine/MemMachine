@@ -135,7 +135,14 @@ def _disable_implicit_begin(
 
 
 def _begin(connection: Connection) -> None:
-    if connection.get_execution_options().get(_BEGIN_IMMEDIATE_OPTION):
+    options = connection.get_execution_options()
+    if options.get("isolation_level") == "AUTOCOMMIT":
+        # The caller manages transactions itself (for example a table
+        # rebuild that must set pragmas outside a transaction and then
+        # BEGIN explicitly); emitting BEGIN here would both break that
+        # and make the pragmas no-ops.
+        return
+    if options.get(_BEGIN_IMMEDIATE_OPTION):
         connection.exec_driver_sql("BEGIN IMMEDIATE")
     else:
         connection.exec_driver_sql("BEGIN")
