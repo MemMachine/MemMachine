@@ -1436,3 +1436,18 @@ async def test_qdrant_client_keepalive_expiry_below_server_timeout(host, expect_
         assert limits.max_keepalive_connections == 20
     else:
         assert "limits" not in call_kwargs
+
+
+@pytest.mark.asyncio
+async def test_qdrant_remote_host_with_pool_size_uses_limits(tmp_path):
+    """Remote host with pool_size sets both caps in limits without passing pool_size."""
+    call_kwargs = await _build_qdrant_client_kwargs(
+        QdrantConf(host="qdrant.example.com", pool_size=64),
+        tmp_path,
+    )
+
+    assert "pool_size" not in call_kwargs
+    limits = call_kwargs["limits"]
+    assert limits.max_connections == 64
+    assert limits.max_keepalive_connections == 64
+    assert limits.keepalive_expiry == 4.0
