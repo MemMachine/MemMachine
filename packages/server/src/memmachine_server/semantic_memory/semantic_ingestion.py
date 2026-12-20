@@ -141,6 +141,9 @@ class IngestionService:
                 is_ingested=False,
             )
         ]
+        if len(history_ids) == 0:
+            return
+
         if len(resources.semantic_categories) == 0:
             logger.debug(
                 "No semantic categories configured for set %s, skipping ingestion",
@@ -151,8 +154,6 @@ class IngestionService:
                 set_id=set_id,
                 history_ids=history_ids,
             )
-
-        if len(history_ids) == 0:
             return
 
         async with asyncio.TaskGroup() as tg:
