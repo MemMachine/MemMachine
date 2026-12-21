@@ -69,9 +69,9 @@ resources:
       config:
         host: postgres
         port: 5432
-        # Only `password` and `api_key` support the $ENV_NAME syntax; `user` and
-        # `db_name` are taken literally, so these must match POSTGRES_USER and
-        # POSTGRES_DB in .env (compose defaults shown).
+        # Secret settings such as `password` support the $ENV_NAME syntax, but
+        # `user` and `db_name` are taken literally, so these must match
+        # POSTGRES_USER and POSTGRES_DB in .env (compose defaults shown).
         user: memmachine
         password: $POSTGRES_PASSWORD
         db_name: memmachine
