@@ -1597,13 +1597,15 @@ async def test_second_passes_that_never_ended_are_set_aside(sqlalchemy_engine):
     await store.register_consumer("memory")
     _, partition = await _partition(store)
     records = await partition.add([_ingot() for _ in range(2)])
-    incarnation_uuids = [record.incarnation_uuid for record in records]
     await partition.delete([record.ingot.ingot_uuid for record in records])
     # One deletion's first pass is done, and the other's failed.
     done = await _claim_deletes(store, "memory", limit=1)
     await done.complete()
     failed = await _claim_deletes(store, "memory", limit=1)
     await failed.fail()
+    [done_uuid, failed_uuid] = (
+        batch.jobs[0].incarnation_uuid for batch in (done, failed)
+    )
     await _make_claimable(store, second_passes=True)
 
     # The retry of the first pass that failed is claimed too, and neither
@@ -1624,7 +1626,7 @@ async def test_second_passes_that_never_ended_are_set_aside(sqlalchemy_engine):
         assert job.second_pass
         attempts[job.incarnation_uuid] = job.attempt
         await alone.complete()
-    assert attempts == dict(zip(incarnation_uuids, (2, 4), strict=True))
+    assert attempts == {done_uuid: 2, failed_uuid: 4}
     assert await _tombstones(store) == 0
     assert await _deletes(store, "memory") is None
 
