@@ -177,57 +177,26 @@ LongTermMemoryConf = Annotated[
 ]
 
 
-class EpisodicMemoryConf(MetricsFactoryIdMixin, YamlSerializableMixin):
-    """Configuration for episodic memory service."""
-
-    session_key: str = Field(
-        ...,
-        min_length=1,
-        description="The unique identifier for the session",
-    )
-    metrics_factory_id: str = Field(
-        default="prometheus",
-        description="ID of the metrics factory",
-    )
-    long_term_memory: LongTermMemoryConf | None = Field(
-        default=None,
-        description="The episodic storage backend configuration",
-    )
-    enabled: bool = Field(
-        default=True,
-        description="Whether episodic memory is enabled",
-    )
-
-
-class EpisodicMemoryConfPartial(YamlSerializableMixin):
+class LongTermMemoryConfPartial(BaseModel):
     """
-    Partial configuration for episodic memory.
+    Partial configuration for long-term memory.
 
     A flat partial that can describe either backend. `merge()` resolves the
-    discriminator (None -> declarative for backwards compat) and produces a
-    complete `EpisodicMemoryConf`.
+    discriminator (None -> declarative for backwards compat) and produces the
+    appropriate full conf variant.
     """
 
-    session_key: str | None = Field(
-        default=None,
-        min_length=1,
-        description="The unique identifier for the session",
-    )
-    metrics_factory_id: str | None = Field(
-        default=None,
-        description="ID of the metrics factory",
-    )
-    enabled: bool | None = Field(
-        default=True,
-        description="Whether episodic memory is enabled",
-    )
     backend: Literal["declarative", "event"] | None = Field(
         default=None,
         description=(
-            "Episodic memory backend. None or 'declarative' uses the legacy "
+            "Long-term memory backend. None or 'declarative' uses the legacy "
             "VectorGraphStore-backed declarative memory. 'event' uses the "
             "VectorStore + SegmentStore event memory."
         ),
+    )
+    session_id: str | None = Field(
+        default=None,
+        description="Session identifier",
     )
 
     # Declarative-backend fields.
@@ -284,50 +253,119 @@ class EpisodicMemoryConfPartial(YamlSerializableMixin):
         description="ID of the Reranker instance for reranking search results",
     )
 
-    def _merge_backend_conf(
-        self,
-        other: Self,
-        session_key: str,
-    ) -> LongTermMemoryConf:
-        """Resolve the backend discriminator and merge backend-specific fields."""
-        backend: Literal["declarative", "event"] = (
-            self.backend
-            if self.backend is not None
-            else (other.backend if other.backend is not None else "declarative")
+    def merge(self, other: Self) -> LongTermMemoryConf:
+        """Merge with another partial into a complete long-term config.
+
+        Resolution rule for the backend discriminator:
+        - if either side sets `backend` explicitly, that value wins (primary first).
+        - if neither side sets `backend`, default to `declarative` (the legacy
+          shape, for backwards compatibility with pre-discriminator configs).
+          Callers that want event-memory should set `backend="event"`
+          explicitly at creation time (e.g. wizard, project-creation API).
+        """
+        backend = self.backend if self.backend is not None else other.backend
+        if backend is None:
+            backend = "declarative"
+
+        if backend == "declarative":
+            return merge_partial_configs(self, other, DeclarativeLongTermMemoryConf)
+
+        # Event backend: synthesize defaults for sub-configs that the flat partial
+        # leaves None.
+        merged = merge_partial_configs(
+            LongTermMemoryConfPartial._force_backend(self, "event"),
+            LongTermMemoryConfPartial._force_backend(other, "event"),
+            EventLongTermMemoryConf,
         )
-        primary = self.model_copy(update={"backend": backend})
-        fallback = other.model_copy(update={"backend": backend})
-        full_cls: type[DeclarativeLongTermMemoryConf | EventLongTermMemoryConf] = (
-            DeclarativeLongTermMemoryConf
-            if backend == "declarative"
-            else EventLongTermMemoryConf
-        )
-        data: dict[str, Any] = {"session_id": session_key}
-        for field in full_cls.model_fields:
-            if field == "session_id":
-                continue
-            v1 = getattr(primary, field, None)
-            v2 = getattr(fallback, field, None)
-            if v1 is not None:
-                data[field] = v1
-            elif v2 is not None:
-                data[field] = v2
-        return full_cls(**data)
+        return merged
+
+    @staticmethod
+    def _force_backend(
+        partial: "LongTermMemoryConfPartial",
+        backend: Literal["declarative", "event"],
+    ) -> "LongTermMemoryConfPartial":
+        """Return a copy of the partial with `backend` explicitly set."""
+        return partial.model_copy(update={"backend": backend})
+
+
+class EpisodicMemoryConf(MetricsFactoryIdMixin, YamlSerializableMixin):
+    """Configuration for episodic memory service."""
+
+    session_key: str = Field(
+        ...,
+        min_length=1,
+        description="The unique identifier for the session",
+    )
+    metrics_factory_id: str = Field(
+        default="prometheus",
+        description="ID of the metrics factory",
+    )
+    long_term_memory: LongTermMemoryConf | None = Field(
+        default=None,
+        description="The long-term memory configuration",
+    )
+    long_term_memory_enabled: bool = Field(
+        default=True,
+        description="Whether the long-term memory is enabled",
+    )
+    enabled: bool = Field(
+        default=True,
+        description="Whether the episodic memory is enabled",
+    )
+
+
+class EpisodicMemoryConfPartial(YamlSerializableMixin):
+    """Partial configuration for episodic memory with nested sections."""
+
+    session_key: str | None = Field(
+        default=None,
+        min_length=1,
+        description="The unique identifier for the session",
+    )
+    metrics_factory_id: str | None = Field(
+        default=None,
+        description="ID of the metrics factory",
+    )
+    long_term_memory: LongTermMemoryConfPartial | None = Field(
+        default=None,
+        description="Partial configuration for long-term memory in episodic memory",
+    )
+    long_term_memory_enabled: bool | None = Field(
+        default=None,
+        description="Whether the long-term memory is enabled",
+    )
+    enabled: bool | None = Field(
+        default=True,
+        description="Whether the episodic memory is enabled",
+    )
 
     def merge(self, other: Self) -> EpisodicMemoryConf:
-        """Merge with another partial into a complete episodic memory config."""
+        """Merge scalar fields, then merge nested configuration blocks."""
+        # ---- Step 1: merge scalar fields (this ignores nested configs) ----
         merged = merge_partial_configs(self, other, EpisodicMemoryConfPartial)
+
+        # ---- Step 2: normalize partial nested configs ----
+        # Convert None -> empty partial so merge() always works
+        ltm_self = self.long_term_memory or LongTermMemoryConfPartial()
+        ltm_other = other.long_term_memory or LongTermMemoryConfPartial()
+
+        # ---- Step 3: perform merges using each component's own merge() method ----
         session_key = merged.session_key
         if session_key is None:
             raise ValueError("EpisodicMemoryConfPartial.merge() requires session_key")
 
-        ltm_merged = self._merge_backend_conf(other, session_key)
+        ltm_self.session_id = session_key
+        ltm_merged = ltm_self.merge(ltm_other)
 
+        # ---- Step 4: update nested configuration in the base result ----
         return EpisodicMemoryConf(
             session_key=session_key,
             metrics_factory_id=merged.metrics_factory_id
             if merged.metrics_factory_id is not None
             else "prometheus",
             long_term_memory=ltm_merged,
+            long_term_memory_enabled=True
+            if merged.long_term_memory_enabled is None
+            else merged.long_term_memory_enabled,
             enabled=True if merged.enabled is None else merged.enabled,
         )

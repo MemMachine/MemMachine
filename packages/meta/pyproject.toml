@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "memmachine"
 dynamic = ["version"]
-description = "MemMachine: Open-source long-term memory layer for AI agents and LLMs. Provides episodic memory and profile memory to enable persistent, context-aware AI applications that learn and remember across sessions."
+description = "MemMachine: Open-source long-term memory layer for AI agents and LLMs. Provides episodic memory, profile memory, and working memory to enable persistent, context-aware AI applications that learn and remember across sessions."
 readme = "README.md"
 keywords = [
     "memmachine",

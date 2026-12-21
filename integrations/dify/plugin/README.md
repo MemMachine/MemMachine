@@ -23,8 +23,8 @@ with better precision and depth.
 
 ## Key Features
 
-- **Multiple Memory Types:** MemMachine supports Episodic and
-    Personalized (Profile) memory types.
+- **Multiple Memory Types:** MemMachine supports Working (Short Term),
+    Persistent (Long Term), and Personalized (Profile) memory types.
 - **Developer Friendly APIs:** Python SDK, RESTful, and MCP interfaces and
     endpoints to make integrating MemMachine easy into your Agents. For more
     information, refer to the

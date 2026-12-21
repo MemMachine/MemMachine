@@ -1781,15 +1781,18 @@ class Memory:
         self,
         *,
         enabled: bool | None = None,
+        long_term_memory_enabled: bool | None = None,
         timeout: int | None = None,
     ) -> bool:
         """
         Configure episodic memory for this project.
 
+        Allows enabling or disabling episodic memory components independently.
         Only provided (non-None) values are updated.
 
         Args:
-            enabled: Whether episodic memory is enabled.
+            enabled: Whether episodic memory is enabled overall.
+            long_term_memory_enabled: Whether long-term memory is enabled.
             timeout: Request timeout in seconds (uses client default if not provided).
 
         Returns:
@@ -1809,6 +1812,7 @@ class Memory:
             org_id=self.__org_id,
             project_id=self.__project_id,
             enabled=enabled,
+            long_term_memory_enabled=long_term_memory_enabled,
         )
         v2_data = spec.model_dump(mode="json", exclude_none=True)
 

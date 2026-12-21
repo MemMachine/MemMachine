@@ -90,13 +90,15 @@ def test_search_memories(mock_client_class, mock_tool):
         "status": 0,
         "content": {
             "episodic_memory": {
-                "episodes": [
-                    {
-                        "content": "User prefers aisle seats on flights",
-                        "score": 0.95,
-                        "created_at": "2024-03-20T10:00:00Z",
-                    }
-                ]
+                "long_term_memory": {
+                    "episodes": [
+                        {
+                            "content": "User prefers aisle seats on flights",
+                            "score": 0.95,
+                            "created_at": "2024-03-20T10:00:00Z",
+                        }
+                    ]
+                }
             }
         },
     }

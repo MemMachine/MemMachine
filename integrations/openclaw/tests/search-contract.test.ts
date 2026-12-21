@@ -22,23 +22,25 @@ async function recall(result: Record<string, unknown>) {
   );
 }
 
-describe("episodic search parsing", () => {
+describe("nested episodic search parsing", () => {
   beforeEach(resetMockMemMachine);
 
-  it("includes episodic results", async () => {
+  it("includes long-term results", async () => {
     const result = await recall(searchResult({
-      episodes: [episode("ep-1", "episodic memory")],
+      long_term_memory: { episodes: [episode("long-1", "long memory")] },
     }));
 
-    expect(result).toMatchObject({ prependContext: expect.stringContaining("episodic memory") });
+    expect(result).toMatchObject({ prependContext: expect.stringContaining("long memory") });
   });
 
   it("preserves search entries in order", async () => {
     const result = await recall(searchResult({
-      episodes: [
-        episode("ep-1", "first memory"),
-        episode("ep-2", "second memory"),
-      ],
+      long_term_memory: {
+        episodes: [
+          episode("long-1", "first memory"),
+          episode("long-2", "second memory"),
+        ],
+      },
     }));
 
     const context = (result as { prependContext: string }).prependContext;
@@ -47,10 +49,12 @@ describe("episodic search parsing", () => {
 
   it("preserves duplicate search entries", async () => {
     const result = await recall(searchResult({
-      episodes: [
-        episode("same", "duplicate memory"),
-        episode("same", "duplicate memory"),
-      ],
+      long_term_memory: {
+        episodes: [
+          episode("same", "duplicate memory"),
+          episode("same", "duplicate memory"),
+        ],
+      },
     }));
 
     const context = (result as { prependContext: string }).prependContext;

@@ -21,7 +21,7 @@ which vector store container starts. Exactly one runs:
 | `event` (default) | event memory (`vector_store` + `segment_store`) | Qdrant |
 | `declarative` | declarative memory (`vector_graph_store`) | Neo4j |
 
-The choice must match `episodic_memory` in `configuration.yml`.
+The choice must match `episodic_memory.long_term_memory` in `configuration.yml`.
 
 ### 2. Configure MemMachine
 `./memmachine-compose.sh` generates a `configuration.yml` wired for the selected

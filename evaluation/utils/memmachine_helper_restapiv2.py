@@ -872,10 +872,9 @@ class MemmachineHelperRestapiv2(MemmachineHelperBase):
         if "content" not in data or "episodic_memory" not in data["content"]:
             return ""
         em = data["content"]["episodic_memory"]
-        if not isinstance(em, dict):
-            return ""
         ltm_ctx = ""
-        ltm_episodes = em.get("episodes", [])
+        ltm = em.get("long_term_memory", {})
+        ltm_episodes = ltm.get("episodes", [])
         for episode in ltm_episodes:
             metadata = episode.get("metadata", {})
             if "source_timestamp" in metadata:
@@ -899,6 +898,60 @@ class MemmachineHelperRestapiv2(MemmachineHelperBase):
                 f"<LONG TERM MEMORY EPISODES>\n{ltm_ctx}\n</LONG TERM MEMORY EPISODES>"
             )
         return ltm_ctx
+
+    def build_stm_ctx(self, data, use_xml=None, do_json_str=None):
+        if use_xml is None:
+            use_xml = True
+        if "content" not in data or "episodic_memory" not in data["content"]:
+            return ""
+        em = data["content"]["episodic_memory"]
+        stm_ctx = ""
+        stm = em.get("short_term_memory", {})
+        stm_episodes = stm.get("episodes", [])
+        for episode in stm_episodes:
+            metadata = episode.get("metadata", {})
+            if "source_timestamp" in metadata:
+                ts = metadata["source_timestamp"]
+            else:
+                ts = episode.get("created_at", "")
+            ts = self.locomo_timestamp_format(ts)
+            if "source_speaker" in metadata:
+                user = metadata["source_speaker"]
+            else:
+                user = episode.get("producer_id", "")
+            content = episode.get("content")
+            if not content:
+                continue
+            if do_json_str:
+                content = self.quote_by_json_str(content)
+            ctx = f"[{ts}] {user}: {content}"
+            stm_ctx += f"{ctx}\n"
+        if stm_ctx and use_xml:
+            stm_ctx = (
+                f"<WORKING MEMORY EPISODES>\n{stm_ctx}\n</WORKING MEMORY EPISODES>"
+            )
+        return stm_ctx
+
+    def build_stm_sum_ctx(self, data, use_xml=None, do_json_str=None):
+        if use_xml is None:
+            use_xml = True
+        if "content" not in data or "episodic_memory" not in data["content"]:
+            return ""
+        em = data["content"]["episodic_memory"]
+        stm_sum_ctx = ""
+        stm = em.get("short_term_memory", {})
+        stm_summaries = stm.get("episode_summary", [])
+        for stm_summary in stm_summaries:
+            if not stm_summary:
+                continue
+            if do_json_str:
+                stm_summary = self.quote_by_json_str(stm_summary)
+            stm_sum_ctx += f"{stm_summary}\n"
+        if stm_sum_ctx and use_xml:
+            stm_sum_ctx = (
+                f"<WORKING MEMORY SUMMARY>\n{stm_sum_ctx}\n</WORKING MEMORY SUMMARY>"
+            )
+        return stm_sum_ctx
 
     def build_sm_ctx(self, data, use_xml=None, do_json_str=None):
         if use_xml is None:
@@ -926,19 +979,29 @@ class MemmachineHelperRestapiv2(MemmachineHelperBase):
         Inputs:
             data (dict): data returned by search memories
         Outputs:
-            le = episodic memory episodes
+            le = long term memory episodes
+            se = short term memory episodes
+            ss = short term memory summaries
             sm = semantic memory facts
         """
-        le = []  # episodic memory episodes
+        le = []  # long term memory episodes
+        se = []  # short term memory episodes
+        ss = []  # short term memory summaries
         sm = []  # semantic memory facts
         try:
             content = data.get("content", {})
-            em = content.get("episodic_memory") or {}
-            sm = content.get("semantic_memory") or []
-            le = em.get("episodes", [])
+            em = content.get("episodic_memory", [])
+            sm = content.get("semantic_memory", [])
+            ltm = em.get("long_term_memory", {})
+            stm = em.get("short_term_memory", {})
+            le = ltm.get("episodes", [])
+            se = stm.get("episodes", [])
+            ss = stm.get("episode_summary", [])
+            if ss == [""]:
+                ss = []
         except Exception:
             pass
-        return le, sm
+        return le, se, ss, sm
 
     ############################################################
     # rest api semantic memory check functions

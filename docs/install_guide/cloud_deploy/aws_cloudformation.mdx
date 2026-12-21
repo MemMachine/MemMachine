@@ -476,9 +476,10 @@ Resources:
             database: profile_storage
 
           episodic_memory:
-            embedder: openai_embedder
-            reranker: my_reranker_id
-            vector_graph_store: my_storage_id
+            long_term_memory:
+              embedder: openai_embedder
+              reranker: my_reranker_id
+              vector_graph_store: my_storage_id
 
           semantic_memory:
             llm_model: openai_model

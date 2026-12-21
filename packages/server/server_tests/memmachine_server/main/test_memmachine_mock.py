@@ -26,6 +26,7 @@ from memmachine_server.common.configuration.episodic_config import (
     DeclarativeLongTermMemoryConf,
     EpisodicMemoryConfPartial,
     EventLongTermMemoryConf,
+    LongTermMemoryConfPartial,
 )
 from memmachine_server.common.configuration.retrieval_config import RetrievalAgentConf
 from memmachine_server.common.episode_store import (
@@ -119,7 +120,7 @@ async def test_delete_session_raises_session_not_found(
         await memmachine.delete_session(DummySessionData("missing-session"))
 
 
-def _minimal_conf(episodic_enabled: bool = True) -> Configuration:
+def _minimal_conf(long_term_memory_enabled: bool = True) -> Configuration:
     """Provide the minimal subset of configuration accessed in tests."""
     mock_rerankers = MagicMock()
     mock_rerankers.contains_reranker.return_value = True
@@ -138,13 +139,15 @@ def _minimal_conf(episodic_enabled: bool = True) -> Configuration:
     ret = MagicMock()
     ret.resources = resource_conf
     ret.episodic_memory = EpisodicMemoryConfPartial(
-        vector_graph_store=None,
-        embedder="default-embedder",
-        reranker="default-reranker",
-        enabled=episodic_enabled,
+        long_term_memory=LongTermMemoryConfPartial(
+            vector_graph_store=None,
+            embedder="default-embedder",
+            reranker="default-reranker",
+        ),
+        long_term_memory_enabled=long_term_memory_enabled,
     )
-    ret.default_episodic_memory_embedder = "default-embedder"
-    ret.default_episodic_memory_reranker = "default-reranker"
+    ret.default_long_term_memory_embedder = "default-embedder"
+    ret.default_long_term_memory_reranker = "default-reranker"
     ret.event_memory_ids.side_effect = lambda: Configuration.event_memory_ids(ret)
     ret.retrieval_agent = RetrievalAgentConf()
     semantic_conf = MagicMock()
@@ -325,41 +328,33 @@ def test_with_default_retrieval_agent_llm_falls_back_to_semantic_model(
     assert memmachine._conf.retrieval_agent.llm_model == "fallback-llm"
 
 
-def test_with_default_episodic_conf_enable_status(
+def test_with_default_long_conf_enable_status(
     minimal_conf_factory, patched_resource_manager
 ):
-    disabled_conf = minimal_conf_factory(episodic_enabled=False)
-    disabled_memmachine = MemMachine(disabled_conf, patched_resource_manager)
-    assert disabled_conf.episodic_memory.enabled is False
-    with pytest.raises(ResourceNotReadyError, match="Episodic memory is disabled"):
-        disabled_memmachine._with_default_episodic_memory_conf(session_key="session-2")
-    assert (
-        disabled_memmachine._episodic_memory_conf(
-            user_conf=None, session_key="session-2"
-        ).enabled
-        is False
+    min_conf = minimal_conf_factory(long_term_memory_enabled=False)
+    memmachine = MemMachine(min_conf, patched_resource_manager)
+    conf = memmachine._with_default_episodic_memory_conf(session_key="session-2")
+    assert min_conf.episodic_memory.long_term_memory_enabled is False
+    assert conf.long_term_memory_enabled is False
+    user_conf = EpisodicMemoryConfPartial(
+        long_term_memory_enabled=True,
     )
-
-    enabled_conf = minimal_conf_factory(episodic_enabled=True)
-    memmachine = MemMachine(enabled_conf, patched_resource_manager)
     conf = memmachine._with_default_episodic_memory_conf(
-        session_key="session-2", user_conf=EpisodicMemoryConfPartial(enabled=False)
+        session_key="session-2", user_conf=user_conf
     )
-    assert conf.enabled is False
-    conf = memmachine._with_default_episodic_memory_conf(
-        session_key="session-2", user_conf=EpisodicMemoryConfPartial(enabled=True)
-    )
-    assert conf.enabled is True
+    assert conf.long_term_memory_enabled is True
 
 
-_EVENT_PROJECT = EpisodicMemoryConfPartial(backend="event")
+_EVENT_PROJECT = EpisodicMemoryConfPartial(
+    long_term_memory=LongTermMemoryConfPartial(backend="event")
+)
 
 
 def test_an_event_project_takes_the_deployments_event_memory(
     minimal_conf_factory, patched_resource_manager
 ):
     conf = minimal_conf_factory()
-    conf.episodic_memory = EpisodicMemoryConfPartial(
+    conf.episodic_memory.long_term_memory = LongTermMemoryConfPartial(
         backend="event",
         vector_store="vs",
         segment_store="ss",
@@ -380,23 +375,23 @@ def test_an_event_project_takes_the_deployments_event_memory(
 @pytest.mark.parametrize(
     "missing", ["vector_store", "segment_store", "partition_registry"]
 )
-def test_an_event_deployment_missing_a_store_or_registry_disables_episodic_memory(
+def test_an_event_deployment_missing_a_store_or_registry_disables_long_term_memory(
     minimal_conf_factory, patched_resource_manager, missing
 ):
     conf = minimal_conf_factory()
-    episodic_memory = EpisodicMemoryConfPartial(
+    long_term_memory = LongTermMemoryConfPartial(
         backend="event",
         embedder="default-embedder",
         vector_store="vs",
         segment_store="ss",
         partition_registry="pr",
     )
-    setattr(episodic_memory, missing, None)
-    conf.episodic_memory = episodic_memory
+    setattr(long_term_memory, missing, None)
+    conf.episodic_memory.long_term_memory = long_term_memory
 
     MemMachine(conf, patched_resource_manager)
 
-    assert conf.episodic_memory.enabled is False
+    assert conf.episodic_memory.long_term_memory_enabled is False
 
 
 def test_a_deployment_without_event_memory_refuses_an_event_project(
@@ -415,13 +410,11 @@ def test_a_deployment_without_a_partition_registry_refuses_an_event_project(
 ):
     """A deployment without a partition registry refuses an event session, whose event memory it could neither serve nor delete."""
     conf = minimal_conf_factory()
-    conf.episodic_memory = EpisodicMemoryConfPartial(
-        backend="declarative",
-        vector_graph_store="default_store",
+    conf.episodic_memory.long_term_memory = LongTermMemoryConfPartial(
+        backend="event",
         vector_store="vs",
         segment_store="ss",
         embedder="default-embedder",
-        reranker="default-reranker",
     )
     memmachine = MemMachine(conf, patched_resource_manager)
 
@@ -443,8 +436,10 @@ async def test_create_session_passes_generated_config(
     memmachine = MemMachine(minimal_conf, patched_resource_manager)
 
     user_conf = EpisodicMemoryConfPartial(
-        embedder="custom-embed",
-        reranker="custom-reranker",
+        long_term_memory=LongTermMemoryConfPartial(
+            embedder="custom-embed",
+            reranker="custom-reranker",
+        )
     )
     await memmachine.create_session(
         "alpha",
@@ -471,7 +466,11 @@ async def test_query_search_runs_targeted_memory_tasks(
     dummy_session = DummySessionData("s1")
 
     async_episodic = AsyncMock(
-        return_value=EpisodicMemory.QueryResponse(episodes=[]),
+        return_value=EpisodicMemory.QueryResponse(
+            long_term_memory=EpisodicMemory.QueryResponse.LongTermMemoryResponse(
+                episodes=[]
+            ),
+        )
     )
     monkeypatch.setattr(MemMachine, "_search_episodic_memory", async_episodic)
 
@@ -518,7 +517,11 @@ async def test_query_search_uses_retrieval_agent_when_agent_mode_enabled(
     monkeypatch.setattr(MemMachine, "_get_retrieval_agent", get_retrieval_agent)
 
     async_episodic = AsyncMock(
-        return_value=EpisodicMemory.QueryResponse(episodes=[]),
+        return_value=EpisodicMemory.QueryResponse(
+            long_term_memory=EpisodicMemory.QueryResponse.LongTermMemoryResponse(
+                episodes=[]
+            ),
+        )
     )
     monkeypatch.setattr(MemMachine, "_search_episodic_memory", async_episodic)
 
@@ -545,10 +548,12 @@ async def test_query_episodic_with_retrieval_agent_dedupes_long_term_episodes(
     long_episode = _make_episode("long-1", "s1")
 
     long_only_response = EpisodicMemory.QueryResponse(
-        episodes=[
-            EpisodeResponse(score=0.8, **long_episode.model_dump()),
-            EpisodeResponse(score=0.7, **long_episode.model_dump()),
-        ],
+        long_term_memory=EpisodicMemory.QueryResponse.LongTermMemoryResponse(
+            episodes=[
+                EpisodeResponse(score=0.8, **long_episode.model_dump()),
+                EpisodeResponse(score=0.7, **long_episode.model_dump()),
+            ]
+        ),
     )
 
     episodic_session = object.__new__(EpisodicMemory)
@@ -578,7 +583,7 @@ async def test_query_episodic_with_retrieval_agent_dedupes_long_term_episodes(
                     produced_for_id=episode.produced_for_id,
                     metadata=episode.metadata,
                 )
-                for episode in long_term_response.episodes
+                for episode in long_term_response.long_term_memory.episodes
             ]
             return episodes, {}
 
@@ -593,7 +598,9 @@ async def test_query_episodic_with_retrieval_agent_dedupes_long_term_episodes(
     )
 
     assert response is not None
-    assert [episode.uid for episode in response.episodes] == [_uid("long-1")]
+    assert [episode.uid for episode in response.long_term_memory.episodes] == [
+        _uid("long-1")
+    ]
     assert episodic_session.query_memory.await_count == 1
 
 
@@ -604,7 +611,11 @@ async def test_query_search_skips_unrequested_memories(
     dummy_session = DummySessionData("s2")
 
     async_episodic = AsyncMock(
-        return_value=EpisodicMemory.QueryResponse(episodes=[]),
+        return_value=EpisodicMemory.QueryResponse(
+            long_term_memory=EpisodicMemory.QueryResponse.LongTermMemoryResponse(
+                episodes=[]
+            ),
+        )
     )
     monkeypatch.setattr(MemMachine, "_search_episodic_memory", async_episodic)
 
@@ -1557,13 +1568,11 @@ async def test_an_invalid_configuration_creates_no_partition(
     minimal_conf_factory, patched_resource_manager, partition_registry
 ):
     conf = minimal_conf_factory()
-    conf.episodic_memory = EpisodicMemoryConfPartial(
-        backend="declarative",
-        vector_graph_store="default_store",
+    conf.episodic_memory.long_term_memory = LongTermMemoryConfPartial(
+        backend="event",
         vector_store="vs",
         segment_store="ss",
         embedder="default-embedder",
-        reranker="default-reranker",
     )
     machine, _ = _session_machine(conf, patched_resource_manager)
 
@@ -1895,6 +1904,7 @@ async def test_a_sessions_flags_are_updated_under_its_partition_key(
     session_manager.update_session_episodic_config.assert_awaited_once_with(
         session_key=partition_key,
         enabled=False,
+        long_term_memory_enabled=None,
     )
     with pytest.raises(SessionNotFoundError, match="'beta'"):
         await machine.update_session_episodic_config("beta", enabled=False)
@@ -2139,7 +2149,11 @@ async def test_query_search_skips_semantic_memory_when_disabled(
     dummy_session = DummySessionData("disabled-search")
 
     async_episodic = AsyncMock(
-        return_value=EpisodicMemory.QueryResponse(episodes=[]),
+        return_value=EpisodicMemory.QueryResponse(
+            long_term_memory=EpisodicMemory.QueryResponse.LongTermMemoryResponse(
+                episodes=[]
+            ),
+        )
     )
     monkeypatch.setattr(MemMachine, "_search_episodic_memory", async_episodic)
     patched_resource_manager.get_semantic_session_manager = AsyncMock()
@@ -2170,7 +2184,11 @@ async def test_query_search_uses_semantic_memory_when_enabled(
     dummy_session = DummySessionData("enabled-search")
 
     async_episodic = AsyncMock(
-        return_value=EpisodicMemory.QueryResponse(episodes=[]),
+        return_value=EpisodicMemory.QueryResponse(
+            long_term_memory=EpisodicMemory.QueryResponse.LongTermMemoryResponse(
+                episodes=[]
+            ),
+        )
     )
     monkeypatch.setattr(MemMachine, "_search_episodic_memory", async_episodic)
 

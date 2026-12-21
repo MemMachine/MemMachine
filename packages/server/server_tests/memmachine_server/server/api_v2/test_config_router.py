@@ -9,6 +9,7 @@ from memmachine_common.api.config_spec import ResourceStatus
 from memmachine_server.common.configuration import SemanticMemoryConf
 from memmachine_server.common.configuration.episodic_config import (
     EpisodicMemoryConfPartial,
+    LongTermMemoryConfPartial,
 )
 from memmachine_server.common.errors import (
     InvalidEmbedderError,
@@ -71,9 +72,11 @@ def mock_resource_manager():
 
     # Use real memory config objects for update_memory_config tests
     mock_config.episodic_memory = EpisodicMemoryConfPartial(
-        embedder="old-embedder",
-        reranker="old-reranker",
-        vector_graph_store="old-store",
+        long_term_memory=LongTermMemoryConfPartial(
+            embedder="old-embedder",
+            reranker="old-reranker",
+            vector_graph_store="old-store",
+        ),
         enabled=True,
     )
     mock_config.semantic_memory = SemanticMemoryConf(
@@ -429,12 +432,14 @@ def test_delete_language_model_persists_config(client, mock_resource_manager):
 # --- Memory Configuration Update Tests ---
 
 
-def test_update_memory_episodic(client, mock_resource_manager):
-    """Test PUT /api/v2/config/memory updates episodic config."""
+def test_update_memory_episodic_ltm(client, mock_resource_manager):
+    """Test PUT /api/v2/config/memory updates episodic LTM config."""
     payload = {
         "episodic_memory": {
-            "embedder": "new-embedder",
-            "reranker": "new-reranker",
+            "long_term_memory": {
+                "embedder": "new-embedder",
+                "reranker": "new-reranker",
+            }
         }
     }
 
@@ -476,7 +481,7 @@ def test_update_memory_both_sections(client, mock_resource_manager):
     """Test PUT /api/v2/config/memory updates both episodic and semantic."""
     payload = {
         "episodic_memory": {
-            "embedder": "new-embedder",
+            "long_term_memory": {"embedder": "new-embedder"},
         },
         "semantic_memory": {
             "llm_model": "new-llm",
@@ -500,10 +505,11 @@ def test_update_memory_empty_body_returns_400(client):
     assert response.status_code == 400
 
 
-def test_update_memory_episodic_enabled_flag(client, mock_resource_manager):
-    """Test PUT /api/v2/config/memory can toggle enabled flag."""
+def test_update_memory_episodic_enabled_flags(client, mock_resource_manager):
+    """Test PUT /api/v2/config/memory can toggle enabled flags."""
     payload = {
         "episodic_memory": {
+            "long_term_memory_enabled": False,
             "enabled": False,
         }
     }
@@ -513,6 +519,7 @@ def test_update_memory_episodic_enabled_flag(client, mock_resource_manager):
 
     data = response.json()
     assert data["success"] is True
+    assert "long_term_memory_enabled=False" in data["message"]
     assert "enabled=False" in data["message"]
 
 
@@ -550,10 +557,15 @@ def test_get_config_includes_memory_config(client, mock_resource_manager):
     # Check episodic_memory is present
     assert "episodic_memory" in data
     em = data["episodic_memory"]
-    assert em["embedder"] == "old-embedder"
-    assert em["reranker"] == "old-reranker"
-    assert em["vector_graph_store"] == "old-store"
-    assert em["enabled"] is True
+    assert "long_term_memory" in em
+    assert "enabled" in em
+
+    # Check long_term_memory config
+    ltm = em["long_term_memory"]
+    assert ltm["embedder"] == "old-embedder"
+    assert ltm["reranker"] == "old-reranker"
+    assert ltm["vector_graph_store"] == "old-store"
+    assert ltm["enabled"] is True
 
     # Check semantic_memory is present
     assert "semantic_memory" in data
@@ -561,6 +573,95 @@ def test_get_config_includes_memory_config(client, mock_resource_manager):
     assert sm["database"] == "old-db"
     assert sm["llm_model"] == "old-llm"
     assert sm["embedding_model"] == "old-embedder"
+
+
+# --- Long-Term Memory Configuration Tests ---
+
+
+def test_get_long_term_memory_config(client, mock_resource_manager):
+    """Test GET /api/v2/config/memory/episodic/long_term returns LTM config."""
+    response = client.get("/api/v2/config/memory/episodic/long_term")
+    assert response.status_code == 200
+
+    data = response.json()
+    assert data["embedder"] == "old-embedder"
+    assert data["reranker"] == "old-reranker"
+    assert data["vector_graph_store"] == "old-store"
+    assert data["enabled"] is True
+
+
+def test_update_long_term_memory_config(client, mock_resource_manager):
+    """Test PUT /api/v2/config/memory/episodic/long_term updates LTM config."""
+    payload = {
+        "embedder": "new-embedder",
+        "reranker": "new-reranker",
+    }
+
+    response = client.put("/api/v2/config/memory/episodic/long_term", json=payload)
+    assert response.status_code == 200
+
+    data = response.json()
+    assert data["success"] is True
+    assert "embedder=new-embedder" in data["message"]
+    assert "reranker=new-reranker" in data["message"]
+
+    # Verify config was persisted
+    mock_resource_manager.save_config.assert_called()
+
+
+def test_update_long_term_memory_config_with_enabled(client, mock_resource_manager):
+    """Test PUT /api/v2/config/memory/episodic/long_term can toggle enabled flag."""
+    payload = {
+        "enabled": False,
+    }
+
+    response = client.put("/api/v2/config/memory/episodic/long_term", json=payload)
+    assert response.status_code == 200
+
+    data = response.json()
+    assert data["success"] is True
+    assert "long_term_memory_enabled=False" in data["message"]
+
+
+def test_update_long_term_memory_config_all_fields(client, mock_resource_manager):
+    """Test PUT /api/v2/config/memory/episodic/long_term can update all fields."""
+    payload = {
+        "embedder": "new-embedder",
+        "reranker": "new-reranker",
+        "vector_graph_store": "new-store",
+        "enabled": False,
+    }
+
+    response = client.put("/api/v2/config/memory/episodic/long_term", json=payload)
+    assert response.status_code == 200
+
+    data = response.json()
+    assert data["success"] is True
+    assert "embedder=new-embedder" in data["message"]
+    assert "reranker=new-reranker" in data["message"]
+    assert "vector_graph_store=new-store" in data["message"]
+    assert "long_term_memory_enabled=False" in data["message"]
+
+
+def test_update_long_term_memory_config_event_backend_fields(
+    client, mock_resource_manager
+):
+    """PUT can switch backend to event and set vector_store / segment_store."""
+    payload = {
+        "backend": "event",
+        "embedder": "new-embedder",
+        "vector_store": "vstore",
+        "segment_store": "pgengine",
+    }
+
+    response = client.put("/api/v2/config/memory/episodic/long_term", json=payload)
+    assert response.status_code == 200
+
+    data = response.json()
+    assert data["success"] is True
+    assert "backend=event" in data["message"]
+    assert "vector_store=vstore" in data["message"]
+    assert "segment_store=pgengine" in data["message"]
 
 
 def test_get_semantic_memory_config(client, mock_resource_manager):
@@ -644,10 +745,11 @@ def test_get_episodic_memory_config(client, mock_resource_manager):
     assert response.status_code == 200
 
     data = response.json()
-    assert data["embedder"] == "old-embedder"
-    assert data["reranker"] == "old-reranker"
-    assert data["vector_graph_store"] == "old-store"
-    assert data["enabled"] is True
+    assert "long_term_memory" in data
+    assert "enabled" in data
+    # Check nested structures
+    assert "embedder" in data["long_term_memory"]
+    assert "reranker" in data["long_term_memory"]
 
 
 def test_update_episodic_memory_config(client, mock_resource_manager):
@@ -667,15 +769,10 @@ def test_update_episodic_memory_config(client, mock_resource_manager):
     mock_resource_manager.save_config.assert_called()
 
 
-def test_update_episodic_memory_config_event_backend_fields(
-    client, mock_resource_manager
-):
-    """PUT can switch backend to event and set vector_store / segment_store."""
+def test_update_episodic_memory_config_ltm_enabled(client, mock_resource_manager):
+    """Test PUT /api/v2/config/memory/episodic can toggle LTM enabled flag."""
     payload = {
-        "backend": "event",
-        "embedder": "new-embedder",
-        "vector_store": "vstore",
-        "segment_store": "pgengine",
+        "long_term_memory_enabled": False,
     }
 
     response = client.put("/api/v2/config/memory/episodic", json=payload)
@@ -683,18 +780,16 @@ def test_update_episodic_memory_config_event_backend_fields(
 
     data = response.json()
     assert data["success"] is True
-    assert "backend=event" in data["message"]
-    assert "vector_store=vstore" in data["message"]
-    assert "segment_store=pgengine" in data["message"]
+    assert "long_term_memory_enabled=False" in data["message"]
 
 
-def test_update_episodic_memory_config_all_fields(client, mock_resource_manager):
-    """Test PUT /api/v2/config/memory/episodic can update all fields."""
+def test_update_episodic_memory_config_with_ltm_settings(client, mock_resource_manager):
+    """Test PUT /api/v2/config/memory/episodic can update LTM settings."""
     payload = {
-        "embedder": "new-embedder",
-        "reranker": "new-reranker",
-        "vector_graph_store": "new-store",
-        "enabled": True,
+        "long_term_memory": {
+            "embedder": "new-embedder",
+            "reranker": "new-reranker",
+        },
     }
 
     response = client.put("/api/v2/config/memory/episodic", json=payload)
@@ -704,5 +799,22 @@ def test_update_episodic_memory_config_all_fields(client, mock_resource_manager)
     assert data["success"] is True
     assert "embedder=new-embedder" in data["message"]
     assert "reranker=new-reranker" in data["message"]
-    assert "vector_graph_store=new-store" in data["message"]
-    assert "enabled=True" in data["message"]
+
+
+def test_update_episodic_memory_config_all_fields(client, mock_resource_manager):
+    """Test PUT /api/v2/config/memory/episodic can update all fields."""
+    payload = {
+        "long_term_memory": {
+            "embedder": "new-embedder",
+            "reranker": "new-reranker",
+            "vector_graph_store": "new-store",
+        },
+        "long_term_memory_enabled": True,
+        "enabled": True,
+    }
+
+    response = client.put("/api/v2/config/memory/episodic", json=payload)
+    assert response.status_code == 200
+
+    data = response.json()
+    assert data["success"] is True

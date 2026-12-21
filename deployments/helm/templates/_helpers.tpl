@@ -1,14 +1,14 @@
 {{/*
 memmachine.ltmBackend
-Returns episodicMemory.backend, failing the render when it is
+Returns episodicMemory.longTermMemory.backend, failing the render when it is
 anything other than "declarative" or "event". Every template that branches on
 the backend goes through this, so a typo stops the install instead of silently
 falling through to one of the branches.
 */}}
 {{- define "memmachine.ltmBackend" -}}
-{{- $backend := .Values.episodicMemory.backend | toString -}}
+{{- $backend := .Values.episodicMemory.longTermMemory.backend | toString -}}
 {{- if not (has $backend (list "declarative" "event")) -}}
-{{- fail (printf "episodicMemory.backend must be \"declarative\" or \"event\", got %q" $backend) -}}
+{{- fail (printf "episodicMemory.longTermMemory.backend must be \"declarative\" or \"event\", got %q" $backend) -}}
 {{- end -}}
 {{- $backend -}}
 {{- end -}}

@@ -37,6 +37,7 @@ from memmachine_server.common.configuration.embedder_conf import (
 )
 from memmachine_server.common.configuration.episodic_config import (
     EpisodicMemoryConfPartial,
+    LongTermMemoryConfPartial,
 )
 from memmachine_server.common.configuration.language_model_conf import (
     AmazonBedrockLanguageModelConf,
@@ -171,11 +172,18 @@ class ConfigurationWizard:
 
     @cached_property
     def episodic_memory_conf(self) -> EpisodicMemoryConfPartial:
-        """Generate episodic memory configuration (event-backend default).
+        """Generate episodic memory configuration."""
+        return EpisodicMemoryConfPartial(
+            long_term_memory=self.long_term_memory_conf,
+        )
+
+    @cached_property
+    def long_term_memory_conf(self) -> LongTermMemoryConfPartial:
+        """Generate long-term memory configuration (event-backend default).
 
         Vector store selection: see `vector_store_id`.
         """
-        return EpisodicMemoryConfPartial(
+        return LongTermMemoryConfPartial(
             backend="event",
             embedder=self.EMBEDDER_NAME,
             reranker=self.RERANKER_NAME,

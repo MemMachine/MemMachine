@@ -15,7 +15,7 @@
 # in .env before starting.
 #
 # For the declarative (Neo4j) backend instead, use COMPOSE_PROFILES=declarative
-# and an episodic_memory with `vector_graph_store` — see
+# and an episodic_memory.long_term_memory with `vector_graph_store` — see
 # sample_configs/episodic_memory_config.cpu.sample.
 
 logging:
@@ -26,16 +26,17 @@ episode_store:
   database: profile_storage
 
 episodic_memory:
-  backend: event
-  embedder: openai_embedder
-  reranker: my_reranker_id          # optional; omit to order by embedding score
-  vector_store: event_vector_store  # Qdrant, below
-  segment_store: profile_storage    # a relational DB; the segment store is built from it
-  partition_registry: profile_storage  # a relational DB holding the registry of event memory's partitions
-  # segmenter:                      # optional — defaults to passthrough
-  #   type: passthrough             # or: text (with max_chunk_length)
-  # deriver:                        # optional — defaults to whole_text
-  #   type: whole_text              # or: sentence_text
+  long_term_memory:
+    backend: event
+    embedder: openai_embedder
+    reranker: my_reranker_id          # optional; omit to order by embedding score
+    vector_store: event_vector_store  # Qdrant, below
+    segment_store: profile_storage    # a relational DB; the segment store is built from it
+    partition_registry: profile_storage  # a relational DB holding the registry of event memory's partitions
+    # segmenter:                      # optional — defaults to passthrough
+    #   type: passthrough             # or: text (with max_chunk_length)
+    # deriver:                        # optional — defaults to whole_text
+    #   type: whole_text              # or: sentence_text
 
 retrieval_agent:
   llm_model: openai_model

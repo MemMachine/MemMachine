@@ -897,12 +897,21 @@ class SearchResult(BaseModel):
     ]
 
 
-class EpisodicSearchResult(BaseModel):
-    """Episodic payload returned by `/memories/search`."""
+class EpisodicSearchLongTermMemory(BaseModel):
+    """Long-term episodic memory search results."""
 
     episodes: Annotated[
         list[EpisodeResponse],
-        Field(..., description=SpecDoc.EPISODIC_EPISODES),
+        Field(..., description=SpecDoc.EPISODIC_LONG_EPISODES),
+    ]
+
+
+class EpisodicSearchResult(BaseModel):
+    """Episodic payload returned by `/memories/search`."""
+
+    long_term_memory: Annotated[
+        EpisodicSearchLongTermMemory,
+        Field(..., description=SpecDoc.EPISODIC_LONG_TERM),
     ]
 
 
@@ -1556,6 +1565,13 @@ class EpisodicMemoryConfigEntry(BaseModel):
             description=SpecDoc.EPISODIC_ENABLED,
         ),
     ]
+    long_term_memory_enabled: Annotated[
+        bool,
+        Field(
+            ...,
+            description=SpecDoc.EPISODIC_LTM_ENABLED,
+        ),
+    ]
 
 
 class ConfigureEpisodicMemorySpec(_WithOrgAndProj):
@@ -1566,6 +1582,41 @@ class ConfigureEpisodicMemorySpec(_WithOrgAndProj):
         Field(
             default=None,
             description=SpecDoc.EPISODIC_ENABLED,
+        ),
+    ]
+    long_term_memory_enabled: Annotated[
+        bool | None,
+        Field(
+            default=None,
+            description=SpecDoc.EPISODIC_LTM_ENABLED,
+        ),
+    ]
+
+
+class GetLongTermMemoryConfigSpec(_WithOrgAndProj):
+    """Specification model for getting long-term memory configuration."""
+
+
+class LongTermMemoryConfigEntry(BaseModel):
+    """Response model for long-term memory configuration."""
+
+    enabled: Annotated[
+        bool,
+        Field(
+            ...,
+            description=SpecDoc.EPISODIC_LTM_ENABLED,
+        ),
+    ]
+
+
+class ConfigureLongTermMemorySpec(_WithOrgAndProj):
+    """Specification model for configuring long-term memory for a session."""
+
+    enabled: Annotated[
+        bool | None,
+        Field(
+            default=None,
+            description=SpecDoc.EPISODIC_LTM_ENABLED,
         ),
     ]
 

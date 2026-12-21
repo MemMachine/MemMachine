@@ -98,9 +98,10 @@ Now, reference these resource IDs in your `episodic_memory` and `semantic_memory
 ```yaml
 episodic_memory:
   enabled: true
-  vector_graph_store: my-neo4j-db # Assumes you defined this in resources.databases
-  embedder: my-bedrock-embedder
-  reranker: my-bedrock-reranker
+  long_term_memory:
+    vector_graph_store: my-neo4j-db # Assumes you defined this in resources.databases
+    embedder: my-bedrock-embedder
+    reranker: my-bedrock-reranker
 
 semantic_memory:
   database: my-postgres-db # Assumes you defined this in resources.databases

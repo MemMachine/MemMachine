@@ -50,6 +50,7 @@ While primarily focused on Episodic data, the manager also facilitates the retri
 
 #### 3. Graceful Shutdown
 When the server receives a shutdown signal, the Manager is responsible for:
+- Flushing any pending "summarization" loops to the database.
 - Closing all active vector database connections.
 - Clearing the instance cache.
 

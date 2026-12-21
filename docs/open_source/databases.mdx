@@ -27,7 +27,7 @@ By default, it utilizes the following Databases:
 The event-backed long-term memory path stores embeddings in a VectorStore and
 keeps event segments in a relational database. Configure the VectorStore under
 `resources.databases`, then reference it from
-`episodic_memory.vector_store`.
+`episodic_memory.long_term_memory.vector_store`.
 
 Supported VectorStore providers include Qdrant, Milvus, SQLiteVectorStore, and
 SQLiteVecVectorStore. SQLiteVectorStore is installed by default; the others
@@ -36,7 +36,7 @@ need an extra: `pip install "memmachine-server[qdrant]"`,
 store name `event_memory`, and each session's data is a partition of it; a
 Milvus collection is named `sys_` followed by the vector store name. Event
 memory keeps the registry of its partitions in the relational database that
-`episodic_memory.partition_registry` names, so any number of
+`episodic_memory.long_term_memory.partition_registry` names, so any number of
 server processes can share one Qdrant or Milvus backend; the SQLite stores are
 bound to one node. The registry mints each partition's UUID, a random UUID
 under which the vector store and the segment store keep the partition's data,
@@ -73,10 +73,11 @@ resources:
         request_timeout_seconds: 30
 
 episodic_memory:
-  backend: event
-  vector_store: milvus_vector_store
-  segment_store: profile_storage
-  partition_registry: profile_storage
+  long_term_memory:
+    backend: event
+    vector_store: milvus_vector_store
+    segment_store: profile_storage
+    partition_registry: profile_storage
 ```
 
 Upgrading does not carry existing vector store data over. The stores name

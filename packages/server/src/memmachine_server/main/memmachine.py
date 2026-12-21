@@ -25,6 +25,7 @@ from memmachine_server.common.configuration.episodic_config import (
     EpisodicMemoryConf,
     EpisodicMemoryConfPartial,
     EventLongTermMemoryConf,
+    LongTermMemoryConfPartial,
 )
 from memmachine_server.common.configuration.retrieval_config import RetrievalAgentConf
 from memmachine_server.common.episode_store import (
@@ -212,93 +213,97 @@ class MemMachine:
         # Can not put the logic into the data type
 
         if self._conf.episodic_memory is None:
-            self._conf.episodic_memory = EpisodicMemoryConfPartial(enabled=False)
-            return
+            self._conf.episodic_memory = EpisodicMemoryConfPartial()
+            self._conf.episodic_memory.enabled = False
+        if self._conf.episodic_memory.long_term_memory is None:
+            self._conf.episodic_memory.long_term_memory = LongTermMemoryConfPartial()
+            self._conf.episodic_memory.long_term_memory_enabled = False
 
         # Always resolve defaults so that merge() can produce valid full
-        # configs.  _resolve_episodic_defaults() will gracefully disable the
+        # configs.  _resolve_ltm_defaults() will gracefully disable the
         # subsystem if required resources are missing.
-        self._resolve_episodic_defaults()
+        self._resolve_ltm_defaults()
 
-    def _resolve_episodic_defaults(self) -> None:
-        """Resolve episodic memory defaults, disabling if resources are unavailable."""
-        em = self._conf.episodic_memory
+    def _resolve_ltm_defaults(self) -> None:
+        """Resolve long-term memory defaults, disabling if resources are unavailable."""
+        ltm = self._conf.episodic_memory.long_term_memory
+        assert ltm is not None
 
-        em.embedder = self._resolve_episodic_resource_default(
-            current_value=em.embedder,
-            default_getter=lambda: self._conf.default_episodic_memory_embedder,
+        ltm.embedder = self._resolve_ltm_resource_default(
+            current_value=ltm.embedder,
+            default_getter=lambda: self._conf.default_long_term_memory_embedder,
             missing_warning=(
-                "No default embedder configured; disabling episodic memory."
+                "No default embedder configured; disabling long-term episodic memory."
             ),
         )
-        if em.embedder is None:
+        if ltm.embedder is None:
             return
 
         # Reranker is required for declarative; optional for event.
         # `backend is None` means the writer predates the discriminator, so
         # treat it as declarative for backwards compatibility (matches the
         # parse-time default).
-        backend = em.backend if em.backend is not None else "declarative"
+        backend = ltm.backend if ltm.backend is not None else "declarative"
         if backend == "declarative":
-            em.reranker = self._resolve_episodic_resource_default(
-                current_value=em.reranker,
-                default_getter=lambda: self._conf.default_episodic_memory_reranker,
+            ltm.reranker = self._resolve_ltm_resource_default(
+                current_value=ltm.reranker,
+                default_getter=lambda: self._conf.default_long_term_memory_reranker,
                 missing_warning=(
-                    "No default reranker configured; disabling episodic memory."
+                    "No default reranker configured; disabling long-term episodic memory."
                 ),
             )
-            if em.reranker is None:
+            if ltm.reranker is None:
                 return
 
-            if em.vector_graph_store is None:
-                em.vector_graph_store = "default_store"
+            if ltm.vector_graph_store is None:
+                ltm.vector_graph_store = "default_store"
         else:
             # Event backend: reranker is optional; only resolve if explicit or
             # available as a default.
-            if em.reranker is None:
+            if ltm.reranker is None:
                 try:
-                    em.reranker = self._conf.default_episodic_memory_reranker
+                    ltm.reranker = self._conf.default_long_term_memory_reranker
                 except Exception:
-                    em.reranker = None
+                    ltm.reranker = None
 
             # vector_store, segment_store, and partition_registry are required
-            # to materialize an event-backed episodic memory. If any is
+            # to materialize an event-backed long-term memory. If any is
             # missing, disable.
             missing = [
                 name
                 for name, value in (
-                    ("vector_store", em.vector_store),
-                    ("segment_store", em.segment_store),
-                    ("partition_registry", em.partition_registry),
+                    ("vector_store", ltm.vector_store),
+                    ("segment_store", ltm.segment_store),
+                    ("partition_registry", ltm.partition_registry),
                 )
                 if value is None
             ]
             if missing:
-                self._disable_episodic_memory(
-                    "Event-backed episodic memory requires vector_store, "
+                self._disable_long_term_memory(
+                    "Event-backed long-term memory requires vector_store, "
                     f"segment_store, and partition_registry; missing: "
-                    f"{', '.join(missing)}. Disabling episodic memory."
+                    f"{', '.join(missing)}. Disabling long-term episodic memory."
                 )
 
-    def _disable_episodic_memory(self, warning_message: str) -> None:
-        """Disable episodic memory and emit a warning message."""
+    def _disable_long_term_memory(self, warning_message: str) -> None:
+        """Disable long-term memory and emit a warning message."""
         logger.warning(warning_message)
-        self._conf.episodic_memory.enabled = False
+        self._conf.episodic_memory.long_term_memory_enabled = False
 
-    def _resolve_episodic_resource_default(
+    def _resolve_ltm_resource_default(
         self,
         *,
         current_value: str | None,
         default_getter: Callable[[], str],
         missing_warning: str,
     ) -> str | None:
-        """Return configured value or fallback default; disable episodic memory on failure."""
+        """Return configured value or fallback default; disable long-term memory on failure."""
         if current_value is not None:
             return current_value
         try:
             return default_getter()
         except Exception:
-            self._disable_episodic_memory(missing_warning)
+            self._disable_long_term_memory(missing_warning)
             return None
 
     def _initialize_default_retrieval_agent_configuration(self) -> None:
@@ -350,12 +355,14 @@ class MemMachine:
         return None
 
     def _resolve_retrieval_reranker_fallback(self) -> str | None:
-        """Resolve retrieval-agent reranker from episodic memory defaults."""
-        reranker = self._conf.episodic_memory.reranker
-        if reranker is not None and self._conf.resources.rerankers.contains_reranker(
-            reranker
+        """Resolve retrieval-agent reranker from long-term memory defaults."""
+        ltm = self._conf.episodic_memory.long_term_memory
+        if (
+            ltm is not None
+            and ltm.reranker is not None
+            and self._conf.resources.rerankers.contains_reranker(ltm.reranker)
         ):
-            return reranker
+            return ltm.reranker
         return None
 
     async def _get_retrieval_agent(self) -> AgentToolBase | None:
@@ -626,6 +633,7 @@ class MemMachine:
                 has event memory on a deployment that configures none.
 
         """
+        # Get default prompts from config, with fallbacks
         try:
             if not self._conf.episodic_memory.enabled:
                 raise ResourceNotReadyError("Episodic memory is disabled")
@@ -651,10 +659,11 @@ class MemMachine:
 
     @staticmethod
     def _disabled_episodic_conf(session_key: str) -> EpisodicMemoryConf:
-        """Return a minimal episodic config with episodic memory disabled."""
+        """Return a minimal episodic config with all memory disabled."""
         return EpisodicMemoryConf(
             session_key=session_key,
             long_term_memory=None,
+            long_term_memory_enabled=False,
             enabled=False,
         )
 
@@ -956,13 +965,18 @@ class MemMachine:
         self,
         session_key: str,
         enabled: bool | None = None,
+        long_term_memory_enabled: bool | None = None,
     ) -> None:
         """
         Update episodic memory configuration flags for a session.
 
+        This allows enabling/disabling episodic memory and long-term memory
+        independently for a specific session.
+
         Args:
             session_key: The session key to update.
-            enabled: Whether episodic memory is enabled.
+            enabled: Whether episodic memory is enabled overall.
+            long_term_memory_enabled: Whether long-term memory is enabled.
 
         Raises:
             SessionNotFoundError: If the session does not exist.
@@ -975,6 +989,7 @@ class MemMachine:
         await session_data_manager.update_session_episodic_config(
             session_key=str(registration.partition_uuid),
             enabled=enabled,
+            long_term_memory_enabled=long_term_memory_enabled,
         )
         await self._require_live_partition(registration, session_key)
 
@@ -1224,8 +1239,17 @@ class MemMachine:
         expand_context: int,
         score_threshold: float,
         search_filter: FilterExpr | None,
-    ) -> EpisodicMemory.QueryResponse:
-        """Build episodic query response using retrieval-agent search."""
+    ) -> EpisodicMemory.QueryResponse | None:
+        """Build episodic query response using retrieval-agent long-term search."""
+        if episodic_session.long_term_memory is None:
+            return await episodic_session.query_memory(
+                query=query,
+                limit=limit,
+                expand_context=expand_context,
+                score_threshold=score_threshold,
+                property_filter=search_filter,
+            )
+
         search_limit = limit if limit is not None else 20
         normalized_long_episodes = await self._run_retrieval_agent_long_term_search(
             episodic_session=episodic_session,
@@ -1245,10 +1269,12 @@ class MemMachine:
         )
 
         return EpisodicMemory.QueryResponse(
-            episodes=[
-                EpisodeResponse(score=score, **episode.model_dump())
-                for score, episode in unique_scored_long_episodes
-            ],
+            long_term_memory=EpisodicMemory.QueryResponse.LongTermMemoryResponse(
+                episodes=[
+                    EpisodeResponse(score=score, **episode.model_dump())
+                    for score, episode in unique_scored_long_episodes
+                ],
+            ),
         )
 
     async def _run_retrieval_agent_long_term_search(

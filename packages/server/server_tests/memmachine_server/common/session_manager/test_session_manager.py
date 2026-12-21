@@ -69,6 +69,7 @@ def episodic_memory_conf():
             embedder="test_embedder",
             reranker="test_reranker",
         ),
+        long_term_memory_enabled=True,
         enabled=True,
     )
 
@@ -438,25 +439,52 @@ async def test_get_sessions_empty(session_manager: SessionDataManager):
 
 
 @pytest.mark.asyncio
-async def test_update_session_episodic_config(
+async def test_concurrent_episodic_config_updates_both_land(
     session_manager: SessionDataManagerSQL,
     episodic_memory_conf: EpisodicMemoryConf,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Updating the session's enabled flag persists and reads back cleanly."""
+    """
+    Two updates of different flags on one session both land.
+
+    The first update to read the session is held there until the second
+    reads it too, or for a second. An update that read the session without
+    locking it would overwrite the other's flag with the value it read.
+    """
     await session_manager.create_or_validate_session(
         "flags", {}, episodic_memory_conf, "", {}
     )
-    await session_manager.update_session_episodic_config("flags", enabled=False)
+    held = asyncio.Event()
+    second_read = asyncio.Event()
+    original_execute = AsyncSession.execute
+
+    async def interleaved_execute(db_session: AsyncSession, statement, *args, **kwargs):
+        result = await original_execute(db_session, statement, *args, **kwargs)
+        if statement.is_select:
+            if not held.is_set():
+                held.set()
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(second_read.wait(), 1)
+            else:
+                second_read.set()
+        return result
+
+    monkeypatch.setattr(AsyncSession, "execute", interleaved_execute)
+    await asyncio.wait_for(
+        asyncio.gather(
+            session_manager.update_session_episodic_config(
+                "flags", long_term_memory_enabled=False
+            ),
+            session_manager.update_session_episodic_config("flags", enabled=False),
+        ),
+        30,
+    )
+    monkeypatch.setattr(AsyncSession, "execute", original_execute)
 
     session_info = await session_manager.get_session_info("flags")
     assert session_info is not None
+    assert not session_info.episode_memory_conf.long_term_memory_enabled
     assert not session_info.episode_memory_conf.enabled
-
-    await session_manager.update_session_episodic_config("flags", enabled=True)
-
-    session_info = await session_manager.get_session_info("flags")
-    assert session_info is not None
-    assert session_info.episode_memory_conf.enabled
 
 
 @pytest.mark.asyncio

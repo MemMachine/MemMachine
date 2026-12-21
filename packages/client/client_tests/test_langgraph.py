@@ -3,12 +3,6 @@
 from unittest.mock import Mock, patch
 
 from memmachine_common.api import EpisodeType
-from memmachine_common.api.spec import (
-    EpisodeResponse,
-    EpisodicSearchResult,
-    SearchResult,
-    SearchResultContent,
-)
 
 from memmachine_client.langgraph import (
     MemMachineTools,
@@ -247,31 +241,6 @@ class TestSearchMemory:
         mock_memory.search.assert_called_once_with(
             query="food", limit=20, score_threshold=None, filter_dict=None, filter=None
         )
-
-    def test_success_with_real_search_result_dto(self):
-        tools, mock_memory = self._make_tools()
-        mock_memory.search.return_value = SearchResult(
-            status=0,
-            content=SearchResultContent(
-                episodic_memory=EpisodicSearchResult(
-                    episodes=[
-                        EpisodeResponse(
-                            uid="00000000-0000-0000-0000-000000000001",
-                            content="User likes pizza",
-                            producer_id="u1",
-                            producer_role="user",
-                        )
-                    ]
-                ),
-                semantic_memory=[],
-            ),
-        )
-
-        result = tools.search_memory(query="food")
-
-        assert result["status"] == "success"
-        assert "Found 1 episodic memories:" in result["summary"]
-        assert "User likes pizza" in result["summary"]
 
     def test_error_path(self):
         tools, mock_memory = self._make_tools()

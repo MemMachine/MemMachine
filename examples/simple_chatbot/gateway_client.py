@@ -99,10 +99,16 @@ def ingest_and_rewrite(user_id: str, query: str) -> str:
     # Build context string from episodic memory
     context_parts = []
 
-    # Handle episodic memory structure (can be dict with episodes or list)
+    # Handle episodic memory structure (can be dict with long_term_memory or list)
     if isinstance(episodic_memory, dict):
-        episodes = episodic_memory.get("episodes", [])
-        all_episodes = list(episodes) if isinstance(episodes, list) else []
+        long_term = episodic_memory.get("long_term_memory", {})
+        long_term_episodes = (
+            long_term.get("episodes", []) if isinstance(long_term, dict) else []
+        )
+
+        all_episodes = (
+            list(long_term_episodes) if isinstance(long_term_episodes, list) else []
+        )
 
         for episode in all_episodes:
             if isinstance(episode, dict):

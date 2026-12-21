@@ -58,35 +58,31 @@ class ResourcesStatus(BaseModel):
     ]
 
 
-class EpisodicMemoryConfigResponse(BaseModel):
-    """Response model for episodic memory configuration."""
+class LongTermMemoryConfigResponse(BaseModel):
+    """Response model for long-term memory configuration."""
 
-    enabled: Annotated[
-        bool,
-        Field(default=True, description=SpecDoc.EPISODIC_ENABLED),
-    ]
     backend: Annotated[
         Literal["declarative", "event"] | None,
         Field(
             default=None,
             description=(
-                "Episodic memory backend. None means the writer predates the "
+                "Long-term memory backend. None means the writer predates the "
                 "discriminator and is treated as 'declarative'."
             ),
         ),
     ]
     embedder: Annotated[
         str | None,
-        Field(default=None, description=SpecDoc.EPISODIC_CONFIG_EMBEDDER),
+        Field(default=None, description=SpecDoc.LTM_CONFIG_EMBEDDER),
     ]
     reranker: Annotated[
         str | None,
-        Field(default=None, description=SpecDoc.EPISODIC_CONFIG_RERANKER),
+        Field(default=None, description=SpecDoc.LTM_CONFIG_RERANKER),
     ]
     # Declarative-backend only.
     vector_graph_store: Annotated[
         str | None,
-        Field(default=None, description=SpecDoc.EPISODIC_CONFIG_VECTOR_GRAPH_STORE),
+        Field(default=None, description=SpecDoc.LTM_CONFIG_VECTOR_GRAPH_STORE),
     ]
     # Event-backend only.
     vector_store: Annotated[
@@ -104,6 +100,25 @@ class EpisodicMemoryConfigResponse(BaseModel):
                 "SQL engine resource id backing the segment store (event backend only)"
             ),
         ),
+    ]
+    enabled: Annotated[
+        bool,
+        Field(default=True, description=SpecDoc.LTM_CONFIG_ENABLED),
+    ]
+
+
+class EpisodicMemoryConfigResponse(BaseModel):
+    """Response model for episodic memory configuration."""
+
+    long_term_memory: Annotated[
+        LongTermMemoryConfigResponse,
+        Field(
+            default_factory=LongTermMemoryConfigResponse, description=SpecDoc.LTM_CONFIG
+        ),
+    ]
+    enabled: Annotated[
+        bool,
+        Field(default=True, description=SpecDoc.EPISODIC_ENABLED),
     ]
 
 
@@ -366,35 +381,31 @@ class AddLanguageModelSpec(BaseModel):
 # --- Update Memory Configuration Models ---
 
 
-class UpdateEpisodicMemorySpec(BaseModel):
-    """Partial update for episodic memory configuration."""
+class UpdateLongTermMemorySpec(BaseModel):
+    """Partial update for long-term memory configuration."""
 
-    enabled: Annotated[
-        bool | None,
-        Field(default=None, description=SpecDoc.EPISODIC_ENABLED),
-    ]
     backend: Annotated[
         Literal["declarative", "event"] | None,
         Field(
             default=None,
             description=(
-                "Episodic memory backend. Omit/null to keep the existing "
+                "Long-term memory backend. Omit/null to keep the existing "
                 "backend; set 'declarative' or 'event' to switch."
             ),
         ),
     ]
     embedder: Annotated[
         str | None,
-        Field(default=None, description=SpecDoc.EPISODIC_EMBEDDER),
+        Field(default=None, description=SpecDoc.LTM_EMBEDDER),
     ]
     reranker: Annotated[
         str | None,
-        Field(default=None, description=SpecDoc.EPISODIC_RERANKER),
+        Field(default=None, description=SpecDoc.LTM_RERANKER),
     ]
     # Declarative-backend only.
     vector_graph_store: Annotated[
         str | None,
-        Field(default=None, description=SpecDoc.EPISODIC_VECTOR_GRAPH_STORE),
+        Field(default=None, description=SpecDoc.LTM_VECTOR_GRAPH_STORE),
     ]
     # Event-backend only.
     vector_store: Annotated[
@@ -412,6 +423,23 @@ class UpdateEpisodicMemorySpec(BaseModel):
                 "SQL engine resource id backing the segment store (event backend only)"
             ),
         ),
+    ]
+
+
+class UpdateEpisodicMemorySpec(BaseModel):
+    """Partial update for episodic memory configuration."""
+
+    long_term_memory: Annotated[
+        UpdateLongTermMemorySpec | None,
+        Field(default=None, description=SpecDoc.EPISODIC_LTM_UPDATE),
+    ]
+    long_term_memory_enabled: Annotated[
+        bool | None,
+        Field(default=None, description=SpecDoc.EPISODIC_LTM_ENABLED),
+    ]
+    enabled: Annotated[
+        bool | None,
+        Field(default=None, description=SpecDoc.EPISODIC_ENABLED),
     ]
 
 

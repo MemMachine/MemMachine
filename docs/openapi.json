@@ -77,7 +77,7 @@
           "Configuration"
         ],
         "summary": "Update Memory Config Endpoint",
-        "description": "Update the episodic and/or semantic memory configuration.\n\n    This endpoint allows updating the memory configuration at runtime after\n    resources (embedders, language models, rerankers) have been added or\n    changed. Without calling this endpoint, newly added resources will not\n    be used by the memory systems.\n\n    Both `episodic_memory` and `semantic_memory` are optional. Supply one\n    or both depending on which sections need updating. Within each section,\n    only the fields you supply are modified; omitted fields retain their\n    current values.\n\n    **Typical workflow:**\n    1. Add a new resource via `POST /config/resources/embedders` or\n       `POST /config/resources/language_models`\n    2. Call this endpoint to point the memory configuration at the new resource\n    3. The configuration is persisted to the configuration file\n\n    **Example - update episodic memory to use a new embedder:**\n    ```json\n    {\n      \"episodic_memory\": {\n        \"embedder\": \"my-new-embedder\"\n      }\n    }\n    ```\n\n    **Example - update semantic memory to use a new LLM and embedder:**\n    ```json\n    {\n      \"semantic_memory\": {\n        \"llm_model\": \"my-new-model\",\n        \"embedding_model\": \"my-new-embedder\"\n      }\n    }\n    ```\n\n    Returns 400 if no updates are supplied (both sections are null or empty).",
+        "description": "Update the episodic and/or semantic memory configuration.\n\n    This endpoint allows updating the memory configuration at runtime after\n    resources (embedders, language models, rerankers) have been added or\n    changed. Without calling this endpoint, newly added resources will not\n    be used by the memory systems.\n\n    Both `episodic_memory` and `semantic_memory` are optional. Supply one\n    or both depending on which sections need updating. Within each section,\n    only the fields you supply are modified; omitted fields retain their\n    current values.\n\n    **Typical workflow:**\n    1. Add a new resource via `POST /config/resources/embedders` or\n       `POST /config/resources/language_models`\n    2. Call this endpoint to point the memory configuration at the new resource\n    3. The configuration is persisted to the configuration file\n\n    **Example - update episodic long-term memory to use a new embedder:**\n    ```json\n    {\n      \"episodic_memory\": {\n        \"long_term_memory\": {\n          \"embedder\": \"my-new-embedder\"\n        }\n      }\n    }\n    ```\n\n    **Example - update semantic memory to use a new LLM and embedder:**\n    ```json\n    {\n      \"semantic_memory\": {\n        \"llm_model\": \"my-new-model\",\n        \"embedding_model\": \"my-new-embedder\"\n      }\n    }\n    ```\n\n    Returns 400 if no updates are supplied (both sections are null or empty).",
         "operationId": "update_memory_config",
         "requestBody": {
           "content": {
@@ -119,7 +119,7 @@
           "Configuration"
         ],
         "summary": "Get Episodic Memory Config",
-        "description": "Get episodic memory configuration.\n\n    Returns the current episodic memory configuration including backend,\n    embedder, reranker, store settings, and enabled status.",
+        "description": "Get episodic memory configuration.\n\n    Returns the current episodic memory configuration including long-term\n    memory settings and the overall enabled status.",
         "operationId": "get_episodic_memory_config_configuration",
         "responses": {
           "200": {
@@ -139,13 +139,75 @@
           "Configuration"
         ],
         "summary": "Update Episodic Memory Config",
-        "description": "Update episodic memory configuration.\n\n    This endpoint updates the episodic memory configuration at runtime.\n    Only the fields you supply are modified; omitted fields retain their\n    current values.\n\n    The configuration includes:\n    - backend: Episodic memory backend ('declarative' or 'event')\n    - embedder: The embedder resource to use for creating embeddings\n    - reranker: The reranker resource to use for search result reranking\n    - vector_graph_store: The database for storing episodic memories (declarative backend)\n    - vector_store: The VectorStore resource ID (event backend)\n    - segment_store: The SQL engine resource ID for segment storage (event backend)\n    - enabled: Whether episodic memory is enabled",
+        "description": "Update episodic memory configuration.\n\n    This endpoint updates the episodic memory configuration at runtime,\n    including long-term memory settings.\n    Only the fields you supply are modified; omitted fields retain their\n    current values.\n\n    The configuration includes:\n    - long_term_memory: Long-term memory settings (embedder, reranker, vector_graph_store)\n    - long_term_memory_enabled: Whether long-term memory is enabled\n    - enabled: Whether episodic memory is enabled overall",
         "operationId": "update_episodic_memory_config",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/UpdateEpisodicMemorySpec"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateMemoryConfigResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/config/memory/episodic/long_term": {
+      "get": {
+        "tags": [
+          "Configuration"
+        ],
+        "summary": "Get Long Term Memory Config",
+        "description": "Get long-term memory configuration.\n\n    Returns the current long-term memory configuration including embedder,\n    reranker, vector graph store, and enabled status.",
+        "operationId": "get_long_term_memory_config_configuration",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LongTermMemoryConfigResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Configuration"
+        ],
+        "summary": "Update Long Term Memory Config",
+        "description": "Update long-term memory configuration.\n\n    This endpoint updates the long-term memory configuration at runtime.\n    Only the fields you supply are modified; omitted fields retain their\n    current values.\n\n    The configuration includes:\n    - embedder: The embedder resource to use for creating embeddings\n    - reranker: The reranker resource to use for search result reranking\n    - vector_graph_store: The database for storing long-term memories\n    - enabled: Whether long-term memory is enabled",
+        "operationId": "update_long_term_memory_config",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateLongTermMemoryConfigSpec"
               }
             }
           },
@@ -265,7 +327,7 @@
           "Episodic Configuration"
         ],
         "summary": "Configure Episodic Memory",
-        "description": "Configure episodic memory for a project.\n\n    Allows enabling or disabling episodic memory for a specific project\n    session.\n\n    - **enabled**: Master switch for episodic memory. When disabled,\n      no episodic memories will be stored or retrieved.\n\n    Only provided (non-null) values are updated. Fields not specified\n    in the request retain their current values.\n\n    Returns 404 if the project does not exist.",
+        "description": "Configure episodic memory for a project.\n\n    Allows enabling or disabling episodic memory components for a specific\n    project session. You can independently control:\n\n    - **enabled**: Master switch for all episodic memory. When disabled,\n      no episodic memories will be stored or retrieved.\n    - **long_term_memory_enabled**: Controls long-term memory storage.\n      Long-term memory provides persistent storage and vector search\n      capabilities.\n\n    Only provided (non-null) values are updated. Fields not specified\n    in the request retain their current values.\n\n    Returns 404 if the project does not exist.",
         "operationId": "configure_episodic_memory",
         "requestBody": {
           "content": {
@@ -300,7 +362,7 @@
           "Episodic Configuration"
         ],
         "summary": "Get Episodic Memory Config",
-        "description": "Get episodic memory configuration for a project.\n\n    Returns whether episodic memory is enabled for the specified project.\n\n    Returns 404 if the project does not exist.",
+        "description": "Get episodic memory configuration for a project.\n\n    Returns the current episodic memory configuration for the specified\n    project, including whether episodic memory and long-term memory are\n    enabled.\n\n    Returns 404 if the project does not exist.",
         "operationId": "get_episodic_memory_config_episodic_configuration",
         "requestBody": {
           "content": {
@@ -319,6 +381,83 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/EpisodicMemoryConfigEntry"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/memory/episodic/long_term/config": {
+      "post": {
+        "tags": [
+          "Episodic Configuration"
+        ],
+        "summary": "Configure Long Term Memory",
+        "description": "Configure long-term memory for a project.\n\n    Allows enabling or disabling long-term episodic memory for a specific\n    project session. Long-term memory provides persistent storage and\n    vector search capabilities.\n\n    Returns 404 if the project does not exist.",
+        "operationId": "configure_long_term_memory",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfigureLongTermMemorySpec"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/memory/episodic/long_term/config/get": {
+      "post": {
+        "tags": [
+          "Episodic Configuration"
+        ],
+        "summary": "Get Long Term Memory Config",
+        "description": "Get long-term memory configuration for a project.\n\n    Returns whether long-term episodic memory is enabled for the specified\n    project.\n\n    Returns 404 if the project does not exist.",
+        "operationId": "get_long_term_memory_config_episodic_configuration",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GetLongTermMemoryConfigSpec"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LongTermMemoryConfigEntry"
                 }
               }
             }
@@ -538,7 +677,7 @@
           "Projects"
         ],
         "summary": "Create Project",
-        "description": "Create a new project.\n\n    This endpoint creates a project under the specified organization using the\n    provided identifiers and configuration. Both `org_id` and `project_id`\n    follow the rules: no slashes; only letters, numbers, underscores,\n    hyphens, colon, and Unicode characters.\n\n    Each project acts as an isolated memory namespace. All memories (episodes)\n    inserted into a project belong exclusively to that project. Queries,\n    listings, and any background operations such as knowledge extraction only\n    access data within the same project. No cross-project memory access is\n    allowed.\n\n    If a project with the same ID already exists within the organization\n    with the same configuration, the request succeeds and returns the\n    existing project, with its stored description; the requested description\n    is not applied. If the existing project's configuration differs, or its\n    creation has not completed, the request fails with 409.\n\n    Returns the fully resolved project record, including configuration defaults\n    applied by the system.",
+        "description": "Create a new project.\n\n    This endpoint creates a project under the specified organization using the\n    provided identifiers and configuration. Both `org_id` and `project_id`\n    follow the rules: no slashes; only letters, numbers, underscores,\n    hyphens, colon, and Unicode characters.\n\n    Each project acts as an isolated memory namespace. All memories (episodes)\n    inserted into a project belong exclusively to that project. Queries,\n    listings, and any background operations such as memory summarization or\n    knowledge extraction only access data within the same project. No\n    cross-project memory access is allowed.\n\n    If a project with the same ID already exists within the organization\n    with the same configuration, the request succeeds and returns the\n    existing project, with its stored description; the requested description\n    is not applied. If the existing project's configuration differs, or its\n    creation has not completed, the request fails with 409.\n\n    Returns the fully resolved project record, including configuration defaults\n    applied by the system.",
         "operationId": "create_project",
         "requestBody": {
           "content": {
@@ -666,7 +805,7 @@
           "Projects"
         ],
         "summary": "Get Project",
-        "description": "Retrieve a project.\n\n    Returns the project identified by `org_id` and `project_id`, following\n    the same rules as project creation.\n\n    Each project acts as an isolated memory namespace. Queries and operations\n    only access memories (episodes) stored within this project. No data from\n    other projects is visible or included in any background processing, such as\n    knowledge extraction.\n\n    The response includes the project's description and effective configuration,\n    and whether the project is live. A project whose creation has not completed\n    is returned with `live` false, with the description and configuration its\n    creation has recorded, or empty ones if it has recorded none yet. If the\n    project does not exist, a not-found error is returned.",
+        "description": "Retrieve a project.\n\n    Returns the project identified by `org_id` and `project_id`, following\n    the same rules as project creation.\n\n    Each project acts as an isolated memory namespace. Queries and operations\n    only access memories (episodes) stored within this project. No data from\n    other projects is visible or included in any background processing, such as\n    memory summarization or knowledge extraction.\n\n    The response includes the project's description and effective configuration,\n    and whether the project is live. A project whose creation has not completed\n    is returned with `live` false, with the description and configuration its\n    creation has recorded, or empty ones if it has recorded none yet. If the\n    project does not exist, a not-found error is returned.",
         "operationId": "get_project",
         "requestBody": {
           "content": {
@@ -708,7 +847,7 @@
           "Projects"
         ],
         "summary": "List Projects",
-        "description": "List projects in the specified organization.\n\n    Requires `org_id` in the request body. Returns only projects belonging to\n    that organization, each with its `org_id`, `project_id`, and `live`.\n    Identifiers follow the standard rules: no slashes; only letters, numbers,\n    underscores, hyphens, colon, and Unicode characters.\n\n    Projects are isolated memory namespaces. Memories (episodes) belong\n    exclusively to their project. All project operations, including queries and\n    any background processes (e.g., knowledge extraction), only operate within\n    the project's own data. No cross-project access is allowed.",
+        "description": "List projects in the specified organization.\n\n    Requires `org_id` in the request body. Returns only projects belonging to\n    that organization, each with its `org_id`, `project_id`, and `live`.\n    Identifiers follow the standard rules: no slashes; only letters, numbers,\n    underscores, hyphens, colon, and Unicode characters.\n\n    Projects are isolated memory namespaces. Memories (episodes) belong\n    exclusively to their project. All project operations, including queries and\n    any background processes (e.g., memory summarization or knowledge\n    extraction), only operate within the project's own data. No cross-project\n    access is allowed.",
         "operationId": "list_projects",
         "requestBody": {
           "content": {
@@ -2323,12 +2462,64 @@
               }
             ],
             "title": "Enabled",
-            "description": "\n    Whether episodic memory is enabled."
+            "description": "\n    Whether episodic memory as a whole is enabled."
+          },
+          "long_term_memory_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Long Term Memory Enabled",
+            "description": "\n    Whether long-term episodic memory is enabled."
           }
         },
         "type": "object",
         "title": "ConfigureEpisodicMemorySpec",
         "description": "Specification model for configuring episodic memory for a session."
+      },
+      "ConfigureLongTermMemorySpec": {
+        "properties": {
+          "org_id": {
+            "type": "string",
+            "title": "Org Id",
+            "description": "\n    The unique identifier of the organization.\n\n    - Must not contain slashes (`/`).\n    - Must contain only letters, numbers, underscores, hyphens, colon, and Unicode\n      characters (e.g., Chinese/Japanese/Korean). No slashes or other symbols\n      are allowed.\n\n    This value determines the namespace the project belongs to.\n    ",
+            "default": "universal",
+            "examples": [
+              "MemVerge",
+              "AI_Labs"
+            ]
+          },
+          "project_id": {
+            "type": "string",
+            "title": "Project Id",
+            "description": "\n    The identifier of the project.\n\n    - Must be unique within the organization.\n    - Must not contain slashes (`/`).\n    - Must contain only letters, numbers, underscores, hyphens, colon, and Unicode\n      characters (e.g., Chinese/Japanese/Korean). No slashes or other symbols\n      are allowed.\n\n    This ID is used in API paths and resource locations.\n    ",
+            "default": "universal",
+            "examples": [
+              "memmachine",
+              "research123",
+              "qa_pipeline"
+            ]
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled",
+            "description": "\n    Whether long-term episodic memory is enabled."
+          }
+        },
+        "type": "object",
+        "title": "ConfigureLongTermMemorySpec",
+        "description": "Specification model for configuring long-term memory for a session."
       },
       "ConfigureSemanticSetSpec": {
         "properties": {
@@ -3089,106 +3280,40 @@
           "enabled": {
             "type": "boolean",
             "title": "Enabled",
-            "description": "\n    Whether episodic memory is enabled."
+            "description": "\n    Whether episodic memory as a whole is enabled."
+          },
+          "long_term_memory_enabled": {
+            "type": "boolean",
+            "title": "Long Term Memory Enabled",
+            "description": "\n    Whether long-term episodic memory is enabled."
           }
         },
         "type": "object",
         "required": [
-          "enabled"
+          "enabled",
+          "long_term_memory_enabled"
         ],
         "title": "EpisodicMemoryConfigEntry",
         "description": "Response model for episodic memory configuration."
       },
       "EpisodicMemoryConfigResponse": {
         "properties": {
+          "long_term_memory": {
+            "$ref": "#/components/schemas/LongTermMemoryConfigResponse",
+            "description": "\n    Current long-term memory configuration."
+          },
           "enabled": {
             "type": "boolean",
             "title": "Enabled",
-            "description": "\n    Whether episodic memory is enabled.",
+            "description": "\n    Whether episodic memory as a whole is enabled.",
             "default": true
-          },
-          "backend": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "declarative",
-                  "event"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Backend",
-            "description": "Episodic memory backend. None means the writer predates the discriminator and is treated as 'declarative'."
-          },
-          "embedder": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Embedder",
-            "description": "\n    ID of the embedder resource used for episodic memory."
-          },
-          "reranker": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reranker",
-            "description": "\n    ID of the reranker resource used for episodic memory search."
-          },
-          "vector_graph_store": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Vector Graph Store",
-            "description": "\n    ID of the vector graph store (database) for storing episodic memories."
-          },
-          "vector_store": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Vector Store",
-            "description": "VectorStore resource id (event backend only)"
-          },
-          "segment_store": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Segment Store",
-            "description": "SQL engine resource id backing the segment store (event backend only)"
           }
         },
         "type": "object",
         "title": "EpisodicMemoryConfigResponse",
         "description": "Response model for episodic memory configuration."
       },
-      "EpisodicSearchResult": {
+      "EpisodicSearchLongTermMemory": {
         "properties": {
           "episodes": {
             "items": {
@@ -3196,12 +3321,26 @@
             },
             "type": "array",
             "title": "Episodes",
-            "description": "Matched episodic entries."
+            "description": "Matched long-term episodic entries."
           }
         },
         "type": "object",
         "required": [
           "episodes"
+        ],
+        "title": "EpisodicSearchLongTermMemory",
+        "description": "Long-term episodic memory search results."
+      },
+      "EpisodicSearchResult": {
+        "properties": {
+          "long_term_memory": {
+            "$ref": "#/components/schemas/EpisodicSearchLongTermMemory",
+            "description": "Long-term episodic search results."
+          }
+        },
+        "type": "object",
+        "required": [
+          "long_term_memory"
         ],
         "title": "EpisodicSearchResult",
         "description": "Episodic payload returned by `/memories/search`."
@@ -3297,6 +3436,34 @@
         ],
         "title": "GetFeatureSpec",
         "description": "Specification model for getting a semantic feature."
+      },
+      "GetLongTermMemoryConfigSpec": {
+        "properties": {
+          "org_id": {
+            "type": "string",
+            "title": "Org Id",
+            "description": "\n    The unique identifier of the organization.\n\n    - Must not contain slashes (`/`).\n    - Must contain only letters, numbers, underscores, hyphens, colon, and Unicode\n      characters (e.g., Chinese/Japanese/Korean). No slashes or other symbols\n      are allowed.\n\n    This value determines the namespace the project belongs to.\n    ",
+            "default": "universal",
+            "examples": [
+              "MemVerge",
+              "AI_Labs"
+            ]
+          },
+          "project_id": {
+            "type": "string",
+            "title": "Project Id",
+            "description": "\n    The identifier of the project.\n\n    - Must be unique within the organization.\n    - Must not contain slashes (`/`).\n    - Must contain only letters, numbers, underscores, hyphens, colon, and Unicode\n      characters (e.g., Chinese/Japanese/Korean). No slashes or other symbols\n      are allowed.\n\n    This ID is used in API paths and resource locations.\n    ",
+            "default": "universal",
+            "examples": [
+              "memmachine",
+              "research123",
+              "qa_pipeline"
+            ]
+          }
+        },
+        "type": "object",
+        "title": "GetLongTermMemoryConfigSpec",
+        "description": "Specification model for getting long-term memory configuration."
       },
       "GetProjectSpec": {
         "properties": {
@@ -3864,6 +4031,110 @@
         "title": "ListedProject",
         "description": "A project, as it was when it was listed."
       },
+      "LongTermMemoryConfigEntry": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "\n    Whether long-term episodic memory is enabled."
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "title": "LongTermMemoryConfigEntry",
+        "description": "Response model for long-term memory configuration."
+      },
+      "LongTermMemoryConfigResponse": {
+        "properties": {
+          "backend": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "declarative",
+                  "event"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backend",
+            "description": "Long-term memory backend. None means the writer predates the discriminator and is treated as 'declarative'."
+          },
+          "embedder": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embedder",
+            "description": "\n    ID of the embedder resource used for long-term memory."
+          },
+          "reranker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reranker",
+            "description": "\n    ID of the reranker resource used for long-term memory search."
+          },
+          "vector_graph_store": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vector Graph Store",
+            "description": "\n    ID of the vector graph store (database) for storing long-term memories."
+          },
+          "vector_store": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vector Store",
+            "description": "VectorStore resource id (event backend only)"
+          },
+          "segment_store": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Segment Store",
+            "description": "SQL engine resource id backing the segment store (event backend only)"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "\n    Whether long-term memory is enabled.",
+            "default": true
+          }
+        },
+        "type": "object",
+        "title": "LongTermMemoryConfigResponse",
+        "description": "Response model for long-term memory configuration."
+      },
       "MemoryMessage": {
         "properties": {
           "content": {
@@ -4222,7 +4493,7 @@
           "expand_context": {
             "type": "integer",
             "title": "Expand Context",
-            "description": "\n    The number of additional episodes to include around each matched\n    episode for better context.\n    ",
+            "description": "\n    The number of additional episodes to include around each matched\n    episode from long term memory for better context.\n    ",
             "default": 0,
             "examples": [
               0,
@@ -4688,6 +4959,29 @@
       },
       "UpdateEpisodicMemorySpec": {
         "properties": {
+          "long_term_memory": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UpdateLongTermMemorySpec"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "\n    Partial update for long-term memory settings. Only supplied fields\n    are updated; omitted fields remain unchanged."
+          },
+          "long_term_memory_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Long Term Memory Enabled",
+            "description": "\n    Whether long-term episodic memory is enabled."
+          },
           "enabled": {
             "anyOf": [
               {
@@ -4698,83 +4992,7 @@
               }
             ],
             "title": "Enabled",
-            "description": "\n    Whether episodic memory is enabled."
-          },
-          "backend": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "declarative",
-                  "event"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Backend",
-            "description": "Episodic memory backend. Omit/null to keep the existing backend; set 'declarative' or 'event' to switch."
-          },
-          "embedder": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Embedder",
-            "description": "\n    The ID of the embedder resource to use for episodic memory.\n    Must reference an embedder configured in the resources section."
-          },
-          "reranker": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reranker",
-            "description": "\n    The ID of the reranker resource to use for episodic memory search.\n    Must reference a reranker configured in the resources section."
-          },
-          "vector_graph_store": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Vector Graph Store",
-            "description": "\n    The ID of the vector graph store (database) for storing episodic memories.\n    Must reference a database configured in the resources section."
-          },
-          "vector_store": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Vector Store",
-            "description": "VectorStore resource id (event backend only)"
-          },
-          "segment_store": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Segment Store",
-            "description": "SQL engine resource id backing the segment store (event backend only)"
+            "description": "\n    Whether episodic memory as a whole is enabled."
           }
         },
         "type": "object",
@@ -4879,6 +5097,183 @@
         ],
         "title": "UpdateFeatureSpec",
         "description": "Specification model for updating a semantic feature."
+      },
+      "UpdateLongTermMemoryConfigSpec": {
+        "properties": {
+          "backend": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "declarative",
+                  "event"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backend",
+            "description": "Long-term memory backend. Omit/null to keep the existing backend; set 'declarative' or 'event' to switch."
+          },
+          "embedder": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embedder",
+            "description": "\n    The ID of the embedder resource to use for long-term memory.\n    Must reference an embedder configured in the resources section."
+          },
+          "reranker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reranker",
+            "description": "\n    The ID of the reranker resource to use for long-term memory search.\n    Must reference a reranker configured in the resources section."
+          },
+          "vector_graph_store": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vector Graph Store",
+            "description": "\n    The ID of the vector graph store (database) for storing long-term memories.\n    Must reference a database configured in the resources section."
+          },
+          "vector_store": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vector Store",
+            "description": "VectorStore resource id (event backend only)"
+          },
+          "segment_store": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Segment Store",
+            "description": "SQL engine resource id backing the segment store (event backend only)"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          }
+        },
+        "type": "object",
+        "title": "UpdateLongTermMemoryConfigSpec",
+        "description": "Specification for updating long-term memory configuration with enabled flag."
+      },
+      "UpdateLongTermMemorySpec": {
+        "properties": {
+          "backend": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "declarative",
+                  "event"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backend",
+            "description": "Long-term memory backend. Omit/null to keep the existing backend; set 'declarative' or 'event' to switch."
+          },
+          "embedder": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embedder",
+            "description": "\n    The ID of the embedder resource to use for long-term memory.\n    Must reference an embedder configured in the resources section."
+          },
+          "reranker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reranker",
+            "description": "\n    The ID of the reranker resource to use for long-term memory search.\n    Must reference a reranker configured in the resources section."
+          },
+          "vector_graph_store": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vector Graph Store",
+            "description": "\n    The ID of the vector graph store (database) for storing long-term memories.\n    Must reference a database configured in the resources section."
+          },
+          "vector_store": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vector Store",
+            "description": "VectorStore resource id (event backend only)"
+          },
+          "segment_store": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Segment Store",
+            "description": "SQL engine resource id backing the segment store (event backend only)"
+          }
+        },
+        "type": "object",
+        "title": "UpdateLongTermMemorySpec",
+        "description": "Partial update for long-term memory configuration."
       },
       "UpdateMemoryConfigResponse": {
         "properties": {

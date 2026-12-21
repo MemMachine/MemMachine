@@ -731,7 +731,7 @@ let an earlier claim's end take effect after it.
   with `build_partition_registry` and calls its `prepare`; that registry is
   not started and runs no purge rounds.
 - Event memory's deployment configuration
-  (`episodic_memory`) names the registry's database
+  (`episodic_memory.long_term_memory`) names the registry's database
   (`partition_registry`, required for the event backend) and the retention
   (`tombstone_retention_seconds`), one of each for every session's
   partition. When the deployment's vector store is Qdrant or Milvus, the

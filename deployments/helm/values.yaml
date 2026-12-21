@@ -24,7 +24,8 @@ pvcSize: 5Gi
 # chosen backend needs is deployed; the other is skipped even if its
 # `enabled` flag is true. Any other value fails the install.
 episodicMemory:
-  backend: event             # event | declarative
+  longTermMemory:
+    backend: event           # event | declarative
 
 neo4j:
   enabled: true              # false = skip in-cluster Deployment/Service/PVC, use external host

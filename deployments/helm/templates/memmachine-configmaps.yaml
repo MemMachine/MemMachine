@@ -28,17 +28,18 @@ data:
       database: db_postgres
 
     episodic_memory:
-      embedder: default_embedder
-      reranker: my_reranker_id
+      long_term_memory:
+        embedder: default_embedder
+        reranker: my_reranker_id
 {{- $backend := include "memmachine.ltmBackend" . }}
 {{- if eq $backend "event" }}
-      backend: event
-      vector_store: event_vector_store
-      segment_store: db_postgres
-      partition_registry: db_postgres
+        backend: event
+        vector_store: event_vector_store
+        segment_store: db_postgres
+        partition_registry: db_postgres
 {{- else if eq $backend "declarative" }}
-      backend: declarative
-      vector_graph_store: db_neo4j
+        backend: declarative
+        vector_graph_store: db_neo4j
 {{- end }}
 
     semantic_memory:

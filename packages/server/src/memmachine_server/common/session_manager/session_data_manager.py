@@ -104,6 +104,7 @@ class SessionDataManager(ABC):
         self,
         session_key: str,
         enabled: bool | None = None,
+        long_term_memory_enabled: bool | None = None,
     ) -> None:
         """
         Update episodic memory configuration flags for a session.
@@ -112,7 +113,8 @@ class SessionDataManager(ABC):
 
         Args:
             session_key: The session key to update.
-            enabled: Whether episodic memory is enabled.
+            enabled: Whether episodic memory is enabled overall.
+            long_term_memory_enabled: Whether long-term memory is enabled.
 
         Raises:
             SessionNotFoundError: If the session does not exist.

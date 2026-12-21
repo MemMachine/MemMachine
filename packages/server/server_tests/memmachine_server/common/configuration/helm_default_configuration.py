@@ -7,6 +7,9 @@ from memmachine_server.common.configuration import (
     SemanticMemoryConf,
     SessionManagerConf,
 )
+from memmachine_server.common.configuration.episodic_config import (
+    LongTermMemoryConfPartial,
+)
 
 
 def helm_default_configuration(
@@ -20,20 +23,20 @@ def helm_default_configuration(
     database ids that template writes belongs here too.
     """
     if backend == "event":
-        episodic_memory = EpisodicMemoryConfPartial(
+        long_term_memory = LongTermMemoryConfPartial(
             backend="event",
             vector_store="event_vector_store",
             segment_store="db_postgres",
             partition_registry="db_postgres",
         )
     else:
-        episodic_memory = EpisodicMemoryConfPartial(
+        long_term_memory = LongTermMemoryConfPartial(
             backend="declarative", vector_graph_store="db_neo4j"
         )
     return Configuration.model_construct(
         session_manager=SessionManagerConf(database="db_postgres"),
         episode_store=EpisodeStoreConf(database="db_postgres"),
-        episodic_memory=episodic_memory,
+        episodic_memory=EpisodicMemoryConfPartial(long_term_memory=long_term_memory),
         semantic_memory=SemanticMemoryConf(
             llm_model="default_model",
             embedding_model="default_embedder",

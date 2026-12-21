@@ -168,7 +168,7 @@ results = memory.search(
 
 # Results structure:
 # {
-#     "episodic_memory": {"episodes": [...]},
+#     "episodic_memory": {"long_term_memory": {"episodes": [...]}},
 #     "semantic_memory": [...]       # List of semantic memory results
 # }
 ```
@@ -532,17 +532,19 @@ def get_user_preferences(user_id: str, category: str = None):
 ```python
 {
     "episodic_memory": {
-        "episodes": [  # List of episodic memory results
-            {
-                "content": str,
-                "producer_id": str,
-                "produced_for_id": str,
-                "producer_role": str,
-                "created_at": str,
-                "metadata": dict,
-                # ... other fields
-            }
-        ]
+        "long_term_memory": {
+            "episodes": [  # List of episodic memory results
+                {
+                    "content": str,
+                    "producer_id": str,
+                    "produced_for_id": str,
+                    "producer_role": str,
+                    "created_at": str,
+                    "metadata": dict,
+                    # ... other fields
+                }
+            ]
+        }
     },
     "semantic_memory": [  # List of semantic memory results
         {
@@ -644,7 +646,7 @@ MemMachine is configured via a YAML file. The file can be named `cfg.yml` (recom
 
 - **`resources.databases`**: Database connections (Neo4j for episodic, PostgreSQL for semantic)
 - **`resources.embedders`**: Embedding model configurations (OpenAI, AWS Bedrock, Ollama, etc.)
-- **`resources.language_models`**: LLM configurations for semantic extraction and retrieval agent usage
+- **`resources.language_models`**: LLM configurations for summarization and extraction
 - **`episodic_memory`**: Episodic memory settings
 - **`semantic_memory`**: Semantic memory settings
 

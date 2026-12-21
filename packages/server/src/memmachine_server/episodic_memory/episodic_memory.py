@@ -198,7 +198,12 @@ class EpisodicMemory:
     class QueryResponse(BaseModel):
         """Search results from episodic memory."""
 
-        episodes: list[EpisodeResponse]
+        class LongTermMemoryResponse(BaseModel):
+            """Search results from long-term memory."""
+
+            episodes: list[EpisodeResponse]
+
+        long_term_memory: LongTermMemoryResponse
 
     async def _query_long_term_memory(
         self,
@@ -265,8 +270,10 @@ class EpisodicMemory:
         self._query_counter.increment()
 
         return EpisodicMemory.QueryResponse(
-            episodes=[
-                EpisodeResponse(score=score, **episode.model_dump())
-                for score, episode in scored_long_episodes
-            ],
+            long_term_memory=EpisodicMemory.QueryResponse.LongTermMemoryResponse(
+                episodes=[
+                    EpisodeResponse(score=score, **episode.model_dump())
+                    for score, episode in scored_long_episodes
+                ],
+            ),
         )

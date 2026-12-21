@@ -33,7 +33,7 @@ reclaim them.
 
 A tombstone becomes *due* once the partition namespace's
 `tombstone_retention_seconds` has passed since its deletion. Event memory
-sets it in `episodic_memory`, 86,400 (one day) unless
+sets it in `episodic_memory.long_term_memory`, 86,400 (one day) unless
 configured; semantic memory fixes it in its code.
 
 - **Why wait.** A write that passed its liveness check before the deletion

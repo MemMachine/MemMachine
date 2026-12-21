@@ -85,8 +85,8 @@ def process_question(
             types=types,
             timeout=timeout,
         )
-        num_types, le_len, sm_len = mmai.split_data_count(data)
-        ctx_usage = f"le={le_len} sm={sm_len}"
+        num_types, le_len, se_len, ss_len, sm_len = mmai.split_data_count(data)
+        ctx_usage = f"le={le_len} se={se_len} ss={ss_len} sm={sm_len}"
         if mem_type == "episodic":
             ctx = mmai.build_episodic_ctx(data)
             if sm_len:

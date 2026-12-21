@@ -17,7 +17,7 @@
 
 ## 关键特性
 
-- **多种记忆类型：** MemMachine 支持情景记忆（Episodic）以及个性化画像记忆（Profile）等记忆类型。
+- **多种记忆类型：** MemMachine 支持 Working（短期）、Persistent（长期）以及 Personalized（画像/档案）等记忆类型。
 - **开发者友好的 API：** 提供 Python SDK、RESTful 与 MCP 接口与端点，让你可以轻松将 MemMachine 集成到你的 Agent 中。更多信息请参阅
   [API 参考指南](https://docs.memmachine.ai/api_reference)。
 

@@ -71,13 +71,25 @@ class SearchMemory(BaseTool):
     ]
 
     @staticmethod
-    def _format_episodic_memory(episodic: dict) -> list[str]:
-        episodes = episodic.get("episodes")
+    def _format_episodic_bucket(bucket_name: str, bucket: dict) -> list[str]:
+        episodes = bucket.get("episodes")
         if not isinstance(episodes, list) or not episodes:
             return []
 
-        lines: list[str] = ["episodic_memory:"]
+        lines: list[str] = [f"{bucket_name}:"]
         lines.extend(f"- {ep['content']}" for ep in episodes)
+        return lines
+
+    @staticmethod
+    def _format_episodic_memory(episodic: dict) -> list[str]:
+        lines: list[str] = ["episodic_memory:"]
+
+        long_term = episodic.get("long_term_memory")
+        if isinstance(long_term, dict):
+            lines.extend(
+                SearchMemory._format_episodic_bucket("long_term_memory", long_term)
+            )
+
         return lines
 
     @staticmethod

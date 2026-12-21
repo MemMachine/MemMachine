@@ -15,6 +15,7 @@ from pydantic import SecretStr
 from memmachine_server.common.configuration import Configuration, SemanticMemoryConf
 from memmachine_server.common.configuration.episodic_config import (
     EpisodicMemoryConfPartial,
+    LongTermMemoryConfPartial,
 )
 from memmachine_server.server.api_v2.config_service import ConfigService
 
@@ -197,9 +198,12 @@ def memory_resource_manager():
 
     # Use real config objects so field assignment works
     resource_manager.config.episodic_memory = EpisodicMemoryConfPartial(
-        embedder="old-embedder",
-        reranker="old-reranker",
-        vector_graph_store="old-store",
+        long_term_memory=LongTermMemoryConfPartial(
+            embedder="old-embedder",
+            reranker="old-reranker",
+            vector_graph_store="old-store",
+        ),
+        long_term_memory_enabled=True,
         enabled=True,
     )
 
@@ -216,27 +220,31 @@ def memory_resource_manager():
     return resource_manager
 
 
-def test_update_episodic_embedder(memory_resource_manager):
-    """Test updating the episodic memory embedder."""
-    spec = UpdateEpisodicMemorySpec.model_validate({"embedder": "new-embedder"})
+def test_update_episodic_ltm_embedder(memory_resource_manager):
+    """Test updating the long-term memory embedder."""
+    spec = UpdateEpisodicMemorySpec.model_validate(
+        {"long_term_memory": {"embedder": "new-embedder"}}
+    )
     service = ConfigService(memory_resource_manager)
     message = service.update_memory_config(spec, None)
 
-    assert "episodic_memory.embedder=new-embedder" in message
+    assert "long_term_memory.embedder=new-embedder" in message
     em = memory_resource_manager.config.episodic_memory
-    assert em.embedder == "new-embedder"
+    assert em.long_term_memory.embedder == "new-embedder"
     # Unchanged fields stay the same
-    assert em.reranker == "old-reranker"
+    assert em.long_term_memory.reranker == "old-reranker"
     memory_resource_manager.save_config.assert_called_once()
 
 
-def test_update_episodic_multiple_fields(memory_resource_manager):
-    """Test updating multiple episodic memory fields."""
+def test_update_episodic_ltm_multiple_fields(memory_resource_manager):
+    """Test updating multiple long-term memory fields."""
     spec = UpdateEpisodicMemorySpec.model_validate(
         {
-            "embedder": "new-embedder",
-            "reranker": "new-reranker",
-            "vector_graph_store": "new-store",
+            "long_term_memory": {
+                "embedder": "new-embedder",
+                "reranker": "new-reranker",
+                "vector_graph_store": "new-store",
+            }
         }
     )
     service = ConfigService(memory_resource_manager)
@@ -246,21 +254,27 @@ def test_update_episodic_multiple_fields(memory_resource_manager):
     assert "reranker=new-reranker" in message
     assert "vector_graph_store=new-store" in message
 
-    em = memory_resource_manager.config.episodic_memory
-    assert em.embedder == "new-embedder"
-    assert em.reranker == "new-reranker"
-    assert em.vector_graph_store == "new-store"
+    ltm = memory_resource_manager.config.episodic_memory.long_term_memory
+    assert ltm.embedder == "new-embedder"
+    assert ltm.reranker == "new-reranker"
+    assert ltm.vector_graph_store == "new-store"
 
 
-def test_update_episodic_enabled_flag(memory_resource_manager):
-    """Test updating episodic memory enabled flag."""
-    spec = UpdateEpisodicMemorySpec.model_validate({"enabled": False})
+def test_update_episodic_enabled_flags(memory_resource_manager):
+    """Test updating episodic memory enabled flags."""
+    spec = UpdateEpisodicMemorySpec.model_validate(
+        {
+            "long_term_memory_enabled": False,
+            "enabled": False,
+        }
+    )
     service = ConfigService(memory_resource_manager)
     message = service.update_memory_config(spec, None)
 
     em = memory_resource_manager.config.episodic_memory
+    assert em.long_term_memory_enabled is False
     assert em.enabled is False
-    assert "episodic_memory.enabled=False" in message
+    assert "long_term_memory_enabled=False" in message
 
 
 def test_update_semantic_memory_fields(memory_resource_manager):
@@ -360,14 +374,14 @@ def test_update_semantic_ingestion_settings(memory_resource_manager):
 def test_update_both_episodic_and_semantic(memory_resource_manager):
     """Test updating both memory sections in one call."""
     episodic_spec = UpdateEpisodicMemorySpec.model_validate(
-        {"embedder": "new-embedder"}
+        {"long_term_memory": {"embedder": "new-embedder"}}
     )
     semantic_spec = UpdateSemanticMemorySpec.model_validate({"llm_model": "new-llm"})
 
     service = ConfigService(memory_resource_manager)
     message = service.update_memory_config(episodic_spec, semantic_spec)
 
-    assert "episodic_memory.embedder=new-embedder" in message
+    assert "long_term_memory.embedder=new-embedder" in message
     assert "llm_model=new-llm" in message
     memory_resource_manager.save_config.assert_called_once()
 
@@ -383,16 +397,19 @@ def test_update_no_changes(memory_resource_manager):
     memory_resource_manager.save_config.assert_not_called()
 
 
-def test_update_episodic_on_empty_partial(memory_resource_manager):
-    """Test updating episodic fields on a blank partial config."""
+def test_update_ltm_creates_partial_when_none(memory_resource_manager):
+    """Test that LTM update creates a partial config when none exists."""
     memory_resource_manager.config.episodic_memory = EpisodicMemoryConfPartial()
 
-    spec = UpdateEpisodicMemorySpec.model_validate({"embedder": "brand-new-embedder"})
+    spec = UpdateEpisodicMemorySpec.model_validate(
+        {"long_term_memory": {"embedder": "brand-new-embedder"}}
+    )
     service = ConfigService(memory_resource_manager)
     service.update_memory_config(spec, None)
 
-    em = memory_resource_manager.config.episodic_memory
-    assert em.embedder == "brand-new-embedder"
+    ltm = memory_resource_manager.config.episodic_memory.long_term_memory
+    assert ltm is not None
+    assert ltm.embedder == "brand-new-embedder"
 
 
 def test_backend_flip_declarative_to_event_clears_declarative_fields(
@@ -400,28 +417,32 @@ def test_backend_flip_declarative_to_event_clears_declarative_fields(
 ):
     """Flipping backend declarative → event must wipe `vector_graph_store`
     so the new event-backed wire-up doesn't carry stale declarative state."""
-    memory_resource_manager.config.episodic_memory = EpisodicMemoryConfPartial(
-        backend="declarative",
-        embedder="emb",
-        reranker="rrk",
-        vector_graph_store="legacy-neo4j",
+    memory_resource_manager.config.episodic_memory.long_term_memory = (
+        LongTermMemoryConfPartial(
+            backend="declarative",
+            embedder="emb",
+            reranker="rrk",
+            vector_graph_store="legacy-neo4j",
+        )
     )
 
     spec = UpdateEpisodicMemorySpec.model_validate(
         {
-            "backend": "event",
-            "vector_store": "qdrant_vs",
-            "segment_store": "sqlite_db",
+            "long_term_memory": {
+                "backend": "event",
+                "vector_store": "qdrant_vs",
+                "segment_store": "sqlite_db",
+            }
         }
     )
     service = ConfigService(memory_resource_manager)
     message = service.update_memory_config(spec, None)
 
-    em = memory_resource_manager.config.episodic_memory
-    assert em.backend == "event"
-    assert em.vector_graph_store is None, "stale declarative field not cleared"
-    assert em.vector_store == "qdrant_vs"
-    assert em.segment_store == "sqlite_db"
+    ltm = memory_resource_manager.config.episodic_memory.long_term_memory
+    assert ltm.backend == "event"
+    assert ltm.vector_graph_store is None, "stale declarative field not cleared"
+    assert ltm.vector_store == "qdrant_vs"
+    assert ltm.segment_store == "sqlite_db"
     assert "vector_graph_store=null" in message
     assert "backend=event" in message
 
@@ -430,48 +451,54 @@ def test_backend_flip_event_to_declarative_clears_event_fields(
     memory_resource_manager,
 ):
     """Flipping backend event → declarative must wipe event-only state."""
-    memory_resource_manager.config.episodic_memory = EpisodicMemoryConfPartial(
-        backend="event",
-        embedder="emb",
-        vector_store="qdrant_vs",
-        segment_store="sqlite_db",
+    memory_resource_manager.config.episodic_memory.long_term_memory = (
+        LongTermMemoryConfPartial(
+            backend="event",
+            embedder="emb",
+            vector_store="qdrant_vs",
+            segment_store="sqlite_db",
+        )
     )
 
     spec = UpdateEpisodicMemorySpec.model_validate(
         {
-            "backend": "declarative",
-            "vector_graph_store": "neo4j",
-            "reranker": "rrk",
+            "long_term_memory": {
+                "backend": "declarative",
+                "vector_graph_store": "neo4j",
+                "reranker": "rrk",
+            }
         }
     )
     service = ConfigService(memory_resource_manager)
     message = service.update_memory_config(spec, None)
 
-    em = memory_resource_manager.config.episodic_memory
-    assert em.backend == "declarative"
-    assert em.vector_store is None, "stale event field not cleared"
-    assert em.segment_store is None, "stale event field not cleared"
-    assert em.vector_graph_store == "neo4j"
+    ltm = memory_resource_manager.config.episodic_memory.long_term_memory
+    assert ltm.backend == "declarative"
+    assert ltm.vector_store is None, "stale event field not cleared"
+    assert ltm.segment_store is None, "stale event field not cleared"
+    assert ltm.vector_graph_store == "neo4j"
     assert "vector_store=null" in message
     assert "segment_store=null" in message
 
 
 def test_backend_no_flip_preserves_cross_backend_fields(memory_resource_manager):
     """Re-asserting the same backend must NOT wipe anything."""
-    memory_resource_manager.config.episodic_memory = EpisodicMemoryConfPartial(
-        backend="event",
-        vector_store="qdrant_vs",
-        segment_store="sqlite_db",
+    memory_resource_manager.config.episodic_memory.long_term_memory = (
+        LongTermMemoryConfPartial(
+            backend="event",
+            vector_store="qdrant_vs",
+            segment_store="sqlite_db",
+        )
     )
 
     spec = UpdateEpisodicMemorySpec.model_validate(
-        {"backend": "event", "embedder": "new-emb"}
+        {"long_term_memory": {"backend": "event", "embedder": "new-emb"}}
     )
     service = ConfigService(memory_resource_manager)
     service.update_memory_config(spec, None)
 
-    em = memory_resource_manager.config.episodic_memory
-    assert em.backend == "event"
-    assert em.vector_store == "qdrant_vs"
-    assert em.segment_store == "sqlite_db"
-    assert em.embedder == "new-emb"
+    ltm = memory_resource_manager.config.episodic_memory.long_term_memory
+    assert ltm.backend == "event"
+    assert ltm.vector_store == "qdrant_vs"
+    assert ltm.segment_store == "sqlite_db"
+    assert ltm.embedder == "new-emb"

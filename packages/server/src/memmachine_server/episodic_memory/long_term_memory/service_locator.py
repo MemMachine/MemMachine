@@ -294,8 +294,8 @@ async def _event_memory_partition_registry(
         ConfigurationError: If the deployment configures no event memory.
 
     """
-    deployment = resource_manager.config.episodic_memory
-    if deployment.partition_registry is None:
+    deployment = resource_manager.config.episodic_memory.long_term_memory
+    if deployment is None or deployment.partition_registry is None:
         raise ConfigurationError("The deployment configures no event memory")
     return await resource_manager.get_partition_registry(
         deployment.partition_registry,
@@ -319,7 +319,8 @@ async def prepare_event_memory_storage(
         )
     except ConfigurationError:
         return
-    deployment = resource_manager.config.episodic_memory
+    deployment = resource_manager.config.episodic_memory.long_term_memory
+    assert deployment is not None
     assert deployment.partition_registry is not None
     await resource_manager.prepare_segment_store(segment_store_id)
     embedder = await resource_manager.get_embedder(embedder_id)

@@ -22,6 +22,7 @@ from memmachine_server.common.configuration.episodic_config import (
     DeclarativeLongTermMemoryConf,
     EpisodicMemoryConf,
     EventLongTermMemoryConf,
+    LongTermMemoryConfPartial,
     PassthroughSegmenterConf,
     WholeTextDeriverConf,
 )
@@ -34,31 +35,44 @@ logger = logging.getLogger(__name__)
 
 
 @pytest.fixture
-def episodic_memory_conf() -> EpisodicMemoryConfPartial:
-    return EpisodicMemoryConfPartial(
+def long_term_memory_conf() -> LongTermMemoryConfPartial:
+    return LongTermMemoryConfPartial(
         embedder="embedder_v1",
         reranker="reranker_v1",
         vector_graph_store="store_v1",
     )
 
 
+def test_update_long_term_memory_conf(long_term_memory_conf: LongTermMemoryConfPartial):
+    specific = LongTermMemoryConfPartial(
+        session_id="session_123",
+        embedder="embedder_v2",
+    )
+
+    updated = specific.merge(long_term_memory_conf)
+    assert isinstance(updated, DeclarativeLongTermMemoryConf)
+    assert updated.session_id == "session_123"
+    assert updated.embedder == "embedder_v2"
+    assert updated.reranker == "reranker_v1"
+    assert updated.vector_graph_store == "store_v1"
+
+
 def test_update_episodic_memory_conf(
-    episodic_memory_conf: EpisodicMemoryConfPartial,
+    long_term_memory_conf: LongTermMemoryConfPartial,
 ):
-    base = episodic_memory_conf.model_copy(
-        update={"metrics_factory_id": "metrics_factory_id"}
+    base = EpisodicMemoryConfPartial(
+        long_term_memory=long_term_memory_conf,
+        metrics_factory_id="metrics_factory_id",
     )
     specific = EpisodicMemoryConfPartial(
         session_key="session_123",
-        embedder="embedder_v2",
+        long_term_memory=LongTermMemoryConfPartial(embedder="embedder_v2"),
     )
 
     updated = specific.merge(base)
     assert isinstance(updated.long_term_memory, DeclarativeLongTermMemoryConf)
-    assert updated.long_term_memory.session_id == "session_123"
     assert updated.long_term_memory.embedder == "embedder_v2"
     assert updated.long_term_memory.reranker == "reranker_v1"
-    assert updated.long_term_memory.vector_graph_store == "store_v1"
     assert updated.session_key == "session_123"
 
 
@@ -286,83 +300,84 @@ def test_episodic_memory_conf_with_explicit_declarative_backend_loads_as_declara
 
 
 def test_partial_merge_with_no_backend_resolves_to_declarative():
-    """EpisodicMemoryConfPartial.merge() defaults missing backend to declarative."""
-    base = EpisodicMemoryConfPartial(
-        session_key="s",
+    """LongTermMemoryConfPartial.merge() defaults missing backend to declarative."""
+    base = LongTermMemoryConfPartial(
+        session_id="s",
         embedder="e",
         reranker="r",
         vector_graph_store="g",
     )
-    override = EpisodicMemoryConfPartial(embedder="e2")
+    override = LongTermMemoryConfPartial(embedder="e2")
 
     merged = override.merge(base)
-    assert isinstance(merged.long_term_memory, DeclarativeLongTermMemoryConf)
-    assert merged.long_term_memory.embedder == "e2"
-    assert merged.long_term_memory.reranker == "r"
-    assert merged.long_term_memory.vector_graph_store == "g"
+    assert isinstance(merged, DeclarativeLongTermMemoryConf)
+    assert merged.embedder == "e2"
+    assert merged.reranker == "r"
+    assert merged.vector_graph_store == "g"
 
 
 def test_partial_merge_with_event_backend_resolves_to_event():
-    base = EpisodicMemoryConfPartial(
+    base = LongTermMemoryConfPartial(
         backend="event",
-        session_key="s",
+        session_id="s",
         embedder="e",
         vector_store="v",
         segment_store="seg",
     )
-    override = EpisodicMemoryConfPartial()
+    override = LongTermMemoryConfPartial()
 
     merged = override.merge(base)
-    assert isinstance(merged.long_term_memory, EventLongTermMemoryConf)
-    assert merged.long_term_memory.session_id == "s"
-    assert merged.long_term_memory.reranker is None
+    assert isinstance(merged, EventLongTermMemoryConf)
+    assert merged.session_id == "s"
+    assert merged.reranker is None
 
 
 def test_partial_merge_explicit_declarative_backend():
-    base = EpisodicMemoryConfPartial(
+    base = LongTermMemoryConfPartial(
         backend="declarative",
-        session_key="s",
+        session_id="s",
         embedder="e",
         reranker="r",
         vector_graph_store="g",
     )
-    merged = EpisodicMemoryConfPartial().merge(base)
-    assert isinstance(merged.long_term_memory, DeclarativeLongTermMemoryConf)
+    merged = LongTermMemoryConfPartial().merge(base)
+    assert isinstance(merged, DeclarativeLongTermMemoryConf)
 
 
 def test_partial_merge_primary_backend_wins_over_fallback():
     """Primary backend takes precedence over fallback."""
-    primary = EpisodicMemoryConfPartial(
+    primary = LongTermMemoryConfPartial(
         backend="event",
-        session_key="s",
+        session_id="s",
         embedder="e",
         vector_store="v",
         segment_store="seg",
     )
-    fallback = EpisodicMemoryConfPartial(
+    fallback = LongTermMemoryConfPartial(
         backend="declarative",
-        session_key="s",
+        session_id="s",
         embedder="e",
         reranker="r",
         vector_graph_store="g",
     )
     merged = primary.merge(fallback)
-    assert isinstance(merged.long_term_memory, EventLongTermMemoryConf)
+    assert isinstance(merged, EventLongTermMemoryConf)
 
 
 def test_existing_sample_yaml_loads_as_declarative_via_full_configuration():
     """Existing sample YAMLs (no `backend` field) load through Configuration."""
     config_path = find_config_file("episodic_memory_config.cpu.sample")
     conf = Configuration.load_yml_file(str(config_path))
+    assert conf.episodic_memory.long_term_memory is not None
     # Configuration.episodic_memory is the partial; backend stays None on load.
-    assert conf.episodic_memory.backend is None
-    # ...and merging resolves to declarative.
-    merged = EpisodicMemoryConfPartial(session_key="test_session").merge(
-        conf.episodic_memory
+    assert conf.episodic_memory.long_term_memory.backend is None
+    # ...and merging the LTM partial alone resolves to declarative.
+    ltm_merged = LongTermMemoryConfPartial(session_id="test_session").merge(
+        conf.episodic_memory.long_term_memory
     )
-    assert isinstance(merged.long_term_memory, DeclarativeLongTermMemoryConf)
-    assert merged.long_term_memory.embedder == "openai_embedder"
-    assert merged.long_term_memory.vector_graph_store == "my_storage_id"
+    assert isinstance(ltm_merged, DeclarativeLongTermMemoryConf)
+    assert ltm_merged.embedder == "openai_embedder"
+    assert ltm_merged.vector_graph_store == "my_storage_id"
 
 
 def _sample_config_data() -> dict:
@@ -447,7 +462,7 @@ def test_a_tombstone_retention_that_is_not_a_positive_whole_number_of_seconds_is
     tombstone_retention_seconds: float,
 ):
     with pytest.raises(ValidationError, match="tombstone_retention_seconds"):
-        EpisodicMemoryConfPartial.model_validate(
+        LongTermMemoryConfPartial.model_validate(
             {"tombstone_retention_seconds": tombstone_retention_seconds}
         )
 
@@ -483,7 +498,8 @@ def test_event_memory_retention_below_the_remote_floor_is_accepted_on_a_sqlite_v
 
     conf = Configuration(**data)
 
-    assert conf.episodic_memory.tombstone_retention_seconds == 1
+    assert conf.episodic_memory.long_term_memory is not None
+    assert conf.episodic_memory.long_term_memory.tombstone_retention_seconds == 1
 
 
 def _event_memory_config_data(
@@ -492,7 +508,7 @@ def _event_memory_config_data(
     """The sample configuration with event memory on `vector_store`, keeping deleted partitions for `tombstone_retention_seconds`."""
     data = _sample_config_data()
     data["resources"]["databases"]["event_vector_store"] = vector_store
-    data["episodic_memory"] = {
+    data["episodic_memory"]["long_term_memory"] = {
         "backend": "event",
         "embedder": "openai_embedder",
         "vector_store": "event_vector_store",
@@ -535,16 +551,19 @@ def test_disabled_semantic_memory_still_references_its_storage():
     assert _named_database_ids(configuration) == {"db_semantic", "db_config"}
 
 
-def test_disabled_episodic_memory_still_references_its_stores():
+def test_disabled_long_term_memory_still_references_its_stores():
     configuration = Configuration.model_construct(
         session_manager=SessionManagerConf(),
         episode_store=EpisodeStoreConf(),
         episodic_memory=EpisodicMemoryConfPartial(
             enabled=False,
-            backend="event",
-            vector_store="db_vectors",
-            segment_store="db_segments",
-            partition_registry="db_registry",
+            long_term_memory_enabled=False,
+            long_term_memory=LongTermMemoryConfPartial(
+                backend="event",
+                vector_store="db_vectors",
+                segment_store="db_segments",
+                partition_registry="db_registry",
+            ),
         ),
         semantic_memory=SemanticMemoryConf(enabled=False),
     )
@@ -607,14 +626,18 @@ def test_every_database_id_field_of_the_configuration_is_required_or_optional():
     configuration = Configuration.model_construct(
         session_manager=SessionManagerConf(),
         episode_store=EpisodeStoreConf(),
-        episodic_memory=EpisodicMemoryConfPartial(),
+        episodic_memory=EpisodicMemoryConfPartial(
+            long_term_memory=LongTermMemoryConfPartial(),
+        ),
         semantic_memory=SemanticMemoryConf(),
     )
     paths: set[str] = set()
     _set_every_database_id(configuration, "", paths)
+    long_term_memory = configuration.episodic_memory.long_term_memory
+    assert long_term_memory is not None
 
     # Each semantic storage backend uses its own fields, and the sets differ
-    # by episodic memory backend and by which sections are enabled, so every
+    # by long-term memory backend and by which sections are enabled, so every
     # combination is asked in turn.
     named: set[str] = set()
     for storage_backend in SemanticMemoryStorageBackend:
@@ -622,7 +645,7 @@ def test_every_database_id_field_of_the_configuration_is_required_or_optional():
             for semantic_enabled in (True, False):
                 configuration.semantic_memory.storage_backend = storage_backend
                 configuration.semantic_memory.enabled = semantic_enabled
-                configuration.episodic_memory.backend = backend
+                long_term_memory.backend = backend
                 required = configuration.required_database_ids()
                 optional = configuration.optional_database_ids()
                 named |= required | optional
@@ -630,7 +653,7 @@ def test_every_database_id_field_of_the_configuration_is_required_or_optional():
     assert {
         "session_manager.database",
         "episode_store.database",
-        "episodic_memory.vector_store",
+        "episodic_memory.long_term_memory.vector_store",
         "semantic_memory.config_database",
     } <= paths
     assert paths - named == set()
@@ -652,11 +675,9 @@ def _configuration(
 def _both_backends(
     backend: Literal["declarative", "event"] | None,
     embedder: str | None = None,
-    enabled: bool | None = True,
-) -> EpisodicMemoryConfPartial:
-    """An episodic memory section that names both backends' stores; without an embedder, the deployment configures no event memory."""
-    return EpisodicMemoryConfPartial(
-        enabled=enabled,
+) -> LongTermMemoryConfPartial:
+    """A long-term memory section that names both backends' stores; without an embedder, the deployment configures no event memory."""
+    return LongTermMemoryConfPartial(
         backend=backend,
         embedder=embedder,
         vector_graph_store="db_graph",
@@ -700,7 +721,11 @@ def test_the_helm_defaults_require_every_store_they_name():
 def test_only_the_default_backends_stores_are_required(
     backend, required_stores, optional_stores
 ):
-    configuration = _configuration(episodic_memory=_both_backends(backend))
+    configuration = _configuration(
+        episodic_memory=EpisodicMemoryConfPartial(
+            long_term_memory=_both_backends(backend)
+        )
+    )
 
     assert configuration.required_database_ids() == {
         "db_sessions",
@@ -710,10 +735,19 @@ def test_only_the_default_backends_stores_are_required(
     assert configuration.optional_database_ids() == optional_stores
 
 
-@pytest.mark.parametrize("enabled", [False, None])
-def test_episodic_stores_are_optional_while_episodic_memory_is_off(enabled):
+@pytest.mark.parametrize(
+    ("enabled", "long_term_memory_enabled"),
+    [(False, None), (None, None), (True, False)],
+)
+def test_long_term_stores_are_optional_while_episodic_or_long_term_memory_is_off(
+    enabled, long_term_memory_enabled
+):
     configuration = _configuration(
-        episodic_memory=_both_backends("event", enabled=enabled)
+        episodic_memory=EpisodicMemoryConfPartial(
+            enabled=enabled,
+            long_term_memory_enabled=long_term_memory_enabled,
+            long_term_memory=_both_backends("event"),
+        )
     )
 
     assert configuration.required_database_ids() == {"db_sessions", "db_episodes"}
@@ -721,26 +755,41 @@ def test_episodic_stores_are_optional_while_episodic_memory_is_off(enabled):
 
 
 @pytest.mark.parametrize(
-    ("backend", "enabled", "backend_stores"),
+    ("backend", "enabled", "long_term_memory_enabled", "backend_stores"),
     [
-        ("event", True, _EVENT_STORES),
-        ("declarative", True, {"db_graph"}),
-        ("declarative", False, set()),
-        ("event", False, set()),
-        ("event", None, set()),
+        ("event", True, None, _EVENT_STORES),
+        ("declarative", True, None, {"db_graph"}),
+        ("declarative", True, False, set()),
+        ("event", True, False, set()),
+        ("event", False, None, set()),
+        ("event", None, None, set()),
     ],
 )
 def test_event_stores_are_required_whenever_the_deployment_configures_event_memory(
-    backend, enabled, backend_stores
+    backend, enabled, long_term_memory_enabled, backend_stores
 ):
     """A default add creates the project, even one it refuses, and creating a project creates its event memory partition."""
     configuration = _configuration(
-        episodic_memory=_both_backends(backend, embedder="embedder", enabled=enabled)
+        episodic_memory=EpisodicMemoryConfPartial(
+            enabled=enabled,
+            long_term_memory_enabled=long_term_memory_enabled,
+            long_term_memory=_both_backends(backend, embedder="embedder"),
+        )
     )
 
     required = {"db_sessions", "db_episodes", *_EVENT_STORES, *backend_stores}
     assert configuration.required_database_ids() == required
     assert configuration.optional_database_ids() == {"db_graph"} - required
+
+
+def test_unset_long_term_memory_enabled_counts_as_on():
+    configuration = _configuration(
+        episodic_memory=EpisodicMemoryConfPartial(
+            long_term_memory_enabled=None, long_term_memory=_both_backends("event")
+        )
+    )
+
+    assert configuration.required_database_ids() >= _EVENT_STORES
 
 
 @pytest.mark.parametrize(

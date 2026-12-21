@@ -4,7 +4,7 @@
 # 2. memmachine-test/benchmark/longmemeval/utils
 # 3. memmachine-test/benchmark/mem0_locomo/tests/memmachine
 # 4. memmachine-test/benchmark/mem0_locomo/tests/mods/MemMachine/evaluation/locomo/utils
-# ruff: noqa: PTH118, RUF059, SIM108
+# ruff: noqa: PTH118, C901, RUF059, SIM108
 
 import json
 import logging
@@ -75,6 +75,8 @@ class MemmachineHelperBase:
         self,
         data,
         use_xml=None,
+        do_short_term=None,
+        do_summary=None,
         do_json_str=None,
     ):
         """combine data returned by search memory into a context text string
@@ -87,12 +89,15 @@ class MemmachineHelperBase:
                 None: auto, use xml tags if multiple memory types, otherwise do not use xml
                 True: always use xml tags
                 False: never use xml tags
+            do_summary (tri-state): include summary if True or None
         Outputs:
             ctx (str): context string, add question, then feed into LLM
         """
         return self.build_ctx(
             data,
             use_xml=use_xml,
+            do_short_term=do_short_term,
+            do_summary=do_summary,
             do_json_str=do_json_str,
             do_episodic=True,
             do_semantic=False,
@@ -102,6 +107,8 @@ class MemmachineHelperBase:
         self,
         data,
         use_xml=None,
+        do_short_term=None,
+        do_summary=None,
         do_json_str=None,
     ):
         """combine data returned by search memory into a context text string
@@ -114,12 +121,17 @@ class MemmachineHelperBase:
                 None: auto, use xml tags if multiple memory types, otherwise do not use xml
                 True: always use xml tags
                 False: never use xml tags
+            do_summary (bool): include summary only if True
         Outputs:
             ctx (str): context string, add question, then feed into LLM
         """
+        if do_summary is None:
+            do_summary = False
         return self.build_ctx(
             data,
             use_xml=use_xml,
+            do_short_term=do_short_term,
+            do_summary=do_summary,
             do_json_str=do_json_str,
             do_episodic=False,
             do_semantic=True,
@@ -129,13 +141,15 @@ class MemmachineHelperBase:
         self,
         data,
         use_xml=None,
+        do_short_term=None,
+        do_summary=None,
         do_json_str=None,
         do_episodic=None,
         do_semantic=None,
     ):
         """combine data returned by search memory into a context text string
 
-        Both episodic and semantic memory are used.
+        Both episodic and semanic memory are used.
 
         Inputs:
             data (dict): data returned by search memories
@@ -143,16 +157,21 @@ class MemmachineHelperBase:
                 None: auto, use xml tags if multiple memory types, otherwise do not use xml
                 True: always use xml tags
                 False: never use xml tags
+            do_summary (tri-state): include summary if True or None
             do_episodic (tri-state): include episodic if True or None
             do_semantic (tri-state): include semantic if True or None
         Outputs:
             ctx (str): context string, add question, then feed into LLM
         """
+        if do_short_term is None:
+            do_short_term = True
+        if do_summary is None:
+            do_summary = True
         if do_episodic is None:
             do_episodic = True
         if do_semantic is None:
             do_semantic = True
-        num_types, le_len, sm_len = self.split_data_count(data)
+        num_types, le_len, se_len, ss_len, sm_len = self.split_data_count(data)
         if use_xml is None:  # None is auto
             if num_types > 1:
                 use_xml = True  # more than 1 type of memory, use xml to distinguish
@@ -167,6 +186,12 @@ class MemmachineHelperBase:
         ltm_ctx = self.build_ltm_ctx(
             data, use_xml=use_xml, do_json_str=do_json_str
         )
+        stm_ctx = self.build_stm_ctx(
+            data, use_xml=use_xml, do_json_str=do_json_str
+        )
+        stm_sum_ctx = self.build_stm_sum_ctx(
+            data, use_xml=use_xml, do_json_str=do_json_str
+        )
         sm_ctx = self.build_sm_ctx(
             data, use_xml=use_xml, do_json_str=do_json_str
         )
@@ -174,21 +199,33 @@ class MemmachineHelperBase:
         if ltm_ctx and do_episodic:
             ctx += ltm_ctx
             ctx += "\n"
+        if stm_ctx and do_episodic and do_short_term:
+            ctx += stm_ctx
+            ctx += "\n"
+        if stm_sum_ctx and do_summary:
+            ctx += stm_sum_ctx
+            ctx += "\n"
         if sm_ctx and do_semantic:
             ctx += sm_ctx
             ctx += "\n"
         return ctx
 
     def split_data_count(self, data):
-        le, sm = self.split_data(data)
+        le, se, ss, sm = self.split_data(data)
         num_types = 0
         le_len = len(le)
+        se_len = len(se)
+        ss_len = len(ss)
         sm_len = len(sm)
         if le_len:
             num_types += 1
+        if se_len:
+            num_types += 1
+        if ss_len:
+            num_types += 1
         if sm_len:
             num_types += 1
-        return num_types, le_len, sm_len
+        return num_types, le_len, se_len, ss_len, sm_len
 
     def locomo_timestamp_format(self, timestamp_str):
         """timestamp format that is in locomo10.json dataset
@@ -323,6 +360,12 @@ class MemmachineHelperBase:
     # rest api parsers
     #################################################################
     def build_ltm_ctx(self, data, use_xml=None, do_json_str=None):
+        raise NotImplementedError
+
+    def build_stm_ctx(self, data, use_xml=None, do_json_str=None):
+        raise NotImplementedError
+
+    def build_stm_sum_ctx(self, data, use_xml=None, do_json_str=None):
         raise NotImplementedError
 
     def build_sm_ctx(self, data, use_xml=None, do_json_str=None):

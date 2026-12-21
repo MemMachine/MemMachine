@@ -22,6 +22,7 @@ from memmachine_server.common.configuration import (
 from memmachine_server.common.configuration.database_conf import DatabasesConf
 from memmachine_server.common.configuration.episodic_config import (
     EpisodicMemoryConfPartial,
+    LongTermMemoryConfPartial,
 )
 from memmachine_server.common.configuration.reranker_conf import RerankersConf
 from memmachine_server.main.memmachine import prepare_memmachine_partition_registry
@@ -247,9 +248,11 @@ def memmachine_config(
 
     return Configuration(
         episodic_memory=EpisodicMemoryConfPartial(
-            vector_graph_store=neo4j_db,
-            embedder=embedder_id,
-            reranker=reranker_id,
+            long_term_memory=LongTermMemoryConfPartial(
+                vector_graph_store=neo4j_db,
+                embedder=embedder_id,
+                reranker=reranker_id,
+            ),
         ),
         retrieval_agent=RetrievalAgentConf(
             llm_model=language_model_id,

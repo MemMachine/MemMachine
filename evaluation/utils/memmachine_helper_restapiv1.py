@@ -437,6 +437,62 @@ class MemmachineHelperRestapiv1(MemmachineHelperBase):
             )
         return ltm_ctx
 
+    def build_stm_ctx(self, data, use_xml=None, do_json_str=None):
+        if use_xml is None:
+            use_xml = True
+        if "content" not in data or "episodic_memory" not in data["content"]:
+            return ""
+        em = data["content"]["episodic_memory"]
+        stm_ctx = ""
+        if len(em) < 2:
+            return ""
+        stm_episodes = em[1]
+        for episode in stm_episodes:
+            metadata = episode.get("user_metadata", {})
+            if "source_timestamp" in metadata:
+                ts = metadata["source_timestamp"]
+            else:
+                ts = episode.get("timestamp", "")
+            ts = self.locomo_timestamp_format(ts)
+            if "source_speaker" in metadata:
+                user = metadata["source_speaker"]
+            else:
+                user = episode.get("producer_id", "")
+            content = episode.get("content")
+            if not content:
+                continue
+            if do_json_str:
+                content = self.quote_by_json_str(content)
+            ctx = f"[{ts}] {user}: {content}"
+            stm_ctx += f"{ctx}\n"
+        if stm_ctx and use_xml:
+            stm_ctx = (
+                f"<WORKING MEMORY EPISODES>\n{stm_ctx}\n</WORKING MEMORY EPISODES>"
+            )
+        return stm_ctx
+
+    def build_stm_sum_ctx(self, data, use_xml=None, do_json_str=None):
+        if use_xml is None:
+            use_xml = True
+        if "content" not in data or "episodic_memory" not in data["content"]:
+            return ""
+        em = data["content"]["episodic_memory"]
+        stm_sum_ctx = ""
+        if len(em) < 3:
+            return ""
+        stm_summaries = em[2]
+        for stm_summary in stm_summaries:
+            if not stm_summary:
+                continue
+            if do_json_str:
+                stm_summary = self.quote_by_json_str(stm_summary)
+            stm_sum_ctx += f"{stm_summary}\n"
+        if stm_sum_ctx and use_xml:
+            stm_sum_ctx = (
+                f"<WORKING MEMORY SUMMARY>\n{stm_sum_ctx}\n</WORKING MEMORY SUMMARY>"
+            )
+        return stm_sum_ctx
+
     def build_sm_ctx(self, data, use_xml=None, do_json_str=None):
         if use_xml is None:
             use_xml = True
@@ -453,10 +509,14 @@ class MemmachineHelperRestapiv1(MemmachineHelperBase):
         Inputs:
             data (dict): data returned by search memories
         Outputs:
-            le = episodic memory episodes
+            le = long term memory episodes
+            se = short term memory episodes
+            ss = short term memory summaries
             sm = semantic memory facts
         """
-        le = []  # episodic memory episodes
+        le = []  # long term memory episodes
+        se = []  # short term memory episodes
+        ss = []  # short term memory summaries
         sm = []  # semantic memory facts
         try:
             content = data.get("content", {})
@@ -464,6 +524,12 @@ class MemmachineHelperRestapiv1(MemmachineHelperBase):
             sm = content.get("profile_memory", [])
             if len(em) > 0:
                 le = em[0]
+            if len(em) > 1:
+                se = em[1]
+            if len(em) > 2:
+                ss = em[2]
+            if ss == [""]:
+                ss = []
         except Exception:
             pass
-        return le, sm
+        return le, se, ss, sm
