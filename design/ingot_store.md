@@ -588,10 +588,16 @@ and the registered consumers are all the store's.
   In a simulation of 300 partitions with 0.8 changes a second each, one in 50
   a deletion, in which every call holding an add failed for an hour, after a
   second each, deletions waited up to 47 minutes in one position with the adds,
-  and up to 0.4 seconds in their own (400 runs at once, one simulation of each).
+  and up to 0.4 seconds in their own (400 runs at once, each failed retry's wait
+  a tenth longer than the last, one simulation of each).
   A deletion needs no order against adds: its request deletes the add and the
   add's failures, and its second pass removes what a write in flight added.
-  Adds and deletions stay changes of one log, under one numbering.
+  Adds and deletions stay changes of one log, under one numbering. The
+  positions of both kinds share a table, since one column alone belongs to one
+  kind: `second_pass_through`, NULL among adds, with a check that ties it to the
+  kind. A copy of the first position in its place would be one more value to
+  keep in step, a constant would mean nothing, and a table for each kind would
+  repeat every other column.
 - **Failures are claimed beside the next changes.** Each failure's claim is a
   lease on the failure, and the position's own lease is for its next changes
   alone. Under one lease on the position, a failure whose call takes a minute
@@ -631,9 +637,8 @@ and the registered consumers are all the store's.
   to serve a partition well while they pile up. So the design loses nothing,
   shows which change it is, and limits what it costs other partitions; it
   makes no rule to keep a partition with a steady share of such changes fast.
-  That partition
-  falls behind until the defect is fixed, as in an outage. In a simulation of
-  partitions with 0.8 changes a second each in requests of 10, in which a share
+  That partition falls behind until the defect is fixed, as in an outage. In a
+  simulation of partitions with 0.8 changes a second each in requests of 10, in which a share
   of the changes failed every call for 24 hours and none after, with
   `retry_now` called then, the last change from before was done 3.8 minutes
   later where the share was 1%, and 1.9 hours later where it was 10% (one
@@ -733,8 +738,8 @@ and the registered consumers are all the store's.
   each with a full batch. Nine failed calls take it from there to one a minute.
   The higher the rate begins, the more changes at fault in a row it passes
   before it is low: after 1,000 of them, with calls that fail after a second,
-  the simulated changes behind them waited 3.2 minutes from a highest rate of
-  600, and 6.7 hours from one of 60.
+  the simulated changes behind them waited up to 3.2 minutes from a highest rate
+  of 600, and up to 6.7 hours from one of 60 (three simulations of each).
 - **A claim takes the line that has waited the longest**, counting from its last
   claim, so where few runs serve a partition, neither its next changes nor its
   failures keep the other waiting.
@@ -812,10 +817,9 @@ and the registered consumers are all the store's.
   deletions, 2.4 ms for a read of 100 ingots, and 8.4 ms for the deletion of
   100 ingots, and the median of 5 runs at most 65 ms for a purge of 10,000
   changes, over three repetitions. That held in each of four states of the
-  tables' statistics, never
-  analyzed, freshly analyzed, analyzed before the large partition arrived, and
-  recording the tables empty while they held these rows, with plans made for
-  each call's values and with generic plans.
+  tables' statistics, never analyzed, freshly analyzed, analyzed before the
+  large partition arrived, and recording the tables empty while they held these
+  rows, with plans made for each call's values and with generic plans.
   A statement names its position's key as values. Matched to a position's
   columns instead, the key leaves the planner to estimate the failures of an
   average position: with 100,000 failures in one position and the tables
@@ -956,19 +960,19 @@ and the registered consumers are all the store's.
   aside, the rest done, and the rate lowered by the share of the call that
   failed. A partition with any share of changes that never succeed would stay
   fast: in a simulation of partitions with 0.8 changes a second, 10% of them
-  failing every call, 4% to 5% of the good adds were done after 12 hours, and
-  all of them where a consumer named the changes that failed (one simulation
-  of each). Such a change is a defect to remove, not a case to serve, and a
+  failing every call, 4% of the good adds were done after 12 hours, and all of
+  them where a consumer named the changes that failed (three simulations of
+  each). Such a change is a defect to remove, not a case to serve, and a
   consumer whose service fails a whole request for one change cannot name it
   without finding it first.
 - **A rate that falls more slowly**, by a larger step for each call that
   returns or by halving only on two failed calls in a row, so that a partition
   with a steady share of failing changes stays fast. The first failure of such
   a change looks the same as a call an overloaded service refused, so the rate
-  stays high through both: with a service that took 100 calls a second, calls
-  were sent at 147 to 159 a second, against 118, and the 99th percentile of the
-  adds' wait rose from 3 minutes to 54 minutes or more (one simulation of
-  each).
+  stays high through both. With a service that took 100 calls a second, calls
+  were sent at 146 to 161 a second, against 118 (two simulations of each), and
+  the 99th percentile of the adds' wait was 39 minutes to 1.2 hours, against 3.9
+  to 4.3 minutes (three of each).
 - **A wait a tenth longer after each failed retry.** A retry would be due
   within a tenth of the time its change has been failing, so recovery would
   need no call: after the simulated 5-hour outage the last change was done 21
@@ -1050,18 +1054,20 @@ and the registered consumers are all the store's.
   need the split's state.
 - **Several failures per claim.** A partition's due failures would drain in
   fewer claims, and a failed call would no longer be one change's own.
-- **An index of each position's failures by due time**, so that a claim
-  finds the failure due the longest without reading the position's other
-  failures. A claim and an end each read their position's failures, so their
-  cost grows with them. On PostgreSQL 18, with 1,000 failures in one position
-  the median of 15 runs was at most 10.1 ms for a claim and 6.3 ms for an end;
-  with 10,000, 10.5 ms and 7.1 ms; and with 100,000, 45.6 ms and 17.6 ms, the
-  largest over six states of the tables' statistics, with plans made for each
-  call's values and with generic plans. With an index on the consumer,
-  partition, kind, due time, and number, and 150,000 failures in one position,
-  a claim of a failure took 29 to 39 ms where the failures' table was
-  analyzed, against 41 to 58 ms without the index, and 94 to 95 ms where its
-  statistics recorded it empty, against 46 to 47 ms.
+- **Indexes of each position's failures by due time and by lease**, so that a
+  claim and an end do not read the position's other failures, and do not cost
+  more as those grow. On PostgreSQL 18, with 100,000 failures in one position, a
+  claim of a failure took 48 ms and its end 19 ms, and with the two indexes 6 to
+  11 ms and 3 to 7 ms. With 1,000 failures a claim took 6 ms without them. (Each
+  is the middle of twelve medians of 15 runs, over six states of the tables'
+  statistics, with plans made for each call's values and with generic plans.)
+  But the database deletes a deleted change's failures by a lookup of its own,
+  on the partition and the number, which the index by due time holds as well,
+  and the store cannot keep that lookup from it. With the failures' table
+  recorded empty while it held these rows, and the two indexes created after the
+  one that serves the lookup, the planner took the index by due time. The
+  deletion of 1,000 ingots then took 1.9 to 2.4 s, against 41 to 53 ms without
+  the indexes, and a purge of 10,000 changes 19 to 21 s, against 60 to 71 ms.
 - **A limit on the positions one claim releases with nothing to deliver.**
   The claim would answer that nothing is claimable while positions were
   due.
