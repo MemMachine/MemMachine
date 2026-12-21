@@ -18,12 +18,38 @@ deletes the operations the saved index holds.
 An engine that writes its index straight to `path` leaves a truncated file if
 the process dies partway through. Once a partition's index has been saved, the
 store requires the file: loading a missing or truncated index raises
-`IndexLoadError`. Starting from an empty index instead would silently lose
-every vector trimmed from the log. After that first save, an interrupted save
-would therefore leave a partition whose index cannot be loaded.
+`IndexLoadError`. If such a partition has operations in the log, `startup`
+loads its index, raises the error, and the store does not start. Starting from
+an empty index instead would silently lose every vector trimmed from the log.
+After that first save, an interrupted save would therefore leave a partition
+whose index cannot be loaded.
 
 The trim is safe if every later load is certain to read the saved index,
 including after a process crash or a power failure.
+
+## Requirements
+
+- **No vector is lost.** A saved index has to survive a process crash and a
+  power failure. Otherwise a power failure could drop records from search
+  without a sign or, right after a partition's first save, leave a partition
+  that cannot be opened, which matters more. This is required on a storage
+  device that completes the flushes it reports. On any other, SQLite can lose
+  records too.
+- **An engine can save incrementally.** With a whole index written on every
+  save, the total written grows with the square of the index, and each save
+  can be slow on media such as SD cards. The design does not force that on an
+  engine whose library can update its file in place.
+
+FAT32 and exFAT are not required. They are mainly the formats of removable
+drives, where writing a whole index can be slow. With SQLite in `PERSIST`
+mode, some ways to save lost nothing on them in the tests. One is [numbered
+index files](#numbered-index-files-recorded-in-sqlite), which write the whole
+index on every save, and incremental saves were worth more than these formats.
+In a variant of it that keeps incremental saves, turbovec, a vector search
+library that can update its index file in place, saves into spare room at the
+end of its file, and only a full write gets a new number. It depends on
+turbovec's internals and was not tested on Windows. A removable drive can be
+formatted with a file system the contract covers.
 
 ## Save contract
 
@@ -37,8 +63,10 @@ including after a process crash or a power failure.
 
 Both assume a storage device that completes the flushes it reports, and a file
 system that renames atomically and writes a rename when the rename is flushed.
-FAT32 and exFAT are not covered, for the reasons under [FAT32 and
-exFAT](#fat32-and-exfat). [Effects of crashes and power
+NTFS, APFS, HFS+, ext4, XFS, and btrfs met both file system conditions in the
+[simulated power loss](#simulated-power-loss). [FAT32 and
+exFAT](#fat32-and-exfat) do not meet the condition on the file system.
+[Effects of crashes and power
 failures](#effects-of-crashes-and-power-failures) says what can be lost on
 them, and on a device that loses a flushed write while keeping a later one.
 
@@ -57,10 +85,12 @@ If one of the first three steps fails, the helper removes the temp file and
 the previous index stays at `path`. If the fourth fails, the new index stays
 at `path` and the save fails, so the store trims nothing.
 
-A temp file that an interrupted save left behind stays until the partition's
-next save or its drop removes it. A load does not remove it, because a
-partition can be opened while a save of it runs. A drop removes it, because a
-partition is dropped once no write to it can be in flight.
+A temp file that an interrupted save left behind is removed by the partition's
+next save or by its drop. A drop can delete it, because it runs once no write
+to the partition can be in flight. A load leaves the file, because a save of
+the partition can be running. The drop has to remove it, because the file can
+be as large as the index, it holds vectors of a partition that was deleted,
+and no later partition uses the path.
 
 The previous index stays at `path` until the rename, so a save needs free
 space for a second copy of the index.
@@ -94,12 +124,12 @@ recorded, and to a descriptor opened later if the error has not been reported
 yet and the kernel still holds the file's state in memory. A flush through a
 descriptor opened after the engine closed its own descriptor can therefore
 report success although the kernel recorded a failed write of the index.
-Holding the descriptor requires the engine to write the temp file in place: on
-Linux and macOS, an engine that built another file and renamed it over the
-temp file would leave the descriptor on an orphaned file. Before it flushes,
-the helper fails the save if the descriptor and the temp path name different
-files. Windows refuses that rename while the descriptor is open, which also
-fails the save.
+Holding the descriptor requires the engine to write the temp file in place,
+because on Linux and macOS, an engine that built another file and renamed it
+over the temp file would leave the descriptor on an orphaned file. Before it
+flushes, the helper fails the save if the descriptor and the temp path name
+different files. Windows refuses that rename while the descriptor is open,
+which also fails the save.
 
 On macOS, `fsync` returns once the data reaches the storage device, which may
 hold it in a volatile cache and write later data first. The helper calls
@@ -107,8 +137,7 @@ hold it in a volatile cache and write later data first. The helper calls
 fails the save if the call fails. SQLite falls back to `fsync` when
 `F_FULLFSYNC` fails. The helper does not fall back, because after `fsync`
 alone the device can still write the rename before the data, which the flush
-exists to prevent. Failing on every error also avoids deciding which error
-numbers mean "unsupported".
+exists to prevent.
 
 ### The flush after the rename
 
@@ -149,8 +178,9 @@ flushed it held the new index. The last row matters because the helper's
 descriptor on the temp file is not the one the engine writes through.
 
 The test flushed the directory, which was not the volume's root, through a
-handle opened with the Windows API. The helper flushes the renamed file
-because that needs no call beyond those it already makes.
+handle opened with the Windows API. The helper flushes the renamed file, as
+PostgreSQL does on Windows. On FAT32 and exFAT on Windows, the flush of the
+directory did not write the rename.
 
 ## Simulated power loss
 
@@ -163,8 +193,7 @@ workflow](https://github.com/MemMachine/MemMachine/pull/1460#issuecomment-771770
   its end or at a chosen step, and every block of the disk was then copied
   through the raw disk device, which sits below the file system and its cache,
   so the copy held what the file system had written to the disk, not what it
-  still cached. Each copy was later attached as a disk of its own, which
-  Windows mounted the same way it mounts a disk after a power failure.
+  still cached. Each copy was later attached as a disk of its own.
 - **macOS** 26.5 and 26.7, on APFS and HFS+. The method was the same, with a
   clone of the disk image as the copy.
 - **Linux** 6.12, on ext4, XFS, and btrfs. The virtual disk recorded every
@@ -185,7 +214,8 @@ than on Linux. No test shows that a physical drive completes a flush.
 The helper was also run between SQLite commits in the store's order: a commit,
 the publication, and the commit that trims the log. A script stood in for the
 store: its index was a file of fixed bytes, and a flag in its database stood
-for the operation in the log. The table gives what each copy held:
+for the operation in the log. The table gives what each copy held, with
+SQLite's default journal mode:
 
 | File system | Index once the save returned | SQLite database |
 |---|---|---|
@@ -195,17 +225,31 @@ for the operation in the log. The table gives what each copy held:
 
 Where the database did not open, the index was not examined. The sequence
 ended with one more commit, so that the trim would reach the disk. Wherever
-the database opened with the trim on the disk, the index was the new one. On
-APFS and HFS+ no copy showed that with SQLite's default there, a plain
-`fsync`, which causes the failures in the table. With SQLite's `fullfsync` on,
-the database opened in every trial, and every copy taken after the last commit
-had the trim on the disk and held the new index
+the database opened with the trim on the disk, the index was the new one. The
+failures on APFS and HFS+ come from SQLite's defaults, a rollback journal and,
+on macOS, a plain `fsync`. SQLite's `fullfsync` setting, which the store does
+not turn on, makes it flush with `F_FULLFSYNC`, as the helper does. With it
+on, the database opened in every trial, and every copy taken after the last
+commit had the trim on the disk and held the new index
 ([#2066](https://github.com/MemMachine/MemMachine/issues/2066)).
 
 ### FAT32 and exFAT
 
-The store's sequence was also run on FAT32 and exFAT. A power failure could
-leave an unusable index or a database that does not open:
+These formats are [not required](#requirements), and the publication steps are
+not safe on them. In the simulated power loss, neither format met both of the
+file system conditions:
+
+- **The rename is not atomic on Windows.** The temp file was flushed and
+  renamed over the index, and another file was flushed before the flush of
+  the renamed file. On FAT32 the index was then unreadable in every trial in
+  which the database opened. On exFAT, with SQLite in `WAL` mode, the index
+  held only zeros in more than half of the trials and was the old index in the
+  others.
+- **On FAT32 on Linux, the index was unreadable or empty after the flush of
+  the directory.** The flush reported success. Repairing the file system left
+  the index file empty.
+
+The store's sequence, with SQLite's default journal mode, gave these results:
 
 | File system | Index once the save returned | SQLite database |
 |---|---|---|
@@ -214,23 +258,17 @@ leave an unusable index or a database that does not open:
 | exFAT on Linux | new index | had lost its tables at one point |
 | exFAT on Windows | new index | did not open in a few trials |
 
-- **The rename is not atomic on Windows.** The temp file was flushed and
-  renamed over the index, and another file was flushed before the flush of
-  the renamed file. On FAT32 the index was then unreadable in every trial in
-  which the database opened. On exFAT, with SQLite in `WAL` mode, the index
-  held only zeros in more than half of the trials and was the old index in the
-  others.
-- **The flush of the directory does not write the rename on FAT32 on Linux.**
-  The flush reported success, and the index was unreadable after it. Repairing
-  the file system left the index file empty.
-
 ## Save, trim, and directory creation
 
 The store keeps one row per partition in a partitions table. The store saves
-first. Then, in one transaction, it marks the partition's index saved in that
-row and deletes from the log the operations the saved index holds. Dropping a
-partition deletes its row. If that row is gone, the partition was dropped
-before the save, and the store removes the file the save published.
+first, so that an operation leaves the log only once a durable index holds it.
+Then, in one transaction, it marks the partition's index saved in that row and
+deletes from the log the operations the saved index holds. The mark says that
+the index file is required. Without it, a file lost after the trim would look
+like one never written, and the partition would start empty without a sign.
+Dropping a partition deletes its row. If that row is gone, the partition was
+dropped before this transaction, and the store removes the file the save
+published.
 
 `prepare`, the store's setup step, runs before a server starts and creates the
 index directory. A directory's entry is held by its parent, so on Linux and
@@ -258,11 +296,12 @@ record is in the saved index or in the log. After a power failure SQLite can
 roll back the transaction it committed last. The store uses SQLite's default
 journal mode, in which a commit deletes the rollback journal. On Linux and
 macOS, SQLite flushes the directory after that deletion if `synchronous` is
-`EXTRA`, which the store does not set. If the rolled-back transaction is the
-one that trims the log, the log still holds the operations the saved index
-holds, and replay applies them again with the same result. If that save was
-the partition's first, the partition is not marked saved, so it starts from an
-empty index and replays the log.
+`EXTRA`, which the store does not set. The rollback of a trim is harmless. If
+the rolled-back transaction is the one that trims the
+log, the log still holds the operations the saved index holds, and replay
+applies them again with the same result. If that save was the partition's
+first, the partition is not marked saved, so it starts from an empty index and
+replays the log.
 
 **A device that loses a flushed write while keeping a later one can revert a
 publication after its trim, or publish an incomplete index.**
@@ -297,21 +336,21 @@ nowhere else.
 
 ### Atomic publication without the flush after the rename
 
-Without the flush after the rename a save is still atomic, but a power failure
-after the trim commits can revert `path`, even on a device that completes the
-flushes it reports. The flush after the rename prevents that, for one more
-flush per save.
+Without the flush after the rename a save is still atomic, but nothing
+promises that the rename reaches the disk before the trim commits. In the
+tests, the flush of another file after the rename wrote it on every file system
+the contract covers. The flush after the rename makes it certain on those file
+systems, for one more flush per save.
 
 ### Delayed trimming
 
 The store could delete a save's operations from the log at the following save
-instead, so that replay recovers a publication that reverted. The store cannot
-tell which save wrote a loaded index. If two publications in a row reverted,
-the index would be two saves old while the log covered one, and search would
-still omit records without a sign. Telling the saves apart would need numbered
-index files or a marker written into the index. With publication durable, this
-would cover only a device that loses a flushed write while keeping a later
-one.
+instead, so that replay recovers a publication that reverted. That covers one
+lost publication and no more, because if two in a row reverted, the index
+would be two saves old while the log covered one, and search would omit
+records without a sign. On a device that completes the flushes it reports and
+a file system the contract covers, a flush after the rename loses none, for
+one flush per save, and without a second save's operations in the log.
 
 ### Numbered index files recorded in SQLite
 
@@ -322,16 +361,21 @@ need no rename, would recover a single lost or unreadable save from the
 previous file and the log, and would raise an error on a further loss instead
 of letting search omit records without a sign.
 
-Its costs would be a second index file per partition, and a whole-index write
-on every save. hnswlib and USearch write the whole index on every save
-already; an engine that saves incrementally into one file could no longer do
-so.
+Its costs would be a second index file per partition, a schema change, and a
+whole-index write on every save. hnswlib and USearch write the whole index on
+every save already; an engine that saves incrementally into one file could no
+longer do so.
 
-On a file system the save contract covers, the flushed rename is already
-atomic and durable. Numbered files would then help only on a device that loses
-a flushed write while keeping a later one, and SQLite itself can be corrupted
-there. Protecting the index against a failure that can corrupt the records
-table protects little.
+On a device that completes its flushes and a file system the contract covers,
+this and the flushed rename both lose nothing. Numbered files would then help
+only on a device that loses a flushed write while keeping a later one, and
+SQLite itself can be corrupted there.
+Protecting the index against a failure that can corrupt the records table
+protects little.
+
+Numbered files would also cover FAT32 and exFAT, which are [not
+required](#requirements): with SQLite in `PERSIST` mode, the simulated power
+loss on Linux and Windows lost nothing on either.
 
 ### A commit point inside a file
 
@@ -339,21 +383,17 @@ SQLite's commit point is a change to a journal or log file that it owns. In
 its default journal mode it deletes its rollback journal; in `TRUNCATE` mode
 it truncates the journal, in `PERSIST` mode it overwrites the journal's header
 with zeros, and in `WAL` mode it appends frames to a write-ahead log. Each
-needs the writer to own the file format. A search engine owns its format and
-exposes `save(path)`, so the store cannot put a commit point inside an index
-file.
+is a change to a file whose format the writer owns. An index file's format
+belongs to the engine's library, so only the library can make a commit point
+part of that format.
 
-For index files, the equivalent would be two index files, called slots here,
-plus a generation record in a third file created in advance. A save would
-write the inactive slot and flush it, then write the slot's generation and its
-bitwise complement into the record and flush that. A load would take the
-highest generation whose complement matches. This would need no rename after
-the slots exist. It would cost twice the index on disk at all times and, like
-numbered index files, a whole-index write on every save, and creating the slot
-files is itself a directory change. On a file system the save contract covers,
-the flushed rename gives the same guarantee and needs a second copy while a
-save runs, and the contract still lets an engine save incrementally into one
-file.
+The store could have a commit point of its own with two index files, called
+slots here, plus a generation record in a third file created in advance. A
+save would write the inactive slot and flush it, then write the slot's
+generation and its bitwise complement into the record and flush that. A load
+would take the highest generation whose complement matches. This would need no
+rename after the slots exist. But turbovec can save incrementally only into
+the file it last saved or loaded, so every save would write a whole index.
 
 ### Vectors in the records table
 
@@ -361,21 +401,3 @@ Keeping every vector in SQLite would make the index a cache that the store
 rebuilds after an unclean shutdown, and the log would need no trimming. It
 would cost a second copy of every vector, at full precision, and a rebuild
 after every unclean shutdown, which is slow for a graph index.
-
-### Detecting a reverted publication
-
-Comparing the number of keys in the index with the number of records can miss
-a reverted publication. A record deleted and upserted again after the save
-that the index reverted to gets a new key, so the reverted index holds the old
-key and lacks the new one, and the counts match. A check that works needs a
-digest of the key set that every engine maintains, or a full reconciliation at
-startup, which takes longest where indexes are largest. Neither is worth its
-cost against a loss that needs a device that loses a flushed write while
-keeping a later one.
-
-### Publication in the store
-
-The store could wrap each engine's `save` in the temp file and the rename. An
-engine that saves incrementally into its file would then have to write the
-whole index on every save, so the contract lets each engine decide how it
-writes its index. The helper serves an engine that writes a whole file.
