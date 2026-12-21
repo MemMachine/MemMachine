@@ -468,6 +468,9 @@ class SpecDoc:
     EPISODIC_LTM_ENABLED = """
     Whether long-term episodic memory is enabled."""
 
+    EPISODIC_STM_ENABLED = """
+    Always false. Present for clients that require the field in a response."""
+
     EPISODIC_ENABLED = """
     Whether episodic memory as a whole is enabled."""
 

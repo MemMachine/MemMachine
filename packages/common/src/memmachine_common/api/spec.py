@@ -1592,6 +1592,13 @@ class EpisodicMemoryConfigEntry(BaseModel):
             description=SpecDoc.EPISODIC_LTM_ENABLED,
         ),
     ]
+    short_term_memory_enabled: Annotated[
+        bool,
+        Field(
+            default=False,
+            description=SpecDoc.EPISODIC_STM_ENABLED,
+        ),
+    ]
 
 
 class ConfigureEpisodicMemorySpec(_WithOrgAndProj):

@@ -3286,6 +3286,12 @@
             "type": "boolean",
             "title": "Long Term Memory Enabled",
             "description": "\n    Whether long-term episodic memory is enabled."
+          },
+          "short_term_memory_enabled": {
+            "type": "boolean",
+            "title": "Short Term Memory Enabled",
+            "description": "\n    Always false. Present for clients that require the field in a response.",
+            "default": false
           }
         },
         "type": "object",

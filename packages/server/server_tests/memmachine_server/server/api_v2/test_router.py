@@ -2452,6 +2452,7 @@ def test_get_episodic_memory_config(client, mock_memmachine):
     data = response.json()
     assert data["enabled"] is True
     assert data["long_term_memory_enabled"] is True
+    assert data["short_term_memory_enabled"] is False
 
     mock_memmachine.get_session.assert_awaited_once_with(
         session_key="test_org/test_proj"
