@@ -711,13 +711,15 @@ class VectorStoreSemanticStorage(SemanticStorage):
     ) -> list[SemanticFeature]:
         # Resolves search hits through the column that owns the mapping, in
         # the order given. A hit whose feature is gone is dropped: its vector
-        # outlived the row.
-        if not vector_uuids:
-            return []
+        # outlived the row. The filter is compiled before the empty-hits
+        # return so an invalid filter is refused whether or not the vector
+        # search matched anything.
         stmt = select(VectorSemanticFeature).where(
             VectorSemanticFeature.vector_uuid.in_(vector_uuids)
         )
         stmt = self._apply_feature_filter(stmt, filter_expr=filter_expr)
+        if not vector_uuids:
+            return []
         async with self._create_session() as session:
             result = await session.execute(stmt)
             rows_by_vector_uuid = {row.vector_uuid: row for row in result.scalars()}

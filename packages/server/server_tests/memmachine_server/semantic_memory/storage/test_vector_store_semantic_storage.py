@@ -163,6 +163,46 @@ async def test_vector_search_returns_relational_features_in_similarity_order(
 
 
 @pytest.mark.asyncio
+async def test_vector_search_refuses_an_invalid_filter_when_nothing_matches(
+    sqlalchemy_sqlite_engine,
+    vector_store_partition: InMemoryVectorStorePartition,
+):
+    """An invalid filter is refused even when the vector search matches
+    nothing, so the answer does not depend on the data (#2120)."""
+    storage = VectorStoreSemanticStorage(
+        sqlalchemy_sqlite_engine, vector_store_partition
+    )
+    await storage.prepare()
+    await storage.startup()
+    try:
+        for filter_str in ("created_at > 5", "created_at > '2026-01-01T00:00:00Z'"):
+            with pytest.raises(ValueError, match="created_at"):
+                [
+                    feature
+                    async for feature in storage.get_feature_set(
+                        filter_expr=parse_filter(filter_str),
+                        vector_search_opts=SemanticStorage.VectorSearchOpts(
+                            query_embedding=np.array([1.0, 0.0], dtype=float),
+                        ),
+                    )
+                ]
+
+        results = [
+            feature
+            async for feature in storage.get_feature_set(
+                filter_expr=parse_filter("set_id IN (user)"),
+                vector_search_opts=SemanticStorage.VectorSearchOpts(
+                    query_embedding=np.array([1.0, 0.0], dtype=float),
+                ),
+            )
+        ]
+        assert results == []
+    finally:
+        await storage.delete_all()
+        await storage.cleanup()
+
+
+@pytest.mark.asyncio
 async def test_numeric_metadata_filter_skips_values_that_are_not_numbers(
     sqlalchemy_engine,
     vector_store_partition: InMemoryVectorStorePartition,
