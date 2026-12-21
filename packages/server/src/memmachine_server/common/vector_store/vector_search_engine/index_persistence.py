@@ -44,9 +44,9 @@ def index_file_replacement(index_file_path: Path) -> Iterator[Path]:
     # `os.open` below keeps an existing file's bytes, so a stale temp file is
     # removed first.
     index_temp_file_path.unlink(missing_ok=True)
-    # Opened before the body writes: on Linux, a flush through a descriptor
-    # opened after a writeback error was recorded can succeed without reporting
-    # the error.
+    # Opened before the body writes, because on Linux, a flush through a
+    # descriptor opened after a writeback error was recorded can succeed without
+    # reporting the error.
     temp_fd = os.open(index_temp_file_path, os.O_RDWR | os.O_CREAT, 0o644)
     try:
         try:

@@ -1822,7 +1822,7 @@ class TestPartitionResources:
         )
         index_saved = await _get_index_saved(engine1, partition._partition_uuid)
         assert index_saved is (save_threshold == 1)
-        # The process dies inside its next save: `store1` is not shut down.
+        # The process dies inside its next save, so `store1` is not shut down.
         await engine1.dispose()
         index_path = store1._index_path(partition._partition_uuid)
         index_temp_file_path = index_path.with_name(f"{index_path.name}.tmp")
