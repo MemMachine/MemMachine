@@ -646,7 +646,7 @@ MemMachine is configured via a YAML file. The file can be named `cfg.yml` (recom
 
 - **`resources.databases`**: Database connections (Neo4j for episodic, PostgreSQL for semantic)
 - **`resources.embedders`**: Embedding model configurations (OpenAI, AWS Bedrock, Ollama, etc.)
-- **`resources.language_models`**: LLM configurations for summarization and extraction
+- **`resources.language_models`**: LLM configurations for semantic extraction and retrieval agent usage
 - **`episodic_memory`**: Episodic memory settings
 - **`semantic_memory`**: Semantic memory settings
 

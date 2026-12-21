@@ -59,8 +59,8 @@ ANSWER_PROMPT = """
     """
 
 
-def format_memory(episodes, summary) -> str:
-    episode_context = (
+def format_memory(episodes) -> str:
+    return (
         "<LONG TERM MEMORY EPISODES>\n"
         + "\n".join(
             [
@@ -70,12 +70,6 @@ def format_memory(episodes, summary) -> str:
         )
         + "\n</LONG TERM MEMORY EPISODES>"
     )
-    summary_context = (
-        f"<WORKING MEMORY SUMMARY>\n{summary}\n</WORKING MEMORY SUMMARY>"
-        if summary
-        else ""
-    )
-    return episode_context + "\n" + summary_context
 
 
 async def process_question(
@@ -97,10 +91,9 @@ async def process_question(
     else:
         episodes = query_response.long_term_memory.episodes
 
-    summary = ""
     memory_end = time.time()
 
-    formatted_context = format_memory(episodes, summary)
+    formatted_context = format_memory(episodes)
     prompt = ANSWER_PROMPT.format(
         conversation_memories=formatted_context,
         question=question,

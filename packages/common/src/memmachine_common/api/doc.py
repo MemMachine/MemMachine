@@ -147,9 +147,17 @@ class SpecDoc:
 
     FEATURE_LOAD_CITATIONS = "Whether to load referenced episode IDs."
 
+    EPISODIC_SHORT_EPISODES = "Always empty."
+
+    EPISODIC_SHORT_SUMMARY = "Always empty."
+
     EPISODIC_LONG_EPISODES = "Matched long-term episodic entries."
 
     EPISODIC_LONG_TERM = "Long-term episodic search results."
+
+    EPISODIC_SHORT_TERM = (
+        "Always empty. Present for clients that require the field in a response."
+    )
 
     SEARCH_EPISODIC_MEMORY = "Episodic memory search results."
 
@@ -675,9 +683,9 @@ class RouterDoc:
 
     Each project acts as an isolated memory namespace. All memories (episodes)
     inserted into a project belong exclusively to that project. Queries,
-    listings, and any background operations such as memory summarization or
-    knowledge extraction only access data within the same project. No
-    cross-project memory access is allowed.
+    listings, and any background operations such as knowledge extraction only
+    access data within the same project. No cross-project memory access is
+    allowed.
 
     If a project with the same ID already exists within the organization
     with the same configuration, the request succeeds and returns the
@@ -698,7 +706,7 @@ class RouterDoc:
     Each project acts as an isolated memory namespace. Queries and operations
     only access memories (episodes) stored within this project. No data from
     other projects is visible or included in any background processing, such as
-    memory summarization or knowledge extraction.
+    knowledge extraction.
 
     The response includes the project's description and effective configuration,
     and whether the project is live. A project whose creation has not completed
@@ -730,9 +738,8 @@ class RouterDoc:
 
     Projects are isolated memory namespaces. Memories (episodes) belong
     exclusively to their project. All project operations, including queries and
-    any background processes (e.g., memory summarization or knowledge
-    extraction), only operate within the project's own data. No cross-project
-    access is allowed.
+    any background processes (e.g., knowledge extraction), only operate within
+    the project's own data. No cross-project access is allowed.
     """
 
     DELETE_PROJECT = """

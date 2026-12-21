@@ -677,7 +677,7 @@
           "Projects"
         ],
         "summary": "Create Project",
-        "description": "Create a new project.\n\n    This endpoint creates a project under the specified organization using the\n    provided identifiers and configuration. Both `org_id` and `project_id`\n    follow the rules: no slashes; only letters, numbers, underscores,\n    hyphens, colon, and Unicode characters.\n\n    Each project acts as an isolated memory namespace. All memories (episodes)\n    inserted into a project belong exclusively to that project. Queries,\n    listings, and any background operations such as memory summarization or\n    knowledge extraction only access data within the same project. No\n    cross-project memory access is allowed.\n\n    If a project with the same ID already exists within the organization\n    with the same configuration, the request succeeds and returns the\n    existing project, with its stored description; the requested description\n    is not applied. If the existing project's configuration differs, or its\n    creation has not completed, the request fails with 409.\n\n    Returns the fully resolved project record, including configuration defaults\n    applied by the system.",
+        "description": "Create a new project.\n\n    This endpoint creates a project under the specified organization using the\n    provided identifiers and configuration. Both `org_id` and `project_id`\n    follow the rules: no slashes; only letters, numbers, underscores,\n    hyphens, colon, and Unicode characters.\n\n    Each project acts as an isolated memory namespace. All memories (episodes)\n    inserted into a project belong exclusively to that project. Queries,\n    listings, and any background operations such as knowledge extraction only\n    access data within the same project. No cross-project memory access is\n    allowed.\n\n    If a project with the same ID already exists within the organization\n    with the same configuration, the request succeeds and returns the\n    existing project, with its stored description; the requested description\n    is not applied. If the existing project's configuration differs, or its\n    creation has not completed, the request fails with 409.\n\n    Returns the fully resolved project record, including configuration defaults\n    applied by the system.",
         "operationId": "create_project",
         "requestBody": {
           "content": {
@@ -805,7 +805,7 @@
           "Projects"
         ],
         "summary": "Get Project",
-        "description": "Retrieve a project.\n\n    Returns the project identified by `org_id` and `project_id`, following\n    the same rules as project creation.\n\n    Each project acts as an isolated memory namespace. Queries and operations\n    only access memories (episodes) stored within this project. No data from\n    other projects is visible or included in any background processing, such as\n    memory summarization or knowledge extraction.\n\n    The response includes the project's description and effective configuration,\n    and whether the project is live. A project whose creation has not completed\n    is returned with `live` false, with the description and configuration its\n    creation has recorded, or empty ones if it has recorded none yet. If the\n    project does not exist, a not-found error is returned.",
+        "description": "Retrieve a project.\n\n    Returns the project identified by `org_id` and `project_id`, following\n    the same rules as project creation.\n\n    Each project acts as an isolated memory namespace. Queries and operations\n    only access memories (episodes) stored within this project. No data from\n    other projects is visible or included in any background processing, such as\n    knowledge extraction.\n\n    The response includes the project's description and effective configuration,\n    and whether the project is live. A project whose creation has not completed\n    is returned with `live` false, with the description and configuration its\n    creation has recorded, or empty ones if it has recorded none yet. If the\n    project does not exist, a not-found error is returned.",
         "operationId": "get_project",
         "requestBody": {
           "content": {
@@ -847,7 +847,7 @@
           "Projects"
         ],
         "summary": "List Projects",
-        "description": "List projects in the specified organization.\n\n    Requires `org_id` in the request body. Returns only projects belonging to\n    that organization, each with its `org_id`, `project_id`, and `live`.\n    Identifiers follow the standard rules: no slashes; only letters, numbers,\n    underscores, hyphens, colon, and Unicode characters.\n\n    Projects are isolated memory namespaces. Memories (episodes) belong\n    exclusively to their project. All project operations, including queries and\n    any background processes (e.g., memory summarization or knowledge\n    extraction), only operate within the project's own data. No cross-project\n    access is allowed.",
+        "description": "List projects in the specified organization.\n\n    Requires `org_id` in the request body. Returns only projects belonging to\n    that organization, each with its `org_id`, `project_id`, and `live`.\n    Identifiers follow the standard rules: no slashes; only letters, numbers,\n    underscores, hyphens, colon, and Unicode characters.\n\n    Projects are isolated memory namespaces. Memories (episodes) belong\n    exclusively to their project. All project operations, including queries and\n    any background processes (e.g., knowledge extraction), only operate within\n    the project's own data. No cross-project access is allowed.",
         "operationId": "list_projects",
         "requestBody": {
           "content": {
@@ -3336,6 +3336,10 @@
           "long_term_memory": {
             "$ref": "#/components/schemas/EpisodicSearchLongTermMemory",
             "description": "Long-term episodic search results."
+          },
+          "short_term_memory": {
+            "$ref": "#/components/schemas/EpisodicSearchShortTermMemory",
+            "description": "Always empty. Present for clients that require the field in a response."
           }
         },
         "type": "object",
@@ -3344,6 +3348,29 @@
         ],
         "title": "EpisodicSearchResult",
         "description": "Episodic payload returned by `/memories/search`."
+      },
+      "EpisodicSearchShortTermMemory": {
+        "properties": {
+          "episodes": {
+            "items": {
+              "$ref": "#/components/schemas/EpisodeResponse"
+            },
+            "type": "array",
+            "title": "Episodes",
+            "description": "Always empty."
+          },
+          "episode_summary": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Episode Summary",
+            "description": "Always empty."
+          }
+        },
+        "type": "object",
+        "title": "EpisodicSearchShortTermMemory",
+        "description": "Empty search results, for clients that require the short-term fields."
       },
       "GetConfigResponse": {
         "properties": {

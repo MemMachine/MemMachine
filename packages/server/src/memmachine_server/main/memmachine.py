@@ -633,7 +633,6 @@ class MemMachine:
                 has event memory on a deployment that configures none.
 
         """
-        # Get default prompts from config, with fallbacks
         try:
             if not self._conf.episodic_memory.enabled:
                 raise ResourceNotReadyError("Episodic memory is disabled")
@@ -1239,17 +1238,8 @@ class MemMachine:
         expand_context: int,
         score_threshold: float,
         search_filter: FilterExpr | None,
-    ) -> EpisodicMemory.QueryResponse | None:
+    ) -> EpisodicMemory.QueryResponse:
         """Build episodic query response using retrieval-agent long-term search."""
-        if episodic_session.long_term_memory is None:
-            return await episodic_session.query_memory(
-                query=query,
-                limit=limit,
-                expand_context=expand_context,
-                score_threshold=score_threshold,
-                property_filter=search_filter,
-            )
-
         search_limit = limit if limit is not None else 20
         normalized_long_episodes = await self._run_retrieval_agent_long_term_search(
             episodic_session=episodic_session,

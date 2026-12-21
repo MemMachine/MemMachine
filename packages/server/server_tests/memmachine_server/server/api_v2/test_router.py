@@ -667,6 +667,7 @@ def test_search_memories(client, mock_memmachine):
             "content": {
                 "episodic_memory": {
                     "long_term_memory": {"episodes": []},
+                    "short_term_memory": {"episodes": [], "episode_summary": []},
                 },
                 "semantic_memory": [],
             },
