@@ -12,11 +12,12 @@ A key that begins with `memmachine_` belongs to MemMachine. A component
 builds each of its keys as `memmachine_<component>_<field>`, where the
 component token names the code that writes the key: `em` for the event
 memory, and `ltm` for the long-term memory's event backend. Every other
-key belongs to the user: an identifier under the vector stores' naming
-rule, stored and filtered exactly as written, so any user key can be
-declared to a vector store as written. The reservation covers property
-keys only; a value, including a session or producer id a caller names,
-may begin with the prefix.
+key belongs to the user: an identifier under the property key naming
+rule (`[a-z0-9_]+`, at most 32 bytes), stored and filtered exactly as
+written, which fits the vector stores' own identifier contract so any
+user key can be declared to a vector store as written. The reservation
+covers property keys only; a value, including a session or producer id
+a caller names, may begin with the prefix.
 
 A user key is checked against the rule where it enters, before any store
 is written, so a request with an illegal key fails whole and no store

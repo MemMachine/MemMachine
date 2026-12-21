@@ -58,7 +58,7 @@ from memmachine_server.common.metrics_factory import (
     OperationTracker,
     timed,
 )
-from memmachine_server.common.sql import write_session
+from memmachine_server.common.sql import validate_tables, write_session
 from memmachine_server.common.utils import ensure_tz_aware
 
 logger = logging.getLogger(__name__)
@@ -181,8 +181,11 @@ class SqlAlchemyEpisodeStore(EpisodeStorage):
                 "Failed to connect to the database while preparing, please check your configuration."
             ) from err
 
+    async def validate_prepared(self) -> None:
+        await validate_tables(self._engine, BaseEpisodeStore.metadata)
+
     async def startup(self) -> None:
-        pass
+        await self.validate_prepared()
 
     async def delete_all(self) -> None:
         async with write_session(self._session_factory) as session:

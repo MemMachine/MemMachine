@@ -17,6 +17,7 @@ from memmachine_server.common.data_types import (
     PropertyValue,
     SimilarityMetric,
 )
+from memmachine_server.common.errors import NotPreparedError
 from memmachine_server.common.filter.filter_parser import (
     And as FilterAnd,
 )
@@ -420,7 +421,8 @@ class MilvusVectorStoreParams(VectorStoreParams):
         max_varchar_length (int):
             Bytes a declared string property can hold: the length of its
             VARCHAR field, at most the server's proxy.maxVarCharLength
-            (default: 65535).
+            (default: 65535). Must stay the value the collection was prepared
+            with.
         purge_batch_size (int):
             The most entities one `purge_partition` call lists and deletes, at
             most the server's quotaAndLimits.limits.maxQueryResultWindow
@@ -442,7 +444,8 @@ class MilvusVectorStoreParams(VectorStoreParams):
         gt=0,
         description=(
             "Bytes a declared string property can hold: the length of its "
-            "VARCHAR field, at most the server's proxy.maxVarCharLength"
+            "VARCHAR field, at most the server's proxy.maxVarCharLength. Must "
+            "stay the value the collection was prepared with."
         ),
     )
     purge_batch_size: int = Field(
@@ -607,9 +610,166 @@ class MilvusVectorStore(VectorStore):
                     missing,
                     timeout=self._request_timeout_seconds,
                 )
+        # A collection that was already there can have another schema.
+        await self.validate_prepared()
+
+    @override
+    async def validate_prepared(self) -> None:
+        async with self._tracker("validate_prepared"):
+            timeout = self._request_timeout_seconds
+            if not await self._client.has_collection(
+                self._collection_name, timeout=timeout
+            ):
+                raise NotPreparedError(
+                    f"The Milvus collection {self._collection_name!r} is missing. "
+                    "Run `memmachine-server prepare`."
+                )
+            index_names = set(
+                await self._client.list_indexes(self._collection_name, timeout=timeout)
+            )
+            declared_fields = {
+                f"{_DECLARED_FIELD_PREFIX}{key}": property_type
+                for key, property_type in self._store_schema.indexed_properties.items()
+            }
+            missing_indexes = sorted({_VECTOR_FIELD, *declared_fields} - index_names)
+            if missing_indexes:
+                raise NotPreparedError(
+                    f"The Milvus collection {self._collection_name!r} is missing the "
+                    f"indexes on {', '.join(missing_indexes)}. Run "
+                    "`memmachine-server prepare`."
+                )
+            description = await self._client.describe_collection(
+                self._collection_name, timeout=timeout
+            )
+            index = await self._client.describe_index(
+                self._collection_name, index_name=_VECTOR_FIELD, timeout=timeout
+            )
+            differences = self._collection_differences(
+                description, index, declared_fields
+            )
+            if differences:
+                raise NotPreparedError(
+                    f"The Milvus collection {self._collection_name!r} differs from "
+                    f"what this store needs: {'; '.join(differences)}."
+                )
+
+    @staticmethod
+    def _field_difference(
+        *,
+        name: str,
+        field: Mapping[str, Any] | None,
+        data_type: DataType,
+        length: int | None,
+        primary: bool,
+        partition_key: bool,
+        nullable: bool,
+        is_declared: bool,
+    ) -> str | None:
+        if field is None:
+            return f"the field {name} is missing"
+        if (
+            field["type"] != data_type
+            or bool(field.get("is_primary")) != primary
+            or bool(field.get("is_partition_key")) != partition_key
+            or bool(field.get("nullable")) != nullable
+        ):
+            return f"the field {name} is not defined as this store needs"
+        if length is not None:
+            actual_length = int(field.get("params", {}).get("max_length", 0))
+            if actual_length != length:
+                expected = (
+                    f"max_varchar_length {length}" if is_declared else str(length)
+                )
+                return f"the field {name} holds {actual_length} bytes, not {expected}"
+        return None
+
+    def _collection_differences(
+        self,
+        description: Mapping[str, Any],
+        index: Mapping[str, Any],
+        declared_fields: Mapping[str, type[PropertyValue]],
+    ) -> list[str]:
+        """How a collection and its vector index, as Milvus describes them, differ from what `prepare` creates for this store."""
+        fields = {field["name"]: field for field in description["fields"]}
+        # Each field: its type, its max_length, and whether it is the
+        # primary key, the partition key, and nullable.
+        required: dict[str, tuple[DataType, int | None, bool, bool, bool]] = {
+            _ID_FIELD: (DataType.VARCHAR, _PRIMARY_ID_LENGTH, True, False, False),
+            _RECORD_UUID_FIELD: (DataType.VARCHAR, _UUID_LENGTH, False, False, False),
+            _PARTITION_KEY_FIELD: (DataType.VARCHAR, _UUID_LENGTH, False, True, False),
+            _VECTOR_FIELD: (DataType.FLOAT_VECTOR, None, False, False, False),
+        }
+        required.update(
+            (
+                name,
+                (
+                    _DECLARED_DATA_TYPES[property_type],
+                    self._max_varchar_length if property_type is str else None,
+                    False,
+                    False,
+                    True,
+                ),
+            )
+            for name, property_type in declared_fields.items()
+        )
+        differences = [
+            f"it has the field {name}, which this store does not declare"
+            for name in sorted(fields)
+            if name.startswith(_DECLARED_FIELD_PREFIX) and name not in declared_fields
+        ]
+        for name, (
+            data_type,
+            length,
+            primary,
+            partition_key,
+            nullable,
+        ) in required.items():
+            difference = self._field_difference(
+                name=name,
+                field=fields.get(name),
+                data_type=data_type,
+                length=length,
+                primary=primary,
+                partition_key=partition_key,
+                nullable=nullable,
+                is_declared=name in declared_fields,
+            )
+            if difference is not None:
+                differences.append(difference)
+        dimensions = fields.get(_VECTOR_FIELD, {}).get("params", {}).get("dim")
+        if (
+            dimensions is not None
+            and int(dimensions) != self._store_schema.vector_dimensions
+        ):
+            differences.append(
+                f"its vectors have {dimensions} dimensions, not "
+                f"{self._store_schema.vector_dimensions}"
+            )
+        metric = self._SIMILARITY_METRIC_TO_MILVUS_METRIC[
+            self._store_schema.similarity_metric
+        ]
+        if index.get("metric_type") != metric:
+            differences.append(
+                f"its vector index uses {index.get('metric_type')}, not {metric}"
+            )
+        if index.get("index_type") != _VECTOR_INDEX_TYPE or any(
+            str(index.get(key)) != str(value)
+            for key, value in _VECTOR_INDEX_PARAMS.items()
+        ):
+            differences.append(
+                f"its vector index is not {_VECTOR_INDEX_TYPE} with "
+                f"{_VECTOR_INDEX_PARAMS}"
+            )
+        if (
+            str(description.get("properties", {}).get("partitionkey.isolation"))
+            != "True"
+        ):
+            differences.append("partition key isolation is off")
+        return differences
 
     @override
     async def startup(self) -> None:
+        await self.validate_prepared()
         async with self._tracker("startup"):
             # Searches need the collection in memory; loading one already
             # loaded does nothing.

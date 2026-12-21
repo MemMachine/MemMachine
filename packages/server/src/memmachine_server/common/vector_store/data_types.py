@@ -6,7 +6,7 @@ Imports nothing from this package; the rest of it builds on these types.
 
 import re
 from collections.abc import Collection, Iterable, Mapping
-from typing import Annotated
+from typing import Annotated, Final
 from uuid import UUID
 
 from pydantic import (
@@ -27,6 +27,13 @@ from memmachine_server.common.data_types import (
     SimilarityMetric,
 )
 
+# Matched with fullmatch: `$` also matches before a trailing newline.
+_IDENTIFIER_RE = re.compile(r"[a-z0-9_]+")
+# Also sets SQLite catalog column widths; changing it alters declared DDL and
+# causes exact table validation to refuse existing prepared SQLite databases.
+IDENTIFIER_MAX_BYTES: Final[int] = 32
+"""Maximum length in UTF-8 bytes of a vector store identifier (store name or property key)."""
+
 
 def _coerce_property_types(value: object) -> object:
     # A caller may name a type or pass the type itself.
@@ -46,19 +53,26 @@ def _coerce_property_types(value: object) -> object:
     return resolved
 
 
-def _validate_property_keys(value: dict[str, PropertyType]) -> dict[str, PropertyType]:
-    for key in value:
+def _validate_property_keys(keys: Iterable[str]) -> None:
+    for key in keys:
         if not is_valid_identifier(key):
             raise ValueError(
-                f"Property key {key!r} must match [a-z0-9_]+ and be at most 32 bytes"
+                f"Property key {key!r} must match [a-z0-9_]+ and be at most "
+                f"{IDENTIFIER_MAX_BYTES} bytes"
             )
+
+
+def _validate_indexed_property_keys(
+    value: dict[str, PropertyType],
+) -> dict[str, PropertyType]:
+    _validate_property_keys(value)
     return value
 
 
 IndexedProperties = Annotated[
     dict[str, PropertyType],
     BeforeValidator(_coerce_property_types),
-    AfterValidator(_validate_property_keys),
+    AfterValidator(_validate_indexed_property_keys),
 ]
 """
 The properties a store declares for every partition it holds: each key the
@@ -71,13 +85,9 @@ def validate_vector_store_name(name: str) -> None:
     """Raise ValueError unless `name` can name a vector store on every backend."""
     if not is_valid_identifier(name):
         raise ValueError(
-            f"Vector store name {name!r} must match [a-z0-9_]+ and be at most 32 bytes."
+            f"Vector store name {name!r} must match [a-z0-9_]+ and be at most "
+            f"{IDENTIFIER_MAX_BYTES} bytes."
         )
-
-
-# Matched with fullmatch: `$` also matches before a trailing newline.
-_IDENTIFIER_RE = re.compile(r"[a-z0-9_]+")
-_IDENTIFIER_MAX_BYTES = 32
 
 
 def is_valid_identifier(value: str) -> bool:
@@ -85,11 +95,11 @@ def is_valid_identifier(value: str) -> bool:
     Whether `value` is portable as a name wherever a backend restricts names.
 
     Such a name holds only lowercase letters, digits, and underscores, and is
-    at most 32 bytes, so every backend accepts it.
+    at most `IDENTIFIER_MAX_BYTES` bytes, so every backend accepts it.
     """
     return (
         bool(_IDENTIFIER_RE.fullmatch(value))
-        and len(value.encode()) <= _IDENTIFIER_MAX_BYTES
+        and len(value.encode()) <= IDENTIFIER_MAX_BYTES
     )
 
 
@@ -169,16 +179,11 @@ class Record(BaseModel):
 
     @field_validator("properties", mode="after")
     @classmethod
-    def _validate_property_keys(
-        cls, v: dict[str, PropertyValue]
+    def _validate_record_property_keys(
+        cls, value: dict[str, PropertyValue]
     ) -> dict[str, PropertyValue]:
-        if v:
-            for key in v:
-                if not is_valid_identifier(key):
-                    raise ValueError(
-                        f"Property key {key!r} must match [a-z0-9_]+ and be at most 32 bytes"
-                    )
-        return v
+        _validate_property_keys(value)
+        return value
 
     def __hash__(self) -> int:
         """Hash a record by its UID."""

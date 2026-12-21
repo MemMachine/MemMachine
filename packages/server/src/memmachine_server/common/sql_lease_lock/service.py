@@ -181,8 +181,25 @@ class SQLLeaseLockService:
         """Create the service's SQL tables and fencing counter, before `startup`."""
         await self._store.prepare()
 
+    async def validate_prepared(self) -> None:
+        """
+        Validate that the tables `prepare` creates match their declarations and the fencing counter exists, changing nothing.
+
+        Raises:
+            NotPreparedError:
+                If a table is missing or differs from its declaration, or the
+                counter is missing.
+        """
+        await self._store.validate_prepared()
+
     async def startup(self) -> None:
-        """Start the service on the tables `prepare` created."""
+        """
+        Start the service on the tables `prepare` created.
+
+        Raises:
+            NotPreparedError:
+                If `validate_prepared` refuses them.
+        """
         await self._store.startup()
 
     async def try_acquire(self, key: str, *, lease_duration: timedelta) -> Lease | None:

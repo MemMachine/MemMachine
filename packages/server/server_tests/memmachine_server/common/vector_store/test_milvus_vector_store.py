@@ -20,6 +20,9 @@ from server_tests.memmachine_server.common.vector_store.in_memory_vector_store_p
 from server_tests.memmachine_server.common.vector_store.partition_lifecycle_contract import (
     PartitionLifecycleContract,
 )
+from server_tests.memmachine_server.common.vector_store.validate_prepared_contract import (
+    ValidatePreparedContract,
+)
 
 pymilvus = pytest.importorskip("pymilvus")
 DataType = pymilvus.DataType
@@ -34,6 +37,7 @@ from memmachine_server.common.data_types import (
     PropertyValue,
     SimilarityMetric,
 )
+from memmachine_server.common.errors import NotPreparedError
 from memmachine_server.common.filter.filter_parser import (
     And,
     Comparison,
@@ -389,6 +393,80 @@ def test_a_setting_that_is_not_positive_is_refused(setting):
             ),
             **{setting: 0},
         )
+
+
+@pytest.mark.asyncio
+async def test_a_collection_with_another_max_varchar_length_names_the_lengths():
+    client = AsyncMock(spec=AsyncMilvusClient)
+    client.has_collection.return_value = True
+    client.list_indexes.return_value = ["vector", "_p_name"]
+    client.describe_collection.return_value = {
+        "fields": [
+            {
+                "name": "id",
+                "type": DataType.VARCHAR,
+                "params": {"max_length": 73},
+                "is_primary": True,
+                "is_partition_key": False,
+                "nullable": False,
+            },
+            {
+                "name": "record_uuid",
+                "type": DataType.VARCHAR,
+                "params": {"max_length": 36},
+                "is_primary": False,
+                "is_partition_key": False,
+                "nullable": False,
+            },
+            {
+                "name": "partition_key",
+                "type": DataType.VARCHAR,
+                "params": {"max_length": 36},
+                "is_primary": False,
+                "is_partition_key": True,
+                "nullable": False,
+            },
+            {
+                "name": "vector",
+                "type": DataType.FLOAT_VECTOR,
+                "params": {"dim": VECTOR_DIM},
+                "is_primary": False,
+                "is_partition_key": False,
+                "nullable": False,
+            },
+            {
+                "name": "_p_name",
+                "type": DataType.VARCHAR,
+                "params": {"max_length": 65535},
+                "is_primary": False,
+                "is_partition_key": False,
+                "nullable": True,
+            },
+        ],
+        "properties": {"partitionkey.isolation": "True"},
+    }
+    client.describe_index.return_value = {
+        "metric_type": "COSINE",
+        "index_type": "HNSW_SQ",
+        "M": "18",
+        "efConstruction": "240",
+        "sq_type": "SQ4U",
+        "refine": "True",
+        "refine_type": "FP16",
+    }
+    store = MilvusVectorStore(
+        _params(
+            client,
+            store_schema=_schema(indexed_properties={"name": str}),
+            max_varchar_length=1024,
+        )
+    )
+
+    with pytest.raises(
+        NotPreparedError,
+        match="the field _p_name holds 65535 bytes, not max_varchar_length 1024",
+    ):
+        await store.validate_prepared()
 
 
 @pytest_asyncio.fixture
@@ -1604,6 +1682,47 @@ async def test_a_purge_round_milvus_does_not_accept_in_full_raises():
     client.has_collection = AsyncMock(return_value=True)
     client.list_indexes = AsyncMock(return_value=["vector"])
     client.load_collection = AsyncMock(return_value=None)
+    # As Milvus describes the collection and vector index `prepare` creates.
+    client.describe_collection = AsyncMock(
+        return_value={
+            "fields": [
+                {
+                    "name": "id",
+                    "type": DataType.VARCHAR,
+                    "params": {"max_length": 73},
+                    "is_primary": True,
+                },
+                {
+                    "name": "record_uuid",
+                    "type": DataType.VARCHAR,
+                    "params": {"max_length": 36},
+                },
+                {
+                    "name": "partition_key",
+                    "type": DataType.VARCHAR,
+                    "params": {"max_length": 36},
+                    "is_partition_key": True,
+                },
+                {
+                    "name": "vector",
+                    "type": DataType.FLOAT_VECTOR,
+                    "params": {"dim": VECTOR_DIM},
+                },
+            ],
+            "properties": {"partitionkey.isolation": "True"},
+        }
+    )
+    client.describe_index = AsyncMock(
+        return_value={
+            "index_type": "HNSW_SQ",
+            "metric_type": "COSINE",
+            "M": "18",
+            "efConstruction": "240",
+            "sq_type": "SQ4U",
+            "refine": "True",
+            "refine_type": "FP16",
+        }
+    )
     client.query = AsyncMock(return_value=[{"id": "listed_a"}, {"id": "listed_b"}])
     client.delete = AsyncMock(return_value={"delete_count": 1})
     store = await _started_store(client, store_schema=_schema(indexed_properties={}))
@@ -1874,3 +1993,48 @@ class TestLifecycleContract(PartitionLifecycleContract):
             consistency_level="Strong",
         )
         return {UUID(row["record_uuid"]) for row in rows}
+
+
+class TestValidatePrepared(ValidatePreparedContract):
+    """Validation of what `prepare` created, against this store."""
+
+    vector_store_name = VECTOR_STORE_NAME
+
+    @staticmethod
+    async def build(store, vector_store_name, **schema_changes):
+        return MilvusVectorStore(
+            _params(
+                store._client,
+                vector_store_name=vector_store_name,
+                store_schema=_schema(**schema_changes),
+            )
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_collection_missing_a_property_index_is_refused(self, store):
+        collection_name = store._collection_name
+        index_name = f"_p_{next(iter(INDEXED_PROPERTIES))}"
+        await store._client.release_collection(collection_name)
+        await store._client.drop_index(collection_name, index_name)
+
+        with pytest.raises(
+            NotPreparedError, match=f"missing the indexes on {index_name}"
+        ):
+            await store.validate_prepared()
+        await store.prepare()
+        await store.startup()
+
+    @pytest.mark.asyncio
+    async def test_a_collection_with_another_max_varchar_length_is_refused(self, store):
+        other = MilvusVectorStore(
+            _params(store._client, max_varchar_length=MAX_VARCHAR_LENGTH * 2)
+        )
+
+        with pytest.raises(
+            NotPreparedError,
+            match=(
+                f"the field _p_name holds {MAX_VARCHAR_LENGTH} bytes, "
+                f"not max_varchar_length {MAX_VARCHAR_LENGTH * 2}"
+            ),
+        ):
+            await other.validate_prepared()

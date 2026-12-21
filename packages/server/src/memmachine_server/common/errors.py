@@ -54,6 +54,10 @@ class ConfigurationError(MemMachineError):
     """Error related to system configuration."""
 
 
+class NotPreparedError(ConfigurationError):
+    """Error when a durable resource `prepare` creates is missing, or is not what its store needs."""
+
+
 class DefaultRerankerNotConfiguredError(ConfigurationError):
     """Error when default reranker is missing."""
 

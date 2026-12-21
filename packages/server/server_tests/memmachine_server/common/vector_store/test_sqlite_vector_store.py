@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from memmachine_server.common.data_types import PropertyType, SimilarityMetric
+from memmachine_server.common.errors import NotPreparedError
 from memmachine_server.common.filter.filter_parser import (
     And,
     Comparison,
@@ -39,6 +40,7 @@ from memmachine_server.common.vector_store.sqlite_properties import (
     property_column_name,
 )
 from memmachine_server.common.vector_store.sqlite_vector_store import (
+    _STORE_SCHEMA_TABLES,
     IndexLoadError,
     SQLiteVectorStore,
     SQLiteVectorStoreParams,
@@ -51,6 +53,9 @@ from memmachine_server.common.vector_store.vector_search_engine.usearch_engine i
 )
 from server_tests.memmachine_server.common.vector_store.declared_schema_contract import (
     DeclaredSchemaContract,
+)
+from server_tests.memmachine_server.common.vector_store.validate_prepared_contract import (
+    ValidatePreparedContract,
 )
 
 VECTOR_STORE_NAME = "test_vector_store"
@@ -182,6 +187,24 @@ async def _purge_and_drop(store: SQLiteVectorStore, partition_uuid: UUID) -> Non
 @pytest_asyncio.fixture
 async def partition(store):
     return await _created(store)
+
+
+# ── Store schema record ──
+
+
+@pytest.mark.asyncio
+async def test_prepare_records_the_store_schema(store):
+    store_table, declared_property_table = _STORE_SCHEMA_TABLES
+    async with store._sqlalchemy_engine.connect() as connection:
+        stores = (await connection.execute(select(store_table))).all()
+        keys = (
+            await connection.scalars(select(declared_property_table.c.property_key))
+        ).all()
+
+    assert [tuple(row) for row in stores] == [
+        (VECTOR_STORE_NAME, VECTOR_DIM, SimilarityMetric.COSINE.value)
+    ]
+    assert set(keys) == set(INDEXED_PROPERTIES)
 
 
 # ── Partition lifecycle ──
@@ -1945,3 +1968,36 @@ class TestMoreRecordsThanOneStatementCanBind:
 
         assert await _stored(partition) == {}
         assert await _unapplied_pending_count(engine) == 0
+
+
+class TestValidatePrepared(ValidatePreparedContract):
+    """Validation of what `prepare` created, against this store."""
+
+    vector_store_name = VECTOR_STORE_NAME
+
+    @staticmethod
+    async def build(store, vector_store_name, **schema_changes):
+        return SQLiteVectorStore(
+            _params(
+                store._sqlalchemy_engine,
+                vector_store_name=vector_store_name,
+                store_schema=_schema(**schema_changes),
+            )
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_store_whose_index_directory_is_missing_is_refused(
+        self, store, tmp_path
+    ):
+        index_directory = tmp_path / "indexes"
+        saving = SQLiteVectorStore(
+            _params(store._sqlalchemy_engine, index_directory=str(index_directory))
+        )
+        await saving.prepare()
+        await saving.validate_prepared()
+        index_directory.rmdir()
+
+        with pytest.raises(NotPreparedError, match="index directory"):
+            await saving.validate_prepared()
+        with pytest.raises(NotPreparedError, match="index directory"):
+            await saving.startup()

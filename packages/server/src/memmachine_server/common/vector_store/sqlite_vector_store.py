@@ -45,15 +45,26 @@ from sqlalchemy.sql.elements import ColumnElement
 from memmachine_server.common.data_types import (
     SimilarityMetric,
 )
+from memmachine_server.common.errors import NotPreparedError
 from memmachine_server.common.filter.filter_parser import FilterExpr
-from memmachine_server.common.sql import validate_engine_connections, write_session
+from memmachine_server.common.sql import (
+    validate_engine_connections,
+    validate_tables,
+    write_connection,
+    write_session,
+)
 
 from .data_types import (
-    _IDENTIFIER_MAX_BYTES,
+    IDENTIFIER_MAX_BYTES,
     QueryMatch,
     QueryResult,
     Record,
     VectorStoreSchema,
+)
+from .sql_store_schema import (
+    record_store_schema,
+    store_schema_tables,
+    validate_store_schema,
 )
 from .sqlite_properties import (
     compile_property_filter,
@@ -103,7 +114,7 @@ class _PartitionRow(BaseSQLiteVectorStore):
     __tablename__ = "vector_store_sqlite_pt"
 
     vector_store_name: MappedColumn[str] = mapped_column(
-        String(_IDENTIFIER_MAX_BYTES), primary_key=True
+        String(IDENTIFIER_MAX_BYTES), primary_key=True
     )
     partition_uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
     # Flips to True after the first successful index save.
@@ -140,7 +151,7 @@ class _PendingOperationRow(BaseSQLiteVectorStore):
     )
 
     vector_store_name: MappedColumn[str] = mapped_column(
-        String(_IDENTIFIER_MAX_BYTES), primary_key=True
+        String(IDENTIFIER_MAX_BYTES), primary_key=True
     )
     partition_uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
     record_row_id: MappedColumn[int] = mapped_column(Integer, primary_key=True)
@@ -149,6 +160,11 @@ class _PendingOperationRow(BaseSQLiteVectorStore):
     )  # "upsert" or "delete"
     vector: MappedColumn[bytes | None] = mapped_column(LargeBinary, nullable=True)
     applied: MappedColumn[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+_STORE_SCHEMA_TABLES = store_schema_tables(
+    metadata=BaseSQLiteVectorStore.metadata, table_prefix="vector_store_sqlite"
+)
 
 
 def _enable_sqlite_foreign_keys(
@@ -688,14 +704,43 @@ class SQLiteVectorStore(VectorStore):
     async def prepare(self) -> None:
         if self._index_directory is not None:
             self._index_directory.mkdir(parents=True, exist_ok=True)
-        async with self._sqlalchemy_engine.begin() as connection:
+        async with write_connection(self._sqlalchemy_engine) as connection:
             await connection.run_sync(BaseSQLiteVectorStore.metadata.create_all)
+            await record_store_schema(
+                connection=connection,
+                tables=_STORE_SCHEMA_TABLES,
+                vector_store_name=self._vector_store_name,
+                store_schema=self._store_schema,
+            )
+        # The recorded schema is an earlier preparation's, if there was one.
+        await self.validate_prepared()
+
+    @override
+    async def validate_prepared(self) -> None:
+        await validate_tables(self._sqlalchemy_engine, BaseSQLiteVectorStore.metadata)
+        async with self._sqlalchemy_engine.connect() as connection:
+            await validate_store_schema(
+                connection=connection,
+                tables=_STORE_SCHEMA_TABLES,
+                vector_store_name=self._vector_store_name,
+                store_schema=self._store_schema,
+            )
+        # A new directory holds no indexes, so `prepare` is the answer only for
+        # a store that has saved none.
+        if self._index_directory is not None and not self._index_directory.is_dir():
+            raise NotPreparedError(
+                f"The index directory {str(self._index_directory)!r} of the vector "
+                f"store {self._vector_store_name!r} is missing. If the store holds "
+                "data, restore the directory; otherwise, run "
+                "`memmachine-server prepare`."
+            )
 
     @override
     async def startup(self) -> None:
         if self._started:
             return
 
+        await self.validate_prepared()
         await self._replay_pending_operations()
 
         self._started = True

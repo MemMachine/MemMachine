@@ -81,6 +81,7 @@ from memmachine_server.common.properties_json import (
 )
 from memmachine_server.common.sql import (
     validate_engine_connections,
+    validate_tables,
     write_connection,
     write_session,
 )
@@ -947,8 +948,13 @@ class SQLAlchemySegmentStore(SegmentStore):
             await connection.run_sync(BaseSegmentStore.metadata.create_all)
 
     @override
+    async def validate_prepared(self) -> None:
+        async with self._tracker("validate_prepared"):
+            await validate_tables(self._engine, BaseSegmentStore.metadata)
+
+    @override
     async def startup(self) -> None:
-        pass
+        await self.validate_prepared()
 
     @override
     async def shutdown(self) -> None:
