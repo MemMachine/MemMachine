@@ -273,8 +273,10 @@ class IngotStore(PartitionedStore):
         processes may use the store meanwhile. The ingots accepted before the
         registration reach the consumer like the later ones: its claims walk
         each partition's adds from the first. The deletions accepted
-        before it need no passes from it. Registering a registered consumer
-        changes nothing.
+        before it need no passes from it, because a consumer is new when it is
+        registered and keeps nothing yet, under a name used before too (see
+        `unregister_consumer`). Registering a registered consumer changes
+        nothing.
 
         Args:
             consumer_name (str):
@@ -289,15 +291,21 @@ class IngotStore(PartitionedStore):
     @abstractmethod
     async def unregister_consumer(self, consumer_name: str) -> None:
         """
-        Unregister a consumer, deleting its jobs.
+        Unregister a consumer for good, deleting its jobs.
 
         The caller runs it after `prepare`. It waits for the adds and
         deletions in flight, and holds off new ones until it commits, so other
-        processes may use the store meanwhile. Whatever the consumer keeps
-        stays: it gets no delete job for it. A renewal of a batch claimed
+        processes may use the store meanwhile. A renewal of a batch claimed
         before returns nothing from then on, but a write the consumer began
         after an earlier renewal may still land. Unregistering a name no
         consumer holds changes nothing.
+
+        The store does not reach what the consumer keeps, and gives it no
+        delete job any more, neither for the deletions it had yet to apply nor
+        for later ones. So the caller clears that data, once no write of the
+        consumer can still land. A consumer registered later is a new one,
+        under the same name too, and data left from before would keep what the
+        consumer derived from ingots deleted since.
 
         Args:
             consumer_name (str):

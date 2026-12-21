@@ -418,9 +418,14 @@ position among the deletions, past them. No add or deletion runs while the
 registration holds the lock, so every later one makes the new positions due
 itself.
 
-Unregistering a consumer deletes its positions and its failures, and the
-tombstones that no other consumer still owes a pass. What it keeps stays,
-since it gets no delete job for it.
+Unregistering a consumer is permanent. It deletes the consumer's positions and
+its failures, and the tombstones that no other consumer still owes a pass. The
+consumer gets no job from then on, neither for the deletions it had yet to
+apply nor for later ones, and the store does not reach what it keeps. So
+whoever unregisters it clears that data, once no write of the consumer can
+still land. A consumer registered later is a new one, under the same name too:
+it keeps nothing yet, its claims walk every partition's adds from the start,
+and it owes no earlier deletion a pass.
 
 ### Partitions
 
@@ -855,6 +860,13 @@ and the registered consumers are all the store's.
   the number of partitions. An unregistration pauses the writes in the same
   way while one statement deletes the tombstones that the consumer alone still
   owed a pass, which grows with the tombstones the store holds.
+- **An unregistration is permanent.** A consumer that came back to the data it
+  had kept would have missed the changes in between, the deletions above all,
+  and nothing would remove what it had derived from the ingots deleted
+  meanwhile. Its reads would drop the hits on those ingots, and the data would
+  stay. So its data is cleared, and it is registered as a new consumer.
+- **A consumer is registered for every partition.** No memory system is used
+  for some partitions alone, so nothing would register one for them.
 - **The claim protocol lives in the runner.** Every consumer gets the same
   claim, renewal, completion, and failure handling, and implements only
   `add` and `delete`. The runner logs a failed call by its jobs' incarnations
@@ -895,6 +907,15 @@ and the registered consumers are all the store's.
   incarnations. A deletion would reach reads only after the cache's refresh.
 - **Deleting from every memory system in the deletion's request.** A memory
   system whose delete fails would keep returning the input.
+- **A consumer that resumes after it was unregistered.** The store would keep
+  its positions, its failures, and the tombstones it owes while it was away, or
+  refuse its name until someone cleared them. Either is a state of a consumer
+  between registered and gone, kept for as long as nobody ends it.
+- **Consumers registered for some partitions alone.** A registration would take
+  one partition's turn, where it holds off every partition's writes, and
+  delivery would stay as it is, since a position belongs to one partition. An
+  unregistration would leave the consumer's data for a partition that lives on,
+  so each consumer would need a way to clear one partition's data.
 - **Numbers from one sequence for the whole store.** A sequence hands out
   numbers as rows are inserted, not as they commit, so a reader cannot pass a
   number without the store quiet, and its numbers are its database's own, so
