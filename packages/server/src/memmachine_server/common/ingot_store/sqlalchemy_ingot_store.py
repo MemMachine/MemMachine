@@ -64,7 +64,6 @@ from sqlalchemy import (
     insert,
     literal,
     literal_column,
-    not_,
     select,
     text,
     true,
@@ -1340,11 +1339,6 @@ class _Claim:
     # The position's rate when the claim took it.
     calls_per_minute: int
     items: dict[UUID, _Item] = field(repr=False, compare=False)
-    # The items the batch has ended, which it no longer holds.
-    ended: set[UUID] = field(default_factory=set, repr=False, compare=False)
-    # The outcomes the batch has reported, each of which changes the
-    # position's rate once.
-    reported: set[bool] = field(default_factory=set, repr=False, compare=False)
 
     async def renew(self, *, lease_seconds: int) -> set[UUID]:
         """Extend the claim's lease; return the incarnations it still holds, and for adds only those whose ingots are live."""
@@ -1377,8 +1371,8 @@ class _Claim:
             )
             if renewed.one_or_none() is None:
                 return set()
-            held = set(self.items) - self.ended
-            if not held or self.kind == _DELETE:
+            held = set(self.items)
+            if self.kind == _DELETE:
                 return held
             return {
                 row.incarnation_uuid
@@ -1390,67 +1384,56 @@ class _Claim:
                 if row.partition_uuid == self.partition_uuid
             }
 
-    async def end(self, incarnation_uuids: Iterable[UUID], *, succeeded: bool) -> None:
+    async def end(self, *, succeeded: bool) -> None:
         """
-        End the items of the incarnations, as done or as failed.
+        End every item of the claim, as done or as failed.
 
-        Raises JobClaimStaleError for those the claim did not hold, once the
-        others are ended.
+        Raises JobClaimStaleError if the claim is no longer open.
         """
         settings = self.settings
-        asked = set(incarnation_uuids)
-        ending = {i for i in asked if i in self.items and i not in self.ended}
-        stale = asked - ending
-        if ending:
-            async with (
-                settings.tracker("complete_jobs" if succeeded else "fail_jobs"),
-                write_connection(settings.engine) as connection,
-            ):
-                turn = await _take_turn(connection, self.partition_uuid)
-                # A dropped partition has no row, and no positions.
-                if turn is None:
-                    is_open = False
-                elif self.source == _FAILURE:
-                    is_open = await self._end_retry(connection, succeeded=succeeded)
-                else:
-                    is_open = await self._end_first_tries(
-                        connection, ending, succeeded=succeeded
-                    )
-                if turn is not None and is_open:
-                    await _schedule_position(
-                        connection,
-                        settings,
-                        self.consumer_name,
-                        self.partition_uuid,
-                        self.kind,
-                        last_of_kind=turn.last_add_seq
-                        if self.kind == _ADD
-                        else turn.last_delete_seq,
-                    )
-            if is_open:
-                self.ended.update(ending)
-                self.reported.add(succeeded)
+        async with (
+            settings.tracker("complete_jobs" if succeeded else "fail_jobs"),
+            write_connection(settings.engine) as connection,
+        ):
+            turn = await _take_turn(connection, self.partition_uuid)
+            # A dropped partition has no row, and no positions.
+            if turn is None:
+                is_open = False
+            elif self.source == _FAILURE:
+                is_open = await self._end_retry(connection, succeeded=succeeded)
             else:
-                stale = asked
-        if stale:
-            raise JobClaimStaleError(self.consumer_name, self.partition_uuid, stale)
+                is_open = await self._end_first_tries(connection, succeeded=succeeded)
+            if turn is not None and is_open:
+                await _schedule_position(
+                    connection,
+                    settings,
+                    self.consumer_name,
+                    self.partition_uuid,
+                    self.kind,
+                    last_of_kind=turn.last_add_seq
+                    if self.kind == _ADD
+                    else turn.last_delete_seq,
+                )
+        if not is_open:
+            raise JobClaimStaleError(
+                self.consumer_name, self.partition_uuid, self.items
+            )
 
     async def _end_first_tries(
-        self, connection: AsyncConnection, ending: set[UUID], *, succeeded: bool
+        self, connection: AsyncConnection, *, succeeded: bool
     ) -> bool:
-        """End changes on their first try of a pass, move the position past every ended prefix, and release it once every item has ended; return whether the claim was open."""
+        """End changes on their first try of a pass, move the position past them, change its rate, and release it; return whether the claim was open."""
         settings = self.settings
-        ended = self.ended | ending
-        held = [item.seq for i, item in self.items.items() if i not in ended]
-        cursor = min(held) - 1 if held else self.window[1]
         second_passes = self.source == _SECOND
         values: dict[str, object] = {
-            "second_pass_through" if second_passes else "first_pass_through": cursor
+            "second_pass_through" if second_passes else "first_pass_through": (
+                self.window[1]
+            ),
+            "calls_per_minute": _changed_rate(settings, succeeded=succeeded),
+            "claim_number": None,
+            "leased_until": None,
+            "claimed_through": None,
         }
-        if succeeded not in self.reported:
-            values["calls_per_minute"] = _changed_rate(settings, succeeded=succeeded)
-        if not held:
-            values.update(claim_number=None, leased_until=None, claimed_through=None)
         position = (
             await connection.execute(
                 update(PositionRow)
@@ -1461,7 +1444,7 @@ class _Claim:
         ).one_or_none()
         if position is None:
             return False
-        seqs = sorted(self.items[i].seq for i in ending)
+        seqs = sorted(item.seq for item in self.items.values())
         if not succeeded:
             for chunk in _chunks(seqs):
                 await _set_aside(
@@ -1496,12 +1479,7 @@ class _Claim:
                     )
                 )
         if second_passes:
-            # Every second pass the batch has ended, in this call or an
-            # earlier one: the position moves past a tombstone only once those
-            # before it have ended, which may be in a later call than its own.
-            await _delete_passed_tombstones(
-                connection, self.partition_uuid, {self.items[i].seq for i in ended}
-            )
+            await _delete_passed_tombstones(connection, self.partition_uuid, set(seqs))
         return True
 
     async def _end_retry(self, connection: AsyncConnection, *, succeeded: bool) -> bool:
@@ -1572,12 +1550,12 @@ class _SQLAlchemyAddJobBatch(AddJobBatch):
         return await self.claim.renew(lease_seconds=lease_seconds)
 
     @override
-    async def complete(self, incarnation_uuids: Iterable[UUID]) -> None:
-        await self.claim.end(incarnation_uuids, succeeded=True)
+    async def complete(self) -> None:
+        await self.claim.end(succeeded=True)
 
     @override
-    async def fail(self, incarnation_uuids: Iterable[UUID]) -> None:
-        await self.claim.end(incarnation_uuids, succeeded=False)
+    async def fail(self) -> None:
+        await self.claim.end(succeeded=False)
 
 
 @dataclass(frozen=True)
@@ -1591,12 +1569,12 @@ class _SQLAlchemyDeleteJobBatch(DeleteJobBatch):
         return await self.claim.renew(lease_seconds=lease_seconds)
 
     @override
-    async def complete(self, incarnation_uuids: Iterable[UUID]) -> None:
-        await self.claim.end(incarnation_uuids, succeeded=True)
+    async def complete(self) -> None:
+        await self.claim.end(succeeded=True)
 
     @override
-    async def fail(self, incarnation_uuids: Iterable[UUID]) -> None:
-        await self.claim.end(incarnation_uuids, succeeded=False)
+    async def fail(self) -> None:
+        await self.claim.end(succeeded=False)
 
 
 class _Again:
@@ -2052,7 +2030,7 @@ async def _fail_open_claim(
     last_of_kind: int,
 ) -> None:
     """
-    Fail a claim on a position that never ended, as a failed call: set aside the changes it still held, move the position past them, and halve its rate.
+    Fail a claim on a position that never ended, as a failed call: set aside the changes it held, move the position past them, and halve its rate.
 
     The claim's lease has passed with the claim open: its worker died, or ran
     past the lease.
@@ -2428,10 +2406,9 @@ async def _set_aside(
     Set aside, for the consumer, the partition's changes of the kind that `changes` selects, each with a retry due now.
 
     A second pass takes over the failure of its tombstone's first pass, which
-    counts one more attempt and keeps its wait. A change that has a failure of
-    the pass keeps it as it is. A change the partition no longer holds is not
-    set aside. The partition's turn keeps a change from being deleted between
-    the read and the write.
+    counts one more attempt and keeps its wait. A change the partition no
+    longer holds is not set aside. The partition's turn keeps a change from
+    being deleted between the read and the write.
     """
     dialect_insert = sqlite_insert if dialect_name == "sqlite" else postgresql_insert
     statement = dialect_insert(FailureRow).from_select(
@@ -2475,7 +2452,6 @@ async def _set_aside(
                 "claim_number": None,
                 "leased_until": None,
             },
-            where=and_(not_(FailureRow.second_pass), statement.excluded.second_pass),
         )
     )
 

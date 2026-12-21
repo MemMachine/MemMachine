@@ -29,14 +29,13 @@ class JobBatch(ABC):
     A consumer's claim on jobs of one partition, held under a lease.
 
     The batch's holder renews the batch to hold its jobs for longer, and ends
-    each job, with `complete` once its work is done or with `fail` when the
-    call that held it failed. An end acts only on the jobs the batch still
-    holds. A job stops being held when the batch ends it, or when its lease
-    has passed and another claim takes it. A job that failed, or that its
-    batch never ended, is claimed again by itself, each wait longer than the
-    one before it, without end, or sooner once `IngotStore.retry_now` is
-    called. A batch holds jobs on their first try, or one
-    job being retried.
+    all of them at once, with `complete` once the work of every job is done
+    or with `fail` when the call that held them failed. The batch stops
+    holding its jobs when it ends them, or when its lease has passed and
+    another claim takes them. A job that failed, or that its batch never
+    ended, is claimed again by itself, each wait longer than the one before
+    it, without end, or sooner once `IngotStore.retry_now` is called. A batch
+    holds jobs on their first try, or one job being retried.
 
     Attributes:
         partition_uuid (UUID):
@@ -65,25 +64,20 @@ class JobBatch(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    async def complete(self, incarnation_uuids: Iterable[UUID]) -> None:
+    async def complete(self) -> None:
         """
-        End jobs whose work the consumer is done with.
-
-        Args:
-            incarnation_uuids (Iterable[UUID]):
-                The incarnations whose jobs are done.
+        End the batch's jobs, whose work the consumer is done with.
 
         Raises:
             JobClaimStaleError:
-                If the batch does not hold some of the jobs. The jobs it
-                holds are ended.
+                If the batch no longer holds its jobs.
         """
         raise NotImplementedError
 
     @abstractmethod
-    async def fail(self, incarnation_uuids: Iterable[UUID]) -> None:
+    async def fail(self) -> None:
         """
-        End jobs whose call failed.
+        End the batch's jobs, whose call failed.
 
         Each job is claimed again by itself: a job that was on its first
         try at once, and a job that was being retried after a wait longer
@@ -91,14 +85,9 @@ class JobBatch(ABC):
         jobs of the kind are claimed at a falling rate, and at the lowest one
         by one; each batch that is done raises it.
 
-        Args:
-            incarnation_uuids (Iterable[UUID]):
-                The incarnations whose jobs failed.
-
         Raises:
             JobClaimStaleError:
-                If the batch does not hold some of the jobs. The jobs it
-                holds are ended.
+                If the batch no longer holds its jobs.
         """
         raise NotImplementedError
 
@@ -133,8 +122,8 @@ class DeleteJobBatch(JobBatch):
 
     A deletion's job runs twice: in a first pass after the deletion, and in a
     second once the store's second-pass delay has passed since the deletion.
-    Completing a job ends the pass the batch holds it for. A second pass that
-    is done covers a first pass that failed.
+    Completing the batch ends the pass it holds each job for. A second pass
+    that is done covers a first pass that failed.
 
     Attributes:
         jobs (list[DeleteJob]):
@@ -394,7 +383,7 @@ class IngotStore(PartitionedStore):
         first try, and others may hold its failed jobs meanwhile. Claims of a
         partition start no faster than a rate that falls while its jobs on
         their first try fail. A claim whose lease passes before its end fails
-        the jobs it still held. A deleted partition's jobs are claimed like
+        the jobs it held. A deleted partition's jobs are claimed like
         any other until the partition's purge deletes them. An implementation
         may pass over a partition while another operation writes it, so a
         claim made then may return None with that partition's jobs still

@@ -145,7 +145,7 @@ class IngotJobRunner:
 
         `attempts` holds each job's attempt by its incarnation. A failed call
         is logged by what identifies its jobs, never by their ingots'
-        content. The jobs the batch no longer held are logged at
+        content. A batch that no longer held its jobs is logged at
         `stale_level`.
         """
         try:
@@ -173,14 +173,14 @@ class IngotJobRunner:
                     batch.partition_uuid,
                     exc_info=error,
                 )
-            await _end(batch.fail(attempts), level=stale_level)
+            await _end(batch.fail(), level=stale_level)
             raise
-        await _end(batch.complete(attempts), level=stale_level)
+        await _end(batch.complete(), level=stale_level)
 
 
 async def _end(end: Awaitable[None], *, level: int) -> None:
-    """Await the end of jobs, logging at `level` the jobs the batch no longer held instead of raising."""
+    """Await the end of a batch, logging at `level` a batch that no longer held its jobs instead of raising."""
     try:
         await end
     except JobClaimStaleError as stale:
-        logger.log(level, "%s; the run ended the jobs it held", stale)
+        logger.log(level, "%s", stale)

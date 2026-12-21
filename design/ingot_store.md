@@ -142,8 +142,8 @@ class IngotStorePartition(ABC):
 
 class JobBatch(ABC):  # partition_uuid
     async def renew(self, *, lease_seconds: int) -> set[UUID]: ...
-    async def complete(self, incarnation_uuids: Iterable[UUID]) -> None: ...
-    async def fail(self, incarnation_uuids: Iterable[UUID]) -> None: ...
+    async def complete(self) -> None: ...
+    async def fail(self) -> None: ...
 
 
 class AddJobBatch(JobBatch):  # records, attempts by incarnation
@@ -194,10 +194,9 @@ A `DeleteJob` holds a delete job's `incarnation_uuid`, `second_pass`, and
 one change's delivery to one consumer: an `AddJobBatch` holds add jobs'
 `records` with their `attempts`, and a `DeleteJobBatch` delete `jobs`.
 `renew` holds a batch's jobs for longer, and for add jobs fences the
-consumer's writes. `complete` ends jobs whose work is done, and `fail` ends
-the jobs of a call that failed. An end on
-jobs a batch no longer holds raises one error, `JobClaimStaleError`, which
-names them; the jobs it still holds are ended.
+consumer's writes. `complete` ends every job of the batch as done, and `fail`
+ends every job as failed. An end of a batch that no longer holds its jobs
+raises `JobClaimStaleError`, which names them.
 
 ### Identity
 
@@ -305,9 +304,8 @@ its work, so that the call ends or renews before its lease does.
 A call of the consumer returns once the consumer is done with every change it
 was given, its writes finished, and raises otherwise. Four rules follow:
 
-1. **A call returns.** Its changes are done. Ending a batch moves the
-   position past every prefix of its changes that has ended, so a batch ended
-   in parts moves it as it goes.
+1. **A call returns.** Its changes are done, and ending the batch moves the
+   position past them.
 2. **A call raises.** Each of its changes is set aside as a failure, a row of
    its own, and the position moves past them as past the changes that are
    done. A failure is retried by itself: at once after the call that set it
@@ -783,8 +781,8 @@ and the registered consumers are all the store's.
   for three to four claims a second.
 - **A batch holds one position's changes.** A batch of one partition's adds is
   checked for liveness once and written through one partition's handles.
-  Ending it moves the position past the prefix the batch has ended, so a
-  batch ended in parts makes progress as it goes.
+- **A batch ends whole.** A call returns or raises, so its changes share one
+  outcome, and one end records it for all of them.
 - **A claim takes the position that came due first.** A position comes due
   when changes arrive past it, and again when its batch ends with more
   waiting, so the partitions with work are claimed in rotation, in the order
@@ -870,9 +868,9 @@ and the registered consumers are all the store's.
   later one's claim. A claim UUID would fence as well, unique only by
   chance. The cost is repeated processing when a batch outlasts its lease,
   which a lease longer than the processing keeps rare.
-- **An end on jobs a batch no longer holds raises.** One error,
+- **An end of a batch that no longer holds its jobs raises.** One error,
   `JobClaimStaleError`, names them, as the partition registry's tombstone
-  claims raise one error, and the jobs the batch still holds are ended.
+  claims raise one error.
 - **Properties beside opaque content.** They are typed values kept in the
   clear, so a filter can read them without decoding the content, and the
   content can change its model without changing them.
@@ -928,6 +926,11 @@ and the registered consumers are all the store's.
   splits into several transactions, and a second update of a position in
   one transaction locks the rows the position references, for the
   database's check of its foreign keys.
+- **Ending a batch in parts**, a call for some of its jobs at a time. The
+  position would move as each earliest part ended. The claim would keep which
+  of its jobs had ended and which outcomes had changed the rate, and a lease
+  that passed after a part had ended would set those jobs aside again, and
+  lower the rate a second time for a call that failed.
 - **A consumer that names the changes that failed**, with only those set
   aside, the rest done, and the rate lowered by the share of the call that
   failed. A partition with any share of changes that never succeed would stay
