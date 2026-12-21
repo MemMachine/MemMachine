@@ -93,16 +93,11 @@ async def process_question(
     )
 
     if query_response is None:
-        long_term_episodes = []
-        short_term_episodes = []
-        summaries = []
+        episodes = []
     else:
-        long_term_episodes = query_response.long_term_memory.episodes
-        short_term_episodes = query_response.short_term_memory.episodes
-        summaries = query_response.short_term_memory.episode_summary
+        episodes = query_response.long_term_memory.episodes
 
-    episodes = long_term_episodes + short_term_episodes
-    summary = summaries[0] if summaries else ""
+    summary = ""
     memory_end = time.time()
 
     formatted_context = format_memory(episodes, summary)

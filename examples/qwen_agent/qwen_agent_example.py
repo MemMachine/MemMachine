@@ -90,17 +90,6 @@ class SearchMemory(BaseTool):
                 SearchMemory._format_episodic_bucket("long_term_memory", long_term)
             )
 
-        short_term = episodic.get("short_term_memory")
-        if isinstance(short_term, dict):
-            lines.extend(
-                SearchMemory._format_episodic_bucket("short_term_memory", short_term)
-            )
-
-            summaries = short_term.get("episode_summary")
-            if isinstance(summaries, list) and summaries:
-                lines.append("episode_summary:")
-                lines.extend(f"- {s}" for s in summaries)
-
         return lines
 
     @staticmethod

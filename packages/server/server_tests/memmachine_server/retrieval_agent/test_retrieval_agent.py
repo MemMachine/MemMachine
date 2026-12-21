@@ -93,7 +93,6 @@ class FakeEpisodicMemory(EpisodicMemory):
         expand_context: int = 0,
         score_threshold: float = -float("inf"),
         property_filter: Any | None = None,
-        mode: EpisodicMemory.QueryMode = EpisodicMemory.QueryMode.BOTH,
     ) -> EpisodicMemory.QueryResponse | None:
         self.queries.append(query)
         self.calls.append(
@@ -103,7 +102,6 @@ class FakeEpisodicMemory(EpisodicMemory):
                 "expand_context": expand_context,
                 "score_threshold": score_threshold,
                 "property_filter": property_filter,
-                "mode": mode,
             }
         )
         episodes = self._episodes_by_query.get(query, [])
@@ -114,10 +112,6 @@ class FakeEpisodicMemory(EpisodicMemory):
                     EpisodeResponse(score=1.0, **episode.model_dump())
                     for episode in episodes[:search_limit]
                 ]
-            ),
-            short_term_memory=EpisodicMemory.QueryResponse.ShortTermMemoryResponse(
-                episodes=[],
-                episode_summary=[],
             ),
         )
 
@@ -168,7 +162,7 @@ async def test_memmachine_agent_returns_episodes(query_policy: QueryPolicy) -> N
 
 
 @pytest.mark.asyncio
-async def test_memmachine_agent_queries_long_term_memory_only(
+async def test_memmachine_agent_forwards_query_parameters(
     query_policy: QueryPolicy,
 ) -> None:
     now = datetime.now(tz=UTC)
@@ -203,7 +197,6 @@ async def test_memmachine_agent_queries_long_term_memory_only(
             "expand_context": 2,
             "score_threshold": 0.55,
             "property_filter": None,
-            "mode": EpisodicMemory.QueryMode.LONG_TERM_ONLY,
         }
     ]
 

@@ -24,7 +24,6 @@ from memmachine_server.common.configuration.episodic_config import (
     EventLongTermMemoryConf,
     LongTermMemoryConfPartial,
     PassthroughSegmenterConf,
-    ShortTermMemoryConfPartial,
     WholeTextDeriverConf,
 )
 from memmachine_server.common.configuration.log_conf import LogLevel
@@ -58,34 +57,10 @@ def test_update_long_term_memory_conf(long_term_memory_conf: LongTermMemoryConfP
     assert updated.vector_graph_store == "store_v1"
 
 
-@pytest.fixture
-def short_term_memory_conf() -> ShortTermMemoryConfPartial:
-    return ShortTermMemoryConfPartial(
-        llm_model="model_v1",
-        message_capacity=12345,
-        summary_prompt_user="Summarize the following:",
-        summary_prompt_system="You are a helpful assistant.",
-    )
-
-
-def test_update_session_memory_conf(short_term_memory_conf: ShortTermMemoryConfPartial):
-    specific = ShortTermMemoryConfPartial(
-        session_key="session_123",
-        message_capacity=3000,
-    )
-
-    updated = specific.merge(short_term_memory_conf)
-    assert updated.session_key == "session_123"
-    assert updated.llm_model == "model_v1"
-    assert updated.message_capacity == 3000
-
-
 def test_update_episodic_memory_conf(
     long_term_memory_conf: LongTermMemoryConfPartial,
-    short_term_memory_conf: ShortTermMemoryConfPartial,
 ):
     base = EpisodicMemoryConfPartial(
-        short_term_memory=short_term_memory_conf,
         long_term_memory=long_term_memory_conf,
         metrics_factory_id="metrics_factory_id",
     )
@@ -96,12 +71,9 @@ def test_update_episodic_memory_conf(
 
     updated = specific.merge(base)
     assert isinstance(updated.long_term_memory, DeclarativeLongTermMemoryConf)
-    assert updated.short_term_memory is not None
     assert updated.long_term_memory.embedder == "embedder_v2"
     assert updated.long_term_memory.reranker == "reranker_v1"
-    assert updated.short_term_memory is not None
-    assert updated.short_term_memory.session_key == "session_123"
-    assert updated.short_term_memory.message_capacity == 12345
+    assert updated.session_key == "session_123"
 
 
 def find_config_file(filename: str, start_path: Path | None = None) -> Path:
@@ -145,9 +117,6 @@ def test_load_sample_cpu_config():
     assert embedder_conf.api_key == SecretStr("<YOUR_API_KEY>")
     reranker_conf = resources_conf.rerankers.amazon_bedrock["aws_reranker_id"]
     assert reranker_conf.aws_access_key_id == SecretStr("<AWS_ACCESS_KEY_ID>")
-    assert isinstance(conf.prompt.episode_summary_user_prompt, str)
-    assert len(conf.prompt.episode_summary_user_prompt) > 0
-    assert "concise" in conf.prompt.episode_summary_system_prompt
 
 
 def test_load_sample_gpu_config():
@@ -255,21 +224,12 @@ def test_save_raises_error_when_no_path():
 # --- Backwards-compat: long-term-memory backend discriminator ---
 
 
-def _ltm_minimal_short_term_block() -> dict:
-    return {
-        "session_key": "s",
-        "llm_model": "m",
-        "summary_prompt_system": "x",
-        "summary_prompt_user": "y",
-    }
-
-
 def test_old_param_data_without_backend_loads_as_declarative():
-    """Old persisted session param_data (no `backend`) round-trips as declarative.
+    """Old persisted session param_data (no `backend`, plus legacy STM fields) round-trips as declarative.
 
-    Reproduces the historical session_data_manager_sql_impl.py:306 path:
+    Reproduces the historical session_data_manager_sql_impl.py path:
     `EpisodicMemoryConf(**session.param_data)` for a row written before the
-    backend discriminator existed.
+    backend discriminator existed or before short-term memory was removed.
     """
     old_param_data = {
         "session_key": "old_session",
@@ -279,7 +239,12 @@ def test_old_param_data_without_backend_loads_as_declarative():
             "reranker": "my_reranker_id",
             "vector_graph_store": "my_storage_id",
         },
-        "short_term_memory": _ltm_minimal_short_term_block(),
+        "short_term_memory": {
+            "session_key": "old_session",
+            "llm_model": "m",
+            "summary_prompt_system": "x",
+            "summary_prompt_user": "y",
+        },
         "long_term_memory_enabled": True,
         "short_term_memory_enabled": True,
         "enabled": True,
@@ -303,7 +268,6 @@ def test_episodic_memory_conf_with_explicit_event_backend_loads_as_event():
             "segment_store": "pg_engine",
             "embedder": "openai_embedder",
         },
-        "short_term_memory": _ltm_minimal_short_term_block(),
     }
 
     conf = EpisodicMemoryConf.model_validate(data)
@@ -328,7 +292,6 @@ def test_episodic_memory_conf_with_explicit_declarative_backend_loads_as_declara
             "embedder": "e",
             "reranker": "r",
         },
-        "short_term_memory": _ltm_minimal_short_term_block(),
     }
 
     conf = EpisodicMemoryConf.model_validate(data)
@@ -665,7 +628,6 @@ def test_every_database_id_field_of_the_configuration_is_required_or_optional():
         episode_store=EpisodeStoreConf(),
         episodic_memory=EpisodicMemoryConfPartial(
             long_term_memory=LongTermMemoryConfPartial(),
-            short_term_memory=ShortTermMemoryConfPartial(),
         ),
         semantic_memory=SemanticMemoryConf(),
     )

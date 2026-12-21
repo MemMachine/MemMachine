@@ -48,7 +48,6 @@ from memmachine_server.common.configuration.database_conf import (
 from memmachine_server.common.configuration.episodic_config import (
     EpisodicMemoryConfPartial,
     LongTermMemoryConfPartial,
-    ShortTermMemoryConfPartial,
 )
 from memmachine_server.common.configuration.reranker_conf import RerankersConf
 from memmachine_server.common.episode_store import EpisodeEntry
@@ -192,7 +191,6 @@ def _configuration(
             enabled=episodic_enabled,
             long_term_memory_enabled=long_term_memory_enabled,
             long_term_memory=LongTermMemoryConfPartial(**long_term_memory),
-            short_term_memory=ShortTermMemoryConfPartial(llm_model="model"),
         ),
         semantic_memory=semantic_memory,
         logging=LogConf(),

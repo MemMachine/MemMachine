@@ -897,19 +897,6 @@ class SearchResult(BaseModel):
     ]
 
 
-class EpisodicSearchShortTermMemory(BaseModel):
-    """Short-term episodic memory search results."""
-
-    episodes: Annotated[
-        list[EpisodeResponse],
-        Field(..., description=SpecDoc.EPISODIC_SHORT_EPISODES),
-    ]
-    episode_summary: Annotated[
-        list[str],
-        Field(..., description=SpecDoc.EPISODIC_SHORT_SUMMARY),
-    ]
-
-
 class EpisodicSearchLongTermMemory(BaseModel):
     """Long-term episodic memory search results."""
 
@@ -925,10 +912,6 @@ class EpisodicSearchResult(BaseModel):
     long_term_memory: Annotated[
         EpisodicSearchLongTermMemory,
         Field(..., description=SpecDoc.EPISODIC_LONG_TERM),
-    ]
-    short_term_memory: Annotated[
-        EpisodicSearchShortTermMemory,
-        Field(..., description=SpecDoc.EPISODIC_SHORT_TERM),
     ]
 
 
@@ -1589,13 +1572,6 @@ class EpisodicMemoryConfigEntry(BaseModel):
             description=SpecDoc.EPISODIC_LTM_ENABLED,
         ),
     ]
-    short_term_memory_enabled: Annotated[
-        bool,
-        Field(
-            ...,
-            description=SpecDoc.EPISODIC_STM_ENABLED,
-        ),
-    ]
 
 
 class ConfigureEpisodicMemorySpec(_WithOrgAndProj):
@@ -1613,41 +1589,6 @@ class ConfigureEpisodicMemorySpec(_WithOrgAndProj):
         Field(
             default=None,
             description=SpecDoc.EPISODIC_LTM_ENABLED,
-        ),
-    ]
-    short_term_memory_enabled: Annotated[
-        bool | None,
-        Field(
-            default=None,
-            description=SpecDoc.EPISODIC_STM_ENABLED,
-        ),
-    ]
-
-
-class GetShortTermMemoryConfigSpec(_WithOrgAndProj):
-    """Specification model for getting short-term memory configuration."""
-
-
-class ShortTermMemoryConfigEntry(BaseModel):
-    """Response model for short-term memory configuration."""
-
-    enabled: Annotated[
-        bool,
-        Field(
-            ...,
-            description=SpecDoc.EPISODIC_STM_ENABLED,
-        ),
-    ]
-
-
-class ConfigureShortTermMemorySpec(_WithOrgAndProj):
-    """Specification model for configuring short-term memory for a session."""
-
-    enabled: Annotated[
-        bool | None,
-        Field(
-            default=None,
-            description=SpecDoc.EPISODIC_STM_ENABLED,
         ),
     ]
 

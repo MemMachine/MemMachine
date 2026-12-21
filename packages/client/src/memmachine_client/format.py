@@ -86,10 +86,7 @@ def format_search_result(result: SearchResult) -> str:
     sections: list[str] = []
 
     if result.content.episodic_memory is not None:
-        episodes = (
-            result.content.episodic_memory.long_term_memory.episodes
-            + result.content.episodic_memory.short_term_memory.episodes
-        )
+        episodes = result.content.episodic_memory.long_term_memory.episodes
         if episodes:
             sections.append(f"[Episodic Memory]\n{format_episodes(episodes)}")
 

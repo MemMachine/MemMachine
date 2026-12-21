@@ -30,7 +30,7 @@ The server's logic is partitioned to mirror the two primary memory types:
 ### Episodic Logic
 Focuses on the high-frequency ingestion of conversational data. The server implementation handles:
 - **Metadata Casting:** Ensuring raw JSON metadata is properly typed for the vector store.
-- **Context Injection:** Managing the `short_term_memory` and `long_term_memory` components within a single session.
+- **Session Storage:** Managing the `long_term_memory` backend within a single session.
 
 ### Semantic Logic
 Focuses on structured knowledge organization. The server implementation handles:

@@ -502,7 +502,6 @@ async def init_memmachine_params(
             session_key=normalized_session_id,
             metrics_factory=PrometheusMetricsFactory(),
             long_term_memory=long_term_memory,
-            short_term_memory=None,
             enabled=True,
         ),
     )

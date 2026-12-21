@@ -66,21 +66,11 @@ def search_memory(query: str) -> list[str]:
 
     episodic = content.get("episodic_memory") or {}
     long_term = episodic.get("long_term_memory") or {}
-    short_term = episodic.get("short_term_memory") or {}
 
-    for bucket_name, bucket in (
-        ("long_term_memory", long_term),
-        ("short_term_memory", short_term),
-    ):
-        episodes = bucket.get("episodes") or []
-        if episodes:
-            lines.append(f"{bucket_name}:")
-            lines.extend(f"- {ep['content']}" for ep in episodes)
-
-    summaries = short_term.get("episode_summary") or []
-    if summaries:
-        lines.append("episode_summary:")
-        lines.extend(f"- {s}" for s in summaries)
+    episodes = long_term.get("episodes") or []
+    if episodes:
+        lines.append("long_term_memory:")
+        lines.extend(f"- {ep['content']}" for ep in episodes)
 
     semantic = content.get("semantic_memory") or []
     if semantic:

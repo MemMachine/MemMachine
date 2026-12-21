@@ -6,7 +6,7 @@ icon: 'square-binary'
 
 The MemMachine Model Context Protocol (MCP) tools provide a dedicated, simplified interface for Large Language Models (LLMs) to interact with the memory system. These endpoints are designed to be concise and perform the core functions of memory management: adding new context, searching for existing context, and deleting memories.
 
-These tools work with both **Episodic Memory** (short-term conversation history) and **Semantic Memory** (long-term user profile and facts).
+These tools work with both **Episodic Memory** (conversation history) and **Semantic Memory** (user profile and facts).
 
 ## 1. `add_memory`
 
@@ -20,7 +20,7 @@ Use this automatically whenever the user shares new facts, preferences, plans, e
 
 **Crucially, include the full conversation context in the `content` field — not just a snippet.**
 
-This tool writes to both short-term (episodic) and long-term (profile) memory, so that future interactions can recall relevant background knowledge even across different sessions.
+This tool writes to both episodic and semantic (profile) memory, so that future interactions can recall relevant background knowledge even across different sessions.
 
 ### Parameters
 

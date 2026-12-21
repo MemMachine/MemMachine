@@ -82,16 +82,12 @@ describe('formatEpisodes', () => {
   })
 
   it('omits timestamp prefix when created_at is missing', () => {
-    const result = formatEpisodes([
-      { content: 'No timestamp', producer_id: 'user_1' }
-    ])
+    const result = formatEpisodes([{ content: 'No timestamp', producer_id: 'user_1' }])
     expect(result).toBe('user_1: "No timestamp"\n')
   })
 
   it('omits timestamp prefix when created_at is null', () => {
-    const result = formatEpisodes([
-      { content: 'Null ts', producer_id: 'user_1', created_at: null }
-    ])
+    const result = formatEpisodes([{ content: 'Null ts', producer_id: 'user_1', created_at: null }])
     expect(result).toBe('user_1: "Null ts"\n')
   })
 })
@@ -175,8 +171,7 @@ describe('formatSearchResult', () => {
       status: 0,
       content: {
         episodic_memory: {
-          long_term_memory: { episodes: [] },
-          short_term_memory: { episodes: [], episode_summary: [] }
+          long_term_memory: { episodes: [] }
         },
         semantic_memory: []
       }
@@ -201,8 +196,7 @@ describe('formatSearchResult', () => {
                 episode_type: 'message'
               }
             ]
-          },
-          short_term_memory: { episodes: [], episode_summary: [] }
+          }
         },
         semantic_memory: []
       }
@@ -219,8 +213,7 @@ describe('formatSearchResult', () => {
       status: 0,
       content: {
         episodic_memory: {
-          long_term_memory: { episodes: [] },
-          short_term_memory: { episodes: [], episode_summary: [] }
+          long_term_memory: { episodes: [] }
         },
         semantic_memory: [
           {
@@ -298,8 +291,7 @@ describe('formatSearchResult', () => {
                 episode_type: 'message'
               }
             ]
-          },
-          short_term_memory: { episodes: [], episode_summary: [] }
+          }
         }
       }
     }
@@ -325,8 +317,7 @@ describe('formatSearchResult', () => {
                 episode_type: 'message'
               }
             ]
-          },
-          short_term_memory: { episodes: [], episode_summary: [] }
+          }
         },
         semantic_memory: [
           {

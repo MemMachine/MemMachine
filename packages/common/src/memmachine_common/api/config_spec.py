@@ -107,23 +107,6 @@ class LongTermMemoryConfigResponse(BaseModel):
     ]
 
 
-class ShortTermMemoryConfigResponse(BaseModel):
-    """Response model for short-term memory configuration."""
-
-    llm_model: Annotated[
-        str | None,
-        Field(default=None, description=SpecDoc.STM_CONFIG_LLM_MODEL),
-    ]
-    message_capacity: Annotated[
-        int | None,
-        Field(default=None, description=SpecDoc.STM_CONFIG_MESSAGE_CAPACITY),
-    ]
-    enabled: Annotated[
-        bool,
-        Field(default=True, description=SpecDoc.STM_CONFIG_ENABLED),
-    ]
-
-
 class EpisodicMemoryConfigResponse(BaseModel):
     """Response model for episodic memory configuration."""
 
@@ -131,13 +114,6 @@ class EpisodicMemoryConfigResponse(BaseModel):
         LongTermMemoryConfigResponse,
         Field(
             default_factory=LongTermMemoryConfigResponse, description=SpecDoc.LTM_CONFIG
-        ),
-    ]
-    short_term_memory: Annotated[
-        ShortTermMemoryConfigResponse,
-        Field(
-            default_factory=ShortTermMemoryConfigResponse,
-            description=SpecDoc.STM_CONFIG,
         ),
     ]
     enabled: Annotated[
@@ -450,19 +426,6 @@ class UpdateLongTermMemorySpec(BaseModel):
     ]
 
 
-class UpdateShortTermMemorySpec(BaseModel):
-    """Partial update for short-term memory configuration."""
-
-    llm_model: Annotated[
-        str | None,
-        Field(default=None, description=SpecDoc.STM_LLM_MODEL),
-    ]
-    message_capacity: Annotated[
-        int | None,
-        Field(default=None, gt=0, description=SpecDoc.STM_MESSAGE_CAPACITY),
-    ]
-
-
 class UpdateEpisodicMemorySpec(BaseModel):
     """Partial update for episodic memory configuration."""
 
@@ -470,17 +433,9 @@ class UpdateEpisodicMemorySpec(BaseModel):
         UpdateLongTermMemorySpec | None,
         Field(default=None, description=SpecDoc.EPISODIC_LTM_UPDATE),
     ]
-    short_term_memory: Annotated[
-        UpdateShortTermMemorySpec | None,
-        Field(default=None, description=SpecDoc.EPISODIC_STM_UPDATE),
-    ]
     long_term_memory_enabled: Annotated[
         bool | None,
         Field(default=None, description=SpecDoc.EPISODIC_LTM_ENABLED),
-    ]
-    short_term_memory_enabled: Annotated[
-        bool | None,
-        Field(default=None, description=SpecDoc.EPISODIC_STM_ENABLED),
     ]
     enabled: Annotated[
         bool | None,

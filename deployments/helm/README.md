@@ -134,9 +134,6 @@ episodic_memory:
     vector_store: event_vector_store  # references resources.databases.event_vector_store
     segment_store: db_postgres     # references resources.databases.db_postgres
     partition_registry: db_postgres  # references resources.databases.db_postgres
-  short_term_memory:
-    llm_model: default_model       # references resources.language_models.default_model
-    message_capacity: 500
 
 semantic_memory:
   llm_model: default_model

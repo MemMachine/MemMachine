@@ -49,7 +49,6 @@ declare module "@memmachine/client" {
     content: {
       episodic_memory?: {
         long_term_memory?: { episodes: EpisodicMemory[] };
-        short_term_memory?: { episodes: EpisodicMemory[]; episode_summary?: string[] };
       } | null;
       semantic_memory?: SemanticMemory[] | null;
     };

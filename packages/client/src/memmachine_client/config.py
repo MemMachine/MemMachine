@@ -15,14 +15,12 @@ from memmachine_common.api.config_spec import (
     LongTermMemoryConfigResponse,
     ResourcesStatus,
     SemanticMemoryConfigResponse,
-    ShortTermMemoryConfigResponse,
     UpdateEpisodicMemorySpec,
     UpdateLongTermMemorySpec,
     UpdateMemoryConfigResponse,
     UpdateMemoryConfigSpec,
     UpdateResourceResponse,
     UpdateSemanticMemorySpec,
-    UpdateShortTermMemorySpec,
 )
 
 if TYPE_CHECKING:
@@ -179,7 +177,7 @@ class Config:
 
         Returns:
             EpisodicMemoryConfigResponse containing current episodic memory settings
-            including both long-term and short-term memory configuration
+            including long-term memory configuration
 
         Raises:
             requests.RequestException: If the request fails
@@ -202,9 +200,7 @@ class Config:
     def update_episodic_memory_config(
         self,
         long_term_memory: UpdateLongTermMemorySpec | None = None,
-        short_term_memory: UpdateShortTermMemorySpec | None = None,
         long_term_memory_enabled: bool | None = None,
-        short_term_memory_enabled: bool | None = None,
         enabled: bool | None = None,
         timeout: int | None = None,
     ) -> UpdateMemoryConfigResponse:
@@ -213,9 +209,7 @@ class Config:
 
         Args:
             long_term_memory: Long-term memory configuration updates
-            short_term_memory: Short-term memory configuration updates
             long_term_memory_enabled: Whether long-term memory is enabled
-            short_term_memory_enabled: Whether short-term memory is enabled
             enabled: Whether episodic memory is enabled overall
             timeout: Request timeout in seconds (uses client default if not provided)
 
@@ -230,9 +224,7 @@ class Config:
         self._check_closed()
         spec = UpdateEpisodicMemorySpec(
             long_term_memory=long_term_memory,
-            short_term_memory=short_term_memory,
             long_term_memory_enabled=long_term_memory_enabled,
-            short_term_memory_enabled=short_term_memory_enabled,
             enabled=enabled,
         )
         payload = spec.model_dump(exclude_none=True)
@@ -277,36 +269,6 @@ class Config:
             return LongTermMemoryConfigResponse(**response.json())
         except requests.RequestException:
             logger.exception("Failed to get long-term memory config")
-            raise
-
-    def get_short_term_memory_config(
-        self, timeout: int | None = None
-    ) -> ShortTermMemoryConfigResponse:
-        """
-        Get the current short-term memory configuration.
-
-        Args:
-            timeout: Request timeout in seconds (uses client default if not provided)
-
-        Returns:
-            ShortTermMemoryConfigResponse containing current STM settings
-
-        Raises:
-            requests.RequestException: If the request fails
-            RuntimeError: If the client has been closed
-
-        """
-        self._check_closed()
-        try:
-            response = self.client.request(
-                "GET",
-                f"{self.client.base_url}/api/v2/config/memory/episodic/short_term",
-                timeout=timeout,
-            )
-            response.raise_for_status()
-            return ShortTermMemoryConfigResponse(**response.json())
-        except requests.RequestException:
-            logger.exception("Failed to get short-term memory config")
             raise
 
     def update_long_term_memory_config(
@@ -371,51 +333,6 @@ class Config:
             return UpdateMemoryConfigResponse(**response.json())
         except requests.RequestException:
             logger.exception("Failed to update long-term memory config")
-            raise
-
-    def update_short_term_memory_config(
-        self,
-        llm_model: str | None = None,
-        message_capacity: int | None = None,
-        enabled: bool | None = None,
-        timeout: int | None = None,
-    ) -> UpdateMemoryConfigResponse:
-        """
-        Update short-term memory configuration.
-
-        Args:
-            llm_model: Name of the language model to use for short-term memory
-            message_capacity: Maximum number of messages to keep in short-term memory
-            enabled: Whether short-term memory is enabled
-            timeout: Request timeout in seconds (uses client default if not provided)
-
-        Returns:
-            UpdateMemoryConfigResponse indicating success
-
-        Raises:
-            requests.RequestException: If the request fails
-            RuntimeError: If the client has been closed
-
-        """
-        self._check_closed()
-        spec = UpdateShortTermMemorySpec(
-            llm_model=llm_model,
-            message_capacity=message_capacity,
-        )
-        payload = spec.model_dump(exclude_none=True)
-        if enabled is not None:
-            payload["enabled"] = enabled
-        try:
-            response = self.client.request(
-                "PUT",
-                f"{self.client.base_url}/api/v2/config/memory/episodic/short_term",
-                json=payload,
-                timeout=timeout,
-            )
-            response.raise_for_status()
-            return UpdateMemoryConfigResponse(**response.json())
-        except requests.RequestException:
-            logger.exception("Failed to update short-term memory config")
             raise
 
     def get_semantic_memory_config(
