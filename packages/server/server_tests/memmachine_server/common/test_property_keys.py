@@ -11,6 +11,10 @@ from memmachine_server.common.property_keys import (
     validate_property_key,
     validate_user_property_key,
 )
+from memmachine_server.common.vector_store.data_types import (
+    IDENTIFIER_MAX_BYTES,
+    is_valid_identifier,
+)
 
 
 def test_reserved_key_is_prefix_system_field():
@@ -58,3 +62,21 @@ def test_invalid_property_key_is_rejected(key):
     assert not is_valid_property_key(key)
     with pytest.raises(ValueError, match=r"\[a-z0-9_\]"):
         validate_property_key(key)
+
+
+def test_property_key_contract_fits_vector_store_identifier_contract():
+    """
+    Unmapped property keys pass straight into vector stores.
+
+    Keep `property_keys.py` free of any implementation dependency on
+    `vector_store`, while verifying here that legal property keys stay within
+    what vector stores accept (unless a mapping layer is added when widening).
+    """
+    assert PROPERTY_KEY_MAX_BYTES <= IDENTIFIER_MAX_BYTES
+    for key in (
+        "abcdefghijklmnopqrstuvwxyz",
+        "0123456789_",
+        "a" * PROPERTY_KEY_MAX_BYTES,
+    ):
+        assert is_valid_property_key(key)
+        assert is_valid_identifier(key)
