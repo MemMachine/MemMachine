@@ -680,28 +680,7 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
         if not ingots:
             return []
         encoded_properties = self._check_add_request(ingots)
-        try:
-            return await self._add(ingots, encoded_properties, refuse_live_uuids=False)
-        except IntegrityError:
-            # A live ingot held one of the UUIDs when the add wrote its
-            # ingots. The add runs once more and looks for such UUIDs in its
-            # turn, where no deletion comes between the look and the write.
-            return await self._add(ingots, encoded_properties, refuse_live_uuids=True)
 
-    async def _add(
-        self,
-        ingots: list[Ingot],
-        encoded_properties: list[dict[str, dict[str, bool | int | float | str]]],
-        *,
-        refuse_live_uuids: bool,
-    ) -> list[IngotRecord]:
-        """
-        Accept the ingots in one transaction; with `refuse_live_uuids`, raise IngotAlreadyExistsError for the UUIDs that live ingots hold, before any write of an ingot.
-
-        Without it, a UUID that a live ingot holds fails the transaction with
-        the database's error, and an add of other UUIDs runs no statement to
-        look for one.
-        """
         incarnation_uuids = {ingot.ingot_uuid: uuid4() for ingot in ingots}
         async with (
             self._tracker("add"),
@@ -726,23 +705,6 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
             ).scalar_one_or_none()
             if last_seq is None:
                 raise PartitionDroppedError(self._partition_uuid)
-            if refuse_live_uuids:
-                existing = set(
-                    (
-                        await connection.execute(
-                            _restrict_to_keys(
-                                select(IngotRow.ingot_uuid).where(
-                                    IngotRow.partition_uuid == self._partition_uuid
-                                ),
-                                IngotRow.ingot_uuid,
-                                set(incarnation_uuids),
-                                is_sqlite=self._is_sqlite,
-                            )
-                        )
-                    ).scalars()
-                )
-                if existing:
-                    raise IngotAlreadyExistsError(existing)
             first_seq = last_seq - len(ingots) + 1
             await connection.execute(
                 insert(ChangeRow).values(changed_at=_clock(self._dialect_name)),
@@ -756,8 +718,17 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
                     for i, ingot in enumerate(ingots)
                 ],
             )
-            await connection.execute(
-                insert(IngotRow),
+            # The insert passes over an ingot whose UUID a live ingot of the
+            # partition holds, and returns the UUIDs it wrote. A UUID missing
+            # from them refuses the request whole: the raise rolls back the
+            # transaction.
+            dialect_insert = sqlite_insert if self._is_sqlite else postgresql_insert
+            inserted = await connection.execute(
+                dialect_insert(IngotRow)
+                .on_conflict_do_nothing(
+                    index_elements=[IngotRow.partition_uuid, IngotRow.ingot_uuid]
+                )
+                .returning(IngotRow.ingot_uuid),
                 [
                     {
                         "incarnation_uuid": incarnation_uuids[ingot.ingot_uuid],
@@ -770,6 +741,9 @@ class SQLAlchemyIngotStorePartition(IngotStorePartition):
                     for i, ingot in enumerate(ingots)
                 ],
             )
+            existing = set(incarnation_uuids) - set(inserted.scalars())
+            if existing:
+                raise IngotAlreadyExistsError(existing)
             await _make_positions_due(
                 connection,
                 self._settings,
