@@ -67,7 +67,7 @@ memory.add("I prefer aisle seats on flights", metadata={"category": "travel"})
 
 # Search memories
 results = memory.search("What are my flight preferences?")
-print(results.content.episodic_memory.long_term_memory.episodes[0].content)
+print(results.content.episodic_memory.episodes[0].content)
 # => "I prefer aisle seats on flights"
 ```
 

@@ -341,7 +341,7 @@ class TestMemory:
             "status": 0,
             "content": {
                 "episodic_memory": {
-                    "long_term_memory": {"episodes": []},
+                    "episodes": [],
                 },
                 "semantic_memory": [],
             },
@@ -2593,7 +2593,6 @@ class TestMemory:
         mock_response.raise_for_status = Mock()
         mock_response.json.return_value = {
             "enabled": True,
-            "long_term_memory_enabled": True,
         }
         mock_client.request.return_value = mock_response
 
@@ -2606,7 +2605,6 @@ class TestMemory:
         result = memory.get_episodic_memory_config()
 
         assert result.enabled is True
-        assert result.long_term_memory_enabled is True
         mock_client.request.assert_called_once()
         call_args = mock_client.request.call_args
         assert call_args[0][0] == "POST"
@@ -2659,7 +2657,6 @@ class TestMemory:
 
         result = memory.configure_episodic_memory(
             enabled=True,
-            long_term_memory_enabled=False,
         )
 
         assert result is True
@@ -2669,7 +2666,6 @@ class TestMemory:
         assert "/api/v2/memory/episodic/config" in call_args[0][1]
         json_data = call_args[1]["json"]
         assert json_data["enabled"] is True
-        assert json_data["long_term_memory_enabled"] is False
 
     def test_configure_episodic_memory_partial(self, mock_client):
         """Test episodic memory configuration with partial parameters."""
@@ -2690,7 +2686,6 @@ class TestMemory:
         call_args = mock_client.request.call_args
         json_data = call_args[1]["json"]
         assert json_data["enabled"] is False
-        assert "long_term_memory_enabled" not in json_data
 
     def test_configure_episodic_memory_http_error(self, mock_client):
         """Test episodic memory configuration handles HTTP errors."""

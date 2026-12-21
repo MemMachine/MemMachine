@@ -11,9 +11,9 @@ The file controls every component used during a run:
 | Language model for answer generation (answer generation) | `retrieval_agent.answer_llm_model` (falls back to `llm_model`) |
 | Language model for the LLM judge (evaluation) | `retrieval_agent.judge_llm_model` (falls back to `llm_model`) |
 
-| Embedder for long-term memory | `episodic_memory.long_term_memory.embedder` |
-| Reranker | `retrieval_agent.reranker` or `episodic_memory.long_term_memory.reranker` |
-| Vector graph store (Neo4j) | `episodic_memory.long_term_memory.vector_graph_store` |
+| Embedder for episodic memory | `episodic_memory.embedder` |
+| Reranker | `retrieval_agent.reranker` or `episodic_memory.reranker` |
+| Vector graph store (Neo4j) | `episodic_memory.vector_graph_store` |
 | All resource definitions | `resources.embedders`, `resources.language_models`, `resources.rerankers`, `resources.databases` |
 
 `run_test.sh` checks for the file at startup and exits with an error if it is
@@ -68,11 +68,9 @@ episode_store:
 
 episodic_memory:
   enabled: true
-  long_term_memory:
-    embedder: openai_embedder
-    reranker: aws_reranker_id
-    vector_graph_store: my_storage_id
-  long_term_memory_enabled: true
+  embedder: openai_embedder
+  reranker: aws_reranker_id
+  vector_graph_store: my_storage_id
 
 logging:
   level: INFO
@@ -148,11 +146,9 @@ episode_store:
 
 episodic_memory:
   enabled: true
-  long_term_memory:
-    embedder: ollama_embedder
-    reranker: bm25_reranker
-    vector_graph_store: my_storage_id
-  long_term_memory_enabled: true
+  embedder: ollama_embedder
+  reranker: bm25_reranker
+  vector_graph_store: my_storage_id
 
 logging:
   level: INFO
@@ -223,11 +219,9 @@ episode_store:
 
 episodic_memory:
   enabled: true
-  long_term_memory:
-    embedder: aws_embedder
-    reranker: aws_reranker_id
-    vector_graph_store: my_storage_id
-  long_term_memory_enabled: true
+  embedder: aws_embedder
+  reranker: aws_reranker_id
+  vector_graph_store: my_storage_id
 
 logging:
   level: INFO
@@ -304,11 +298,9 @@ episode_store:
 
 episodic_memory:
   enabled: true
-  long_term_memory:
-    embedder: custom_embedder
-    reranker: bm25_reranker
-    vector_graph_store: my_storage_id
-  long_term_memory_enabled: true
+  embedder: custom_embedder
+  reranker: bm25_reranker
+  vector_graph_store: my_storage_id
 
 logging:
   level: INFO
@@ -381,11 +373,9 @@ episode_store:
 
 episodic_memory:
   enabled: true
-  long_term_memory:
-    embedder: custom_embedder
-    reranker: bm25_reranker
-    vector_graph_store: my_storage_id
-  long_term_memory_enabled: true
+  embedder: custom_embedder
+  reranker: bm25_reranker
+  vector_graph_store: my_storage_id
 
 logging:
   level: INFO
@@ -474,9 +464,9 @@ session_manager:
 | `llm_model` | ID of the language model used by the retrieval agent for planning and tool selection. Also used as the default for answer generation and LLM judge if the specific fields below are not set. Must match a key under `resources.language_models`. |
 | `answer_llm_model` | Optional. ID of the language model used for answer generation. If not set, falls back to `llm_model`. |
 | `judge_llm_model` | Optional. ID of the language model used by the LLM judge during evaluation. If not set, falls back to `llm_model`. |
-| `reranker` | ID of the reranker used by the retrieval agent. Overrides `episodic_memory.long_term_memory.reranker` when set. |
+| `reranker` | ID of the reranker used by the retrieval agent. Overrides `episodic_memory.reranker` when set. |
 
-### `episodic_memory.long_term_memory`
+### `episodic_memory`
 
 | Field | Description |
 |---|---|

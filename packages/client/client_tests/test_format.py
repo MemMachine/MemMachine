@@ -7,7 +7,6 @@ from uuid import UUID
 from memmachine_common.api.spec import (
     Episode,
     EpisodeResponse,
-    EpisodicSearchLongTermMemory,
     EpisodicSearchResult,
     SearchResult,
     SearchResultContent,
@@ -272,7 +271,7 @@ class TestFormatSearchResult:
             status=0,
             content=SearchResultContent(
                 episodic_memory=EpisodicSearchResult(
-                    long_term_memory=EpisodicSearchLongTermMemory(episodes=[ep]),
+                    episodes=[ep],
                 ),
                 semantic_memory=None,
             ),
@@ -321,7 +320,7 @@ class TestFormatSearchResult:
             status=0,
             content=SearchResultContent(
                 episodic_memory=EpisodicSearchResult(
-                    long_term_memory=EpisodicSearchLongTermMemory(episodes=[ep]),
+                    episodes=[ep],
                 ),
                 semantic_memory=[feature],
             ),

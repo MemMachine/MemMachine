@@ -104,8 +104,8 @@ def test_create_project(client, mock_memmachine):
     call_args = mock_memmachine.create_session.call_args[1]
     assert call_args["session_key"] == "test_org/test_proj"
     assert call_args["description"] == "A test project"
-    assert call_args["user_conf"].long_term_memory.embedder == "openai"
-    assert call_args["user_conf"].long_term_memory.reranker == "cohere"
+    assert call_args["user_conf"].embedder == "openai"
+    assert call_args["user_conf"].reranker == "cohere"
 
     mock_memmachine.create_session.reset_mock()
     mock_memmachine.create_session.side_effect = InvalidArgumentError(
@@ -368,9 +368,9 @@ def test_create_project_with_explicit_event_backend(client, mock_memmachine):
     # The request's store ids are not part of the API, so none reach the session.
     mock_memmachine.create_session.assert_awaited_once()
     user_conf = mock_memmachine.create_session.call_args[1]["user_conf"]
-    assert user_conf.long_term_memory.backend == "event"
-    assert user_conf.long_term_memory.vector_store is None
-    assert user_conf.long_term_memory.segment_store is None
+    assert user_conf.backend == "event"
+    assert user_conf.vector_store is None
+    assert user_conf.segment_store is None
 
 
 def test_create_project_without_backend_passes_none_through(client, mock_memmachine):
@@ -401,7 +401,7 @@ def test_create_project_without_backend_passes_none_through(client, mock_memmach
     assert response.status_code == 201
 
     user_conf = mock_memmachine.create_session.call_args[1]["user_conf"]
-    assert user_conf.long_term_memory.backend is None
+    assert user_conf.backend is None
 
 
 def test_create_project_with_explicit_declarative_backend(client, mock_memmachine):
@@ -435,7 +435,7 @@ def test_create_project_with_explicit_declarative_backend(client, mock_memmachin
     assert body["config"]["vector_graph_store"] == "neo"
 
     user_conf = mock_memmachine.create_session.call_args[1]["user_conf"]
-    assert user_conf.long_term_memory.backend == "declarative"
+    assert user_conf.backend == "declarative"
 
 
 def test_get_episode_count(client, mock_memmachine):
@@ -651,9 +651,7 @@ def test_search_memories(client, mock_memmachine):
             {
                 "status": 0,
                 "content": {
-                    "episodic_memory": {
-                        "long_term_memory": {"episodes": []},
-                    },
+                    "episodic_memory": {"episodes": []},
                     "semantic_memory": [],
                 },
             }
@@ -665,9 +663,7 @@ def test_search_memories(client, mock_memmachine):
         assert response.json() == {
             "status": 0,
             "content": {
-                "episodic_memory": {
-                    "long_term_memory": {"episodes": []},
-                },
+                "episodic_memory": {"episodes": []},
                 "semantic_memory": [],
             },
         }
@@ -1145,9 +1141,7 @@ def test_readiness_answers_200_degraded_with_the_other_backends_store_down(
     client, mock_memmachine
 ):
     configuration = helm_default_configuration("event")
-    long_term_memory = configuration.episodic_memory.long_term_memory
-    assert long_term_memory is not None
-    long_term_memory.vector_graph_store = "db_neo4j"
+    configuration.episodic_memory.vector_graph_store = "db_neo4j"
     _serve_helm_event_default(mock_memmachine, configuration, down={"db_neo4j"})
 
     response = client.get("/api/v2/ready")
@@ -1165,9 +1159,7 @@ def test_readiness_answers_503_when_a_required_and_an_optional_store_fail(
     client, mock_memmachine
 ):
     configuration = helm_default_configuration("event")
-    long_term_memory = configuration.episodic_memory.long_term_memory
-    assert long_term_memory is not None
-    long_term_memory.vector_graph_store = "db_neo4j"
+    configuration.episodic_memory.vector_graph_store = "db_neo4j"
     _serve_helm_event_default(
         mock_memmachine, configuration, down={"event_vector_store", "db_neo4j"}
     )
@@ -2442,15 +2434,13 @@ def test_get_episodic_memory_config(client, mock_memmachine):
 
     mock_session_info = MagicMock()
     mock_session_info.episode_memory_conf.enabled = True
-    mock_session_info.episode_memory_conf.long_term_memory_enabled = True
 
     mock_memmachine.get_session.return_value = mock_session_info
 
     response = client.post("/api/v2/memory/episodic/config/get", json=payload)
     assert response.status_code == 200
     data = response.json()
-    assert data["enabled"] is True
-    assert data["long_term_memory_enabled"] is True
+    assert data == {"enabled": True}
 
     mock_memmachine.get_session.assert_awaited_once_with(
         session_key="test_org/test_proj"
@@ -2489,7 +2479,6 @@ def test_configure_episodic_memory(client, mock_memmachine):
         "org_id": "test_org",
         "project_id": "test_proj",
         "enabled": True,
-        "long_term_memory_enabled": False,
     }
 
     response = client.post("/api/v2/memory/episodic/config", json=payload)
@@ -2499,10 +2488,9 @@ def test_configure_episodic_memory(client, mock_memmachine):
     call_args = mock_memmachine.update_session_episodic_config.call_args[1]
     assert call_args["session_key"] == "test_org/test_proj"
     assert call_args["enabled"] is True
-    assert call_args["long_term_memory_enabled"] is False
 
 
-def test_configure_episodic_memory_partial(client, mock_memmachine):
+def test_configure_episodic_memory_disable(client, mock_memmachine):
     payload = {
         "org_id": "test_org",
         "project_id": "test_proj",
@@ -2514,7 +2502,6 @@ def test_configure_episodic_memory_partial(client, mock_memmachine):
 
     call_args = mock_memmachine.update_session_episodic_config.call_args[1]
     assert call_args["enabled"] is False
-    assert call_args["long_term_memory_enabled"] is None
 
 
 def test_configure_episodic_memory_not_found(client, mock_memmachine):
@@ -2545,101 +2532,3 @@ def test_configure_episodic_memory_error(client, mock_memmachine):
     response = client.post("/api/v2/memory/episodic/config", json=payload)
     assert response.status_code == 500
     assert "Unable to configure episodic memory" in response.json()["detail"]["message"]
-
-
-# --- Long-Term Memory Configuration Tests ---
-
-
-def test_get_long_term_memory_config(client, mock_memmachine):
-    payload = {
-        "org_id": "test_org",
-        "project_id": "test_proj",
-    }
-
-    mock_session_info = MagicMock()
-    mock_session_info.episode_memory_conf.long_term_memory_enabled = True
-
-    mock_memmachine.get_session.return_value = mock_session_info
-
-    response = client.post("/api/v2/memory/episodic/long_term/config/get", json=payload)
-    assert response.status_code == 200
-    data = response.json()
-    assert data["enabled"] is True
-
-    mock_memmachine.get_session.assert_awaited_once_with(
-        session_key="test_org/test_proj"
-    )
-
-
-def test_get_long_term_memory_config_not_found(client, mock_memmachine):
-    payload = {
-        "org_id": "test_org",
-        "project_id": "nonexistent",
-    }
-
-    mock_memmachine.get_session.return_value = None
-
-    response = client.post("/api/v2/memory/episodic/long_term/config/get", json=payload)
-    assert response.status_code == 404
-
-
-def test_get_long_term_memory_config_error(client, mock_memmachine):
-    payload = {
-        "org_id": "test_org",
-        "project_id": "test_proj",
-    }
-
-    mock_memmachine.get_session.side_effect = Exception("Database error")
-    response = client.post("/api/v2/memory/episodic/long_term/config/get", json=payload)
-    assert response.status_code == 500
-    assert (
-        "Unable to get long-term memory config" in response.json()["detail"]["message"]
-    )
-
-
-def test_configure_long_term_memory(client, mock_memmachine):
-    payload = {
-        "org_id": "test_org",
-        "project_id": "test_proj",
-        "enabled": True,
-    }
-
-    response = client.post("/api/v2/memory/episodic/long_term/config", json=payload)
-    assert response.status_code == 204
-
-    mock_memmachine.update_session_episodic_config.assert_awaited_once()
-    call_args = mock_memmachine.update_session_episodic_config.call_args[1]
-    assert call_args["session_key"] == "test_org/test_proj"
-    assert call_args["long_term_memory_enabled"] is True
-
-
-def test_configure_long_term_memory_not_found(client, mock_memmachine):
-    payload = {
-        "org_id": "test_org",
-        "project_id": "nonexistent",
-        "enabled": False,
-    }
-
-    mock_memmachine.update_session_episodic_config.side_effect = SessionNotFoundError(
-        "test_org/nonexistent"
-    )
-    response = client.post("/api/v2/memory/episodic/long_term/config", json=payload)
-    assert response.status_code == 404
-    assert "not found" in response.json()["detail"]["message"]
-
-
-def test_configure_long_term_memory_error(client, mock_memmachine):
-    payload = {
-        "org_id": "test_org",
-        "project_id": "test_proj",
-        "enabled": False,
-    }
-
-    mock_memmachine.update_session_episodic_config.side_effect = Exception(
-        "Database error"
-    )
-    response = client.post("/api/v2/memory/episodic/long_term/config", json=payload)
-    assert response.status_code == 500
-    assert (
-        "Unable to configure long-term memory" in response.json()["detail"]["message"]
-    )

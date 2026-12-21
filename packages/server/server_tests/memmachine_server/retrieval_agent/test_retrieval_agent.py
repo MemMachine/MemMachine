@@ -107,12 +107,10 @@ class FakeEpisodicMemory(EpisodicMemory):
         episodes = self._episodes_by_query.get(query, [])
         search_limit = limit if limit is not None else len(episodes)
         return EpisodicMemory.QueryResponse(
-            long_term_memory=EpisodicMemory.QueryResponse.LongTermMemoryResponse(
-                episodes=[
-                    EpisodeResponse(score=1.0, **episode.model_dump())
-                    for episode in episodes[:search_limit]
-                ]
-            ),
+            episodes=[
+                EpisodeResponse(score=1.0, **episode.model_dump())
+                for episode in episodes[:search_limit]
+            ],
         )
 
 

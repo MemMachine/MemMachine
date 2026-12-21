@@ -16,7 +16,6 @@ from memmachine_common.api.spec import (
     AddSemanticTagResponse,
     AddSemanticTagSpec,
     ConfigureEpisodicMemorySpec,
-    ConfigureLongTermMemorySpec,
     ConfigureSemanticSetSpec,
     CreateProjectSpec,
     CreateSemanticSetTypeResponse,
@@ -32,7 +31,6 @@ from memmachine_common.api.spec import (
     EpisodicMemoryConfigEntry,
     GetEpisodicMemoryConfigSpec,
     GetFeatureSpec,
-    GetLongTermMemoryConfigSpec,
     GetProjectSpec,
     GetSemanticCategorySetIdsResponse,
     GetSemanticCategorySetIdsSpec,
@@ -51,7 +49,6 @@ from memmachine_common.api.spec import (
     ListSemanticSetTypesResponse,
     ListSemanticSetTypesSpec,
     LivenessResponse,
-    LongTermMemoryConfigEntry,
     ProjectConfig,
     ProjectResponse,
     SearchMemoriesSpec,
@@ -72,7 +69,6 @@ from memmachine_server.common.configuration.episodic_config import (
     DeclarativeLongTermMemoryConf,
     EpisodicMemoryConfPartial,
     EventLongTermMemoryConf,
-    LongTermMemoryConfPartial,
 )
 from memmachine_server.common.errors import (
     ConfigurationError,
@@ -111,17 +107,17 @@ _CONCURRENT_CREATE_OR_DELETE_MESSAGE = (
 router = APIRouter()
 
 
-def _ltm_partial_from_project_config(
+def _episodic_partial_from_project_config(
     config: ProjectConfig,
-) -> LongTermMemoryConfPartial:
-    """Translate a v2 ProjectConfig into a LongTermMemoryConfPartial.
+) -> EpisodicMemoryConfPartial:
+    """Translate a v2 ProjectConfig into an EpisodicMemoryConfPartial.
 
     Backend selection follows the parse-time default: if the client sets
     `backend` explicitly, honor it; otherwise leave it None and let the
     server-side config determine the resolution (declarative for legacy
     configs, event for wizard-generated ones).
     """
-    return LongTermMemoryConfPartial(
+    return EpisodicMemoryConfPartial(
         backend=config.backend,
         embedder=config.embedder or None,
         reranker=config.reranker or None,
@@ -171,8 +167,7 @@ async def create_project(
         project_id=spec.project_id,
     )
     try:
-        ltm_partial = _ltm_partial_from_project_config(spec.config)
-        user_conf = EpisodicMemoryConfPartial(long_term_memory=ltm_partial)
+        user_conf = _episodic_partial_from_project_config(spec.config)
         session = await memmachine.create_session(
             session_key=session_data.session_key,
             description=spec.description,
@@ -966,7 +961,6 @@ async def get_episodic_memory_config(
     conf = session_info.episode_memory_conf
     return EpisodicMemoryConfigEntry(
         enabled=conf.enabled,
-        long_term_memory_enabled=conf.long_term_memory_enabled,
     )
 
 
@@ -986,7 +980,6 @@ async def configure_episodic_memory(
         await memmachine.update_session_episodic_config(
             session_key=session_key,
             enabled=spec.enabled,
-            long_term_memory_enabled=spec.long_term_memory_enabled,
         )
     except SessionNotFoundError as e:
         raise RestError(code=404, message="Project not found", ex=e) from e
@@ -995,58 +988,6 @@ async def configure_episodic_memory(
     except Exception as e:
         raise RestError(
             code=500, message="Unable to configure episodic memory", ex=e
-        ) from e
-
-
-@router.post(
-    "/memory/episodic/long_term/config/get",
-    description=RouterDoc.GET_LONG_TERM_MEMORY_CONFIG,
-    tags=["Episodic Configuration"],
-)
-async def get_long_term_memory_config(
-    spec: GetLongTermMemoryConfigSpec,
-    memmachine: Annotated[MemMachine, Depends(get_memmachine)],
-) -> LongTermMemoryConfigEntry:
-    """Get long-term memory configuration for a project."""
-    session_key = f"{spec.org_id}/{spec.project_id}"
-    try:
-        session_info = await memmachine.get_session(session_key=session_key)
-    except Exception as e:
-        raise RestError(
-            code=500, message="Unable to get long-term memory config", ex=e
-        ) from e
-    if session_info is None:
-        raise RestError(code=404, message="Project not found")
-    conf = session_info.episode_memory_conf
-    return LongTermMemoryConfigEntry(
-        enabled=conf.long_term_memory_enabled,
-    )
-
-
-@router.post(
-    "/memory/episodic/long_term/config",
-    status_code=204,
-    description=RouterDoc.CONFIGURE_LONG_TERM_MEMORY,
-    tags=["Episodic Configuration"],
-)
-async def configure_long_term_memory(
-    spec: ConfigureLongTermMemorySpec,
-    memmachine: Annotated[MemMachine, Depends(get_memmachine)],
-) -> None:
-    """Configure long-term memory for a project."""
-    session_key = f"{spec.org_id}/{spec.project_id}"
-    try:
-        await memmachine.update_session_episodic_config(
-            session_key=session_key,
-            long_term_memory_enabled=spec.enabled,
-        )
-    except SessionNotFoundError as e:
-        raise RestError(code=404, message="Project not found", ex=e) from e
-    except ValueError as e:
-        raise RestError(code=422, message="invalid argument", ex=e) from e
-    except Exception as e:
-        raise RestError(
-            code=500, message="Unable to configure long-term memory", ex=e
         ) from e
 
 

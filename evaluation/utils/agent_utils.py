@@ -422,10 +422,10 @@ async def init_memmachine_params(
 
     Components are resolved from the loaded configuration:
 
-    - Embedder:           ``episodic_memory.long_term_memory.embedder``
+    - Embedder:           ``episodic_memory.embedder``
     - Reranker:           ``retrieval_agent.reranker`` (fallback:
-                          ``episodic_memory.long_term_memory.reranker``)
-    - Vector graph store: ``episodic_memory.long_term_memory.vector_graph_store``
+                          ``episodic_memory.reranker``)
+    - Vector graph store: ``episodic_memory.vector_graph_store``
     - Agent model:        ``retrieval_agent.llm_model``
     - Answer model:       ``retrieval_agent.answer_llm_model`` (falls back to ``llm_model``)
 
@@ -437,37 +437,30 @@ async def init_memmachine_params(
         models were used for each experiment.
     """
     conf = resource_manager.config
-    ltm_conf = conf.episodic_memory.long_term_memory
-    if ltm_conf is None:
+    em_conf = conf.episodic_memory
+    if em_conf.backend not in (None, "declarative"):
         raise ValueError(
-            "episodic_memory.long_term_memory is not configured in configuration.yml"
-        )
-    if ltm_conf.backend != "declarative":
-        raise ValueError(
-            "The evaluation setup supports only the declarative long-term memory "
-            f"backend; configuration.yml selects backend={ltm_conf.backend!r}"
+            "The evaluation setup supports only the declarative episodic memory "
+            f"backend; configuration.yml selects backend={em_conf.backend!r}"
         )
 
-    embedder_id = ltm_conf.embedder
+    embedder_id = em_conf.embedder
     if not embedder_id:
-        raise ValueError(
-            "episodic_memory.long_term_memory.embedder is not set in configuration.yml"
-        )
+        raise ValueError("episodic_memory.embedder is not set in configuration.yml")
     embedder = await resource_manager.get_embedder(embedder_id)
 
-    reranker_id = conf.retrieval_agent.reranker or ltm_conf.reranker
+    reranker_id = conf.retrieval_agent.reranker or em_conf.reranker
     if not reranker_id:
         raise ValueError(
             "Neither retrieval_agent.reranker nor "
-            "episodic_memory.long_term_memory.reranker is set in configuration.yml"
+            "episodic_memory.reranker is set in configuration.yml"
         )
     reranker = await resource_manager.get_reranker(reranker_id)
 
-    vector_graph_store_id = ltm_conf.vector_graph_store
+    vector_graph_store_id = em_conf.vector_graph_store
     if not vector_graph_store_id:
         raise ValueError(
-            "episodic_memory.long_term_memory.vector_graph_store is not set in "
-            "configuration.yml"
+            "episodic_memory.vector_graph_store is not set in configuration.yml"
         )
     vector_graph_store = await resource_manager.get_vector_graph_store(
         vector_graph_store_id
@@ -535,24 +528,20 @@ async def delete_session_episodes(
     resource_manager: ResourceManagerImpl,
     session_id: str,
 ) -> None:
-    """Delete an evaluation session's episodes, as the server deletes a session's long-term storage."""
+    """Delete an evaluation session's episodes, as the server deletes a session's storage."""
     conf = resource_manager.config
-    ltm_conf = conf.episodic_memory.long_term_memory
-    if ltm_conf is None:
+    em_conf = conf.episodic_memory
+    reranker_id = conf.retrieval_agent.reranker or em_conf.reranker
+    if not (em_conf.vector_graph_store and em_conf.embedder and reranker_id):
         raise ValueError(
-            "episodic_memory.long_term_memory is not configured in configuration.yml"
-        )
-    reranker_id = conf.retrieval_agent.reranker or ltm_conf.reranker
-    if not (ltm_conf.vector_graph_store and ltm_conf.embedder and reranker_id):
-        raise ValueError(
-            "episodic_memory.long_term_memory needs a vector_graph_store, an "
+            "episodic_memory needs a vector_graph_store, an "
             "embedder, and a reranker in configuration.yml"
         )
     await delete_long_term_memory_storage(
         DeclarativeLongTermMemoryConf(
             session_id=session_id,
-            vector_graph_store=ltm_conf.vector_graph_store,
-            embedder=ltm_conf.embedder,
+            vector_graph_store=em_conf.vector_graph_store,
+            embedder=em_conf.embedder,
             reranker=reranker_id,
         ),
         resource_manager,

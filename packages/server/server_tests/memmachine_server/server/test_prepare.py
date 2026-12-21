@@ -22,12 +22,11 @@ logging:
 episode_store:
   database: local_sql
 episodic_memory:
-  long_term_memory:
-    backend: event
-    embedder: openai_embedder
-    vector_store: local_vectors
-    segment_store: local_sql
-    partition_registry: local_sql
+  backend: event
+  embedder: openai_embedder
+  vector_store: local_vectors
+  segment_store: local_sql
+  partition_registry: local_sql
 session_manager:
   database: session_sql
 semantic_memory:

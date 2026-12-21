@@ -30,7 +30,7 @@ def _get_episodic_episodes(results: SearchResult) -> list[Any]:
     episodic = results.content.episodic_memory
     if episodic is None:
         return []
-    return episodic.long_term_memory.episodes
+    return episodic.episodes
 
 
 def check_server_available():
@@ -1518,11 +1518,9 @@ class TestMemMachineIntegration:
         config = memory.get_episodic_memory_config()
         assert config is not None
         assert isinstance(config.enabled, bool)
-        assert isinstance(config.long_term_memory_enabled, bool)
 
-        # Remember original values
+        # Remember original value
         original_enabled = config.enabled
-        original_ltm = config.long_term_memory_enabled
 
         # Step 2: Disable episodic memory
         result = memory.configure_episodic_memory(enabled=False)
@@ -1532,22 +1530,8 @@ class TestMemMachineIntegration:
         config = memory.get_episodic_memory_config()
         assert config.enabled is False
 
-        # Step 4: Disable long-term memory only
-        result = memory.configure_episodic_memory(
-            enabled=True,
-            long_term_memory_enabled=False,
-        )
-        assert result is True
-
-        config = memory.get_episodic_memory_config()
-        assert config.enabled is True
-        assert config.long_term_memory_enabled is False
-
-        # Step 5: Restore original config
-        memory.configure_episodic_memory(
-            enabled=original_enabled,
-            long_term_memory_enabled=original_ltm,
-        )
+        # Step 4: Restore original config
+        memory.configure_episodic_memory(enabled=original_enabled)
 
 
 @pytest.mark.integration
@@ -1601,12 +1585,12 @@ class TestMemMachineToolsIntegration:
         # Should have found something in episodic or semantic memory
         episodic = results.get("episodic_memory")
         semantic = results.get("semantic_memory", [])
-        long_term_memory = episodic.get("long_term_memory", {}).get("episodes", [])
-        has_episodic = len(long_term_memory) > 0
+        episodes = episodic.get("episodes", [])
+        has_episodic = len(episodes) > 0
         assert has_episodic or len(semantic) > 0
         # check that at least one result is relevant
         found_relevant = False
-        for episode in long_term_memory:
+        for episode in episodes:
             if "hiking" in episode.get("content", "").lower():
                 found_relevant = True
                 break
@@ -1664,62 +1648,6 @@ class TestConfigIntegration:
         assert hasattr(result, "language_models")
         assert hasattr(result, "rerankers")
         assert hasattr(result, "databases")
-
-    def test_get_long_term_memory_config(self, config):
-        """Test getting long-term memory configuration."""
-        result = config.get_long_term_memory_config()
-
-        from memmachine_common.api.config_spec import (
-            LongTermMemoryConfigResponse,
-        )
-
-        assert isinstance(result, LongTermMemoryConfigResponse)
-        assert hasattr(result, "embedder")
-        assert hasattr(result, "reranker")
-        assert hasattr(result, "vector_graph_store")
-        assert hasattr(result, "enabled")
-        assert isinstance(result.enabled, bool)
-
-    def test_update_long_term_memory_config(self, config):
-        """Test updating long-term memory configuration."""
-        # First get current config to restore later
-        original = config.get_long_term_memory_config()
-
-        # Update with enabled flag change
-        result = config.update_long_term_memory_config(
-            enabled=not original.enabled,
-        )
-
-        from memmachine_common.api.config_spec import UpdateMemoryConfigResponse
-
-        assert isinstance(result, UpdateMemoryConfigResponse)
-        assert result.success is True
-
-        # Verify the change
-        updated = config.get_long_term_memory_config()
-        assert updated.enabled != original.enabled
-
-        # Restore original
-        config.update_long_term_memory_config(enabled=original.enabled)
-
-    def test_config_get_and_update_roundtrip(self, config):
-        """Test complete roundtrip: get config, update, verify, restore."""
-        # Get original config
-        original_ltm = config.get_long_term_memory_config()
-
-        # Update
-        config.update_long_term_memory_config(enabled=not original_ltm.enabled)
-
-        # Verify change
-        updated_ltm = config.get_long_term_memory_config()
-        assert updated_ltm.enabled != original_ltm.enabled
-
-        # Restore original
-        config.update_long_term_memory_config(enabled=original_ltm.enabled)
-
-        # Verify restoration
-        restored_ltm = config.get_long_term_memory_config()
-        assert restored_ltm.enabled == original_ltm.enabled
 
     def test_get_semantic_memory_config(self, config):
         """Test getting semantic memory configuration."""
@@ -1786,11 +1714,11 @@ class TestConfigIntegration:
         )
 
         assert isinstance(result, EpisodicMemoryConfigResponse)
-        assert hasattr(result, "long_term_memory")
         assert hasattr(result, "enabled")
         assert isinstance(result.enabled, bool)
-        # Check nested structures
-        assert hasattr(result.long_term_memory, "embedder")
+        assert hasattr(result, "embedder")
+        assert hasattr(result, "reranker")
+        assert hasattr(result, "vector_graph_store")
 
     def test_update_episodic_memory_config(self, config):
         """Test updating episodic memory configuration."""

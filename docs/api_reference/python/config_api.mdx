@@ -21,32 +21,30 @@ print(config["episodic_memory"]["enabled"])
 
 These methods allow you to modify how memory behaves without restarting the server. Only the fields you provide will be updated.
 
-### `update_episodic`
+### `update_episodic_memory_config`
 
-Configures the behavior of the episodic memory stream.
-
-| **Parameter** | **Type** | **Description**                                              |
-| ------------- | -------- | ------------------------------------------------------------ |
-| `enabled`     | `bool`   | Master toggle for all episodic operations.                   |
-| `long_term`   | `bool`   | Enable/disable vector-based retrieval for episodic memories. |
-
-### `update_long_term`
-
-Updates the infrastructure used for long-term storage.
+Configures the behavior and storage backend of episodic memory.
 
 ```python
-client.config.update_long_term(
-    vector_store="chroma",
+client.config().update_episodic_memory_config(
+    enabled=True,
+    backend="event",
+    vector_store="event_vector_store",
+    segment_store="profile_storage",
     embedder="openai-small",
-    reranker="cohere-v3"
+    reranker="cohere-v3",
 )
 ```
 
-| **Parameter**  | **Type** | **Description**                                              |
-| -------------- | -------- | ------------------------------------------------------------ |
-| `vector_store` | `str`    | The name of the configured vector store resource.            |
-| `embedder`     | `str`    | The name of the configured embedder resource.                |
-| `reranker`     | `str`    | (Optional) The name of a reranker for high-precision search. |
+| **Parameter**        | **Type** | **Description**                                              |
+| -------------------- | -------- | ------------------------------------------------------------ |
+| `enabled`            | `bool`   | Master toggle for all episodic operations.                   |
+| `backend`            | `str`    | Backend type: `"declarative"` or `"event"`.                  |
+| `embedder`           | `str`    | The name of the configured embedder resource.                |
+| `reranker`           | `str`    | (Optional) The name of a reranker for high-precision search. |
+| `vector_graph_store` | `str`    | Vector graph store resource ID (`declarative` backend only). |
+| `vector_store`       | `str`    | VectorStore resource ID (`event` backend only).              |
+| `segment_store`      | `str`    | SQL database resource ID for segments (`event` backend only).|
 
 ------
 
@@ -66,7 +64,7 @@ client.config.add_embedder(
 
 ### `add_language_model`
 
-Registers a new LLM provider for summarization and semantic extraction.
+Registers a new LLM provider for semantic extraction and retrieval-agent usage.
 
 | **Parameter** | **Type** | **Description**                                |
 | ------------- | -------- | ---------------------------------------------- |

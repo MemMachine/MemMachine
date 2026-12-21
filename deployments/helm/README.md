@@ -126,14 +126,13 @@ episode_store:
   database: db_postgres            # references resources.databases.db_postgres
 
 episodic_memory:
-  long_term_memory:
-    embedder: default_embedder     # references resources.embedders.default_embedder
-    reranker: my_reranker_id       # references resources.rerankers.my_reranker_id
-    backend: event                 # the default; backend: declarative instead
-                                   # wires vector_graph_store: db_neo4j
-    vector_store: event_vector_store  # references resources.databases.event_vector_store
-    segment_store: db_postgres     # references resources.databases.db_postgres
-    partition_registry: db_postgres  # references resources.databases.db_postgres
+  embedder: default_embedder     # references resources.embedders.default_embedder
+  reranker: my_reranker_id       # references resources.rerankers.my_reranker_id
+  backend: event                 # the default; backend: declarative instead
+                                 # wires vector_graph_store: db_neo4j
+  vector_store: event_vector_store  # references resources.databases.event_vector_store
+  segment_store: db_postgres     # references resources.databases.db_postgres
+  partition_registry: db_postgres  # references resources.databases.db_postgres
 
 semantic_memory:
   llm_model: default_model
@@ -225,16 +224,16 @@ A new deployment needs none of this.
 ### Choosing the long-term memory backend
 
 The two vector stores are alternatives, not peers, and the server config treats
-them as a discriminated union — exactly one applies. `episodicMemory.longTermMemory.backend`
+them as a discriminated union — exactly one applies. `episodicMemory.backend`
 picks which, and the chart deploys only the store that choice needs:
 
-| `backend`     | Store deployed | `long_term_memory` wiring                            |
+| `backend`     | Store deployed | `episodic_memory` wiring                             |
 |---------------|----------------|------------------------------------------------------|
 | `event` (default) | Qdrant     | `vector_store: event_vector_store`, `segment_store: db_postgres`, `partition_registry: db_postgres` |
 | `declarative` | Neo4j          | `vector_graph_store: db_neo4j`                        |
 
 ```bash
-helm upgrade --install memmachine . --set episodicMemory.longTermMemory.backend=declarative
+helm upgrade --install memmachine . --set episodicMemory.backend=declarative
 ```
 
 Any other value fails the render with an error naming the two accepted values.
@@ -246,7 +245,7 @@ Any other value fails the render with an error naming the two accepted values.
 > backend when upgrading:
 >
 > ```bash
-> helm upgrade memmachine . --set episodicMemory.longTermMemory.backend=declarative
+> helm upgrade memmachine . --set episodicMemory.backend=declarative
 > ```
 
 The unused store's Deployment, Service and PVC are skipped even if its `enabled`
@@ -256,8 +255,8 @@ host — and only apply to whichever store the backend actually uses.
 
 ### Qdrant (`qdrant.*`)
 
-Vector store for the event-backed long-term memory. Wire it via
-`episodic_memory.long_term_memory.vector_store: event_vector_store`.
+Vector store for the event-backed episodic memory. Wire it via
+`episodic_memory.vector_store: event_vector_store`.
 
 | Key                    | Default                | Description |
 |------------------------|------------------------|-------------|
@@ -608,7 +607,7 @@ The in-cluster Qdrant Deployment, Service, and PVC are not created. MemMachine c
 ```bash
 helm upgrade --install memmachine . \
   --namespace memmachine --create-namespace \
-  --set episodicMemory.longTermMemory.backend=declarative \
+  --set episodicMemory.backend=declarative \
   --set neo4j.enabled=false \
   --set neo4j.host=my-neo4j.example.com \
   --set neo4j.port=7687

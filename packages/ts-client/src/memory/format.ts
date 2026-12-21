@@ -124,7 +124,7 @@ export function formatSearchResult(result: SearchMemoriesResult): string {
   const sections: string[] = []
 
   if (result.content.episodic_memory) {
-    const episodes = result.content.episodic_memory.long_term_memory.episodes
+    const episodes = result.content.episodic_memory.episodes
     if (episodes.length > 0) {
       sections.push(`[Episodic Memory]\n${formatEpisodes(episodes)}`)
     }

@@ -80,7 +80,7 @@ class MemMachineAgent(AgentToolBase):
                     episode_type=episode.episode_type or EpisodeType.MESSAGE,
                     metadata=episode.metadata,
                 )
-                for episode in query_response.long_term_memory.episodes
+                for episode in query_response.episodes
             ]
 
         perf_metrics["memory_search_called"] += 1

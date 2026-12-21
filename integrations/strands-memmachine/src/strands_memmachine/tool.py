@@ -502,7 +502,7 @@ def _extract_items_from_node(data: Any) -> List[Dict]:
     Handles the following response structures:
     - Direct list: [{"uid": "..."}, ...]
     - Dict with a known list key: {"episodes": [...]} or {"memories": [...]}
-    - Nested dict one level deep: {"long_term_memory": {"episodes": [...]}}
+    - Nested dict one level deep: {"section": {"episodes": [...]}}
 
     Args:
         data: The data node to extract items from.

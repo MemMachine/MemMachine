@@ -16,7 +16,7 @@ async def episodic_memory_params_from_config(
 ) -> EpisodicMemoryParams:
     """Create EpisodicMemoryParams from configuration and resource manager."""
     long_term_memory: LongTermMemory | None = None
-    if config.long_term_memory and config.long_term_memory_enabled:
+    if config.long_term_memory and config.enabled:
         long_term_memory = await long_term_memory_from_config(
             config.long_term_memory,
             resource_manager,

@@ -147,9 +147,7 @@ class SpecDoc:
 
     FEATURE_LOAD_CITATIONS = "Whether to load referenced episode IDs."
 
-    EPISODIC_LONG_EPISODES = "Matched long-term episodic entries."
-
-    EPISODIC_LONG_TERM = "Long-term episodic search results."
+    EPISODIC_EPISODES = "Matched episodic entries."
 
     SEARCH_EPISODIC_MEMORY = "Episodic memory search results."
 
@@ -215,7 +213,7 @@ class SpecDoc:
 
     EXPAND_CONTEXT = """
     The number of additional episodes to include around each matched
-    episode from long term memory for better context.
+    episode for better context.
     """
 
     SCORE_THRESHOLD = """
@@ -441,27 +439,20 @@ class SpecDoc:
 
     # --- Memory Configuration Update Fields ---
 
-    LTM_EMBEDDER = """
-    The ID of the embedder resource to use for long-term memory.
+    EPISODIC_EMBEDDER = """
+    The ID of the embedder resource to use for episodic memory.
     Must reference an embedder configured in the resources section."""
 
-    LTM_RERANKER = """
-    The ID of the reranker resource to use for long-term memory search.
+    EPISODIC_RERANKER = """
+    The ID of the reranker resource to use for episodic memory search.
     Must reference a reranker configured in the resources section."""
 
-    LTM_VECTOR_GRAPH_STORE = """
-    The ID of the vector graph store (database) for storing long-term memories.
+    EPISODIC_VECTOR_GRAPH_STORE = """
+    The ID of the vector graph store (database) for storing episodic memories.
     Must reference a database configured in the resources section."""
 
-    EPISODIC_LTM_UPDATE = """
-    Partial update for long-term memory settings. Only supplied fields
-    are updated; omitted fields remain unchanged."""
-
-    EPISODIC_LTM_ENABLED = """
-    Whether long-term episodic memory is enabled."""
-
     EPISODIC_ENABLED = """
-    Whether episodic memory as a whole is enabled."""
+    Whether episodic memory is enabled."""
 
     SEMANTIC_ENABLED = """
     Whether semantic memory is enabled. When set to true, the required
@@ -513,20 +504,14 @@ class SpecDoc:
 
     # --- Memory Configuration Response Fields ---
 
-    LTM_CONFIG = """
-    Current long-term memory configuration."""
+    EPISODIC_CONFIG_EMBEDDER = """
+    ID of the embedder resource used for episodic memory."""
 
-    LTM_CONFIG_EMBEDDER = """
-    ID of the embedder resource used for long-term memory."""
+    EPISODIC_CONFIG_RERANKER = """
+    ID of the reranker resource used for episodic memory search."""
 
-    LTM_CONFIG_RERANKER = """
-    ID of the reranker resource used for long-term memory search."""
-
-    LTM_CONFIG_VECTOR_GRAPH_STORE = """
-    ID of the vector graph store (database) for storing long-term memories."""
-
-    LTM_CONFIG_ENABLED = """
-    Whether long-term memory is enabled."""
+    EPISODIC_CONFIG_VECTOR_GRAPH_STORE = """
+    ID of the vector graph store (database) for storing episodic memories."""
 
     EPISODIC_MEMORY_CONFIG = """
     Current episodic memory configuration."""
@@ -675,9 +660,9 @@ class RouterDoc:
 
     Each project acts as an isolated memory namespace. All memories (episodes)
     inserted into a project belong exclusively to that project. Queries,
-    listings, and any background operations such as memory summarization or
-    knowledge extraction only access data within the same project. No
-    cross-project memory access is allowed.
+    listings, and any background operations such as knowledge extraction only
+    access data within the same project. No cross-project memory access is
+    allowed.
 
     If a project with the same ID already exists within the organization
     with the same configuration, the request succeeds and returns the
@@ -698,7 +683,7 @@ class RouterDoc:
     Each project acts as an isolated memory namespace. Queries and operations
     only access memories (episodes) stored within this project. No data from
     other projects is visible or included in any background processing, such as
-    memory summarization or knowledge extraction.
+    knowledge extraction.
 
     The response includes the project's description and effective configuration,
     and whether the project is live. A project whose creation has not completed
@@ -730,9 +715,8 @@ class RouterDoc:
 
     Projects are isolated memory namespaces. Memories (episodes) belong
     exclusively to their project. All project operations, including queries and
-    any background processes (e.g., memory summarization or knowledge
-    extraction), only operate within the project's own data. No cross-project
-    access is allowed.
+    any background processes (e.g., knowledge extraction), only operate within
+    the project's own data. No cross-project access is allowed.
     """
 
     DELETE_PROJECT = """
@@ -840,9 +824,9 @@ class RouterDoc:
     seconds. Each store is required or optional. A required store is one a
     default add or search, which names no memory types, on a new project
     reaches: the session and episode store databases, the stores of the
-    deployment's long-term memory backend while episodic memory and
-    long-term memory are enabled, and semantic memory's storage and config
-    database while semantic memory is enabled. Every other checked store is
+    deployment's episodic memory backend while episodic memory is enabled,
+    and semantic memory's storage and config database while semantic memory
+    is enabled. Every other checked store is
     optional: the other backend's stores, the stores of a disabled section,
     and a store the server holds a connection to that the configuration does
     not name. Every replica shares these stores, so failing readiness on a
@@ -1057,13 +1041,11 @@ class RouterDoc:
     2. Call this endpoint to point the memory configuration at the new resource
     3. The configuration is persisted to the configuration file
 
-    **Example - update episodic long-term memory to use a new embedder:**
+    **Example - update episodic memory to use a new embedder:**
     ```json
     {
       "episodic_memory": {
-        "long_term_memory": {
-          "embedder": "my-new-embedder"
-        }
+        "embedder": "my-new-embedder"
       }
     }
     ```
@@ -1126,46 +1108,28 @@ class RouterDoc:
     Returns 404 if the feature does not exist.
     """
 
-    UPDATE_LTM_CONFIG = """
-    Update long-term memory configuration.
-
-    This endpoint updates the long-term memory configuration at runtime.
-    Only the fields you supply are modified; omitted fields retain their
-    current values.
-
-    The configuration includes:
-    - embedder: The embedder resource to use for creating embeddings
-    - reranker: The reranker resource to use for search result reranking
-    - vector_graph_store: The database for storing long-term memories
-    - enabled: Whether long-term memory is enabled
-    """
-
     GET_EPISODIC_CONFIG = """
     Get episodic memory configuration.
 
-    Returns the current episodic memory configuration including long-term
-    memory settings and the overall enabled status.
+    Returns the current episodic memory configuration including backend,
+    embedder, reranker, store settings, and enabled status.
     """
 
     UPDATE_EPISODIC_CONFIG = """
     Update episodic memory configuration.
 
-    This endpoint updates the episodic memory configuration at runtime,
-    including long-term memory settings.
+    This endpoint updates the episodic memory configuration at runtime.
     Only the fields you supply are modified; omitted fields retain their
     current values.
 
     The configuration includes:
-    - long_term_memory: Long-term memory settings (embedder, reranker, vector_graph_store)
-    - long_term_memory_enabled: Whether long-term memory is enabled
-    - enabled: Whether episodic memory is enabled overall
-    """
-
-    GET_LTM_CONFIG = """
-    Get long-term memory configuration.
-
-    Returns the current long-term memory configuration including embedder,
-    reranker, vector graph store, and enabled status.
+    - backend: Episodic memory backend ('declarative' or 'event')
+    - embedder: The embedder resource to use for creating embeddings
+    - reranker: The reranker resource to use for search result reranking
+    - vector_graph_store: The database for storing episodic memories (declarative backend)
+    - vector_store: The VectorStore resource ID (event backend)
+    - segment_store: The SQL engine resource ID for segment storage (event backend)
+    - enabled: Whether episodic memory is enabled
     """
 
     GET_SEMANTIC_CONFIG = """
@@ -1344,9 +1308,7 @@ class RouterDoc:
     GET_EPISODIC_MEMORY_CONFIG = """
     Get episodic memory configuration for a project.
 
-    Returns the current episodic memory configuration for the specified
-    project, including whether episodic memory and long-term memory are
-    enabled.
+    Returns whether episodic memory is enabled for the specified project.
 
     Returns 404 if the project does not exist.
     """
@@ -1354,36 +1316,14 @@ class RouterDoc:
     CONFIGURE_EPISODIC_MEMORY = """
     Configure episodic memory for a project.
 
-    Allows enabling or disabling episodic memory components for a specific
-    project session. You can independently control:
+    Allows enabling or disabling episodic memory for a specific project
+    session.
 
-    - **enabled**: Master switch for all episodic memory. When disabled,
+    - **enabled**: Master switch for episodic memory. When disabled,
       no episodic memories will be stored or retrieved.
-    - **long_term_memory_enabled**: Controls long-term memory storage.
-      Long-term memory provides persistent storage and vector search
-      capabilities.
 
     Only provided (non-null) values are updated. Fields not specified
     in the request retain their current values.
-
-    Returns 404 if the project does not exist.
-    """
-
-    GET_LONG_TERM_MEMORY_CONFIG = """
-    Get long-term memory configuration for a project.
-
-    Returns whether long-term episodic memory is enabled for the specified
-    project.
-
-    Returns 404 if the project does not exist.
-    """
-
-    CONFIGURE_LONG_TERM_MEMORY = """
-    Configure long-term memory for a project.
-
-    Allows enabling or disabling long-term episodic memory for a specific
-    project session. Long-term memory provides persistent storage and
-    vector search capabilities.
 
     Returns 404 if the project does not exist.
     """

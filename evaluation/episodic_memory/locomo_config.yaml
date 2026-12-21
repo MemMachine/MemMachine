@@ -6,10 +6,9 @@ episode_store:
   database: db_sqlite
 
 episodic_memory:
-  long_term_memory:
-    embedder: my_embedder_id
-    reranker: my_reranker_id
-    vector_graph_store: my_storage_id
+  embedder: my_embedder_id
+  reranker: my_reranker_id
+  vector_graph_store: my_storage_id
 
 semantic_memory:
   enabled: false

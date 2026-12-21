@@ -47,11 +47,10 @@ from memmachine_server.common.configuration.database_conf import (
 )
 from memmachine_server.common.configuration.episodic_config import (
     EpisodicMemoryConfPartial,
-    LongTermMemoryConfPartial,
 )
 from memmachine_server.common.configuration.reranker_conf import RerankersConf
 from memmachine_server.common.episode_store import EpisodeEntry
-from memmachine_server.common.errors import ConfigurationError, ResourceNotReadyError
+from memmachine_server.common.errors import ResourceNotReadyError
 from memmachine_server.common.language_model import LanguageModel
 from memmachine_server.common.resource_manager import semantic_manager
 from memmachine_server.common.resource_manager.resource_manager import (
@@ -146,18 +145,18 @@ def _configuration(
     tmp_path: Path,
     *,
     backend: Literal["declarative", "event"] | None,
-    long_term_memory_enabled: bool | None,
     semantic_enabled: bool,
     storage_backend: SemanticMemoryStorageBackend = SemanticMemoryStorageBackend.AUTO,
     episodic_enabled: bool | None = True,
     unset: frozenset[str] = frozenset(),
 ) -> Configuration:
     """
-    A deployment that names both long-term backends' stores and one semantic storage.
+    A deployment that names both episodic backends' stores and one semantic storage.
 
-    The long-term memory fields `unset` names are left unset.
+    The episodic memory fields `unset` names are left unset.
     """
-    long_term_memory: dict[str, Any] = {
+    episodic_fields: dict[str, Any] = {
+        "enabled": episodic_enabled,
         "backend": backend,
         "embedder": "embedder",
         "reranker": "identity",
@@ -167,7 +166,7 @@ def _configuration(
         "partition_registry": "db_registry",
     }
     for field in unset:
-        long_term_memory[field] = None
+        episodic_fields[field] = None
     semantic_storage: dict[str, Any] = {
         SemanticMemoryStorageBackend.AUTO: {"database": "db_semantic"},
         SemanticMemoryStorageBackend.PGVECTOR: {"database": "db_semantic"},
@@ -187,11 +186,7 @@ def _configuration(
     assert semantic_memory.enabled
     semantic_memory.enabled = semantic_enabled
     return Configuration(
-        episodic_memory=EpisodicMemoryConfPartial(
-            enabled=episodic_enabled,
-            long_term_memory_enabled=long_term_memory_enabled,
-            long_term_memory=LongTermMemoryConfPartial(**long_term_memory),
-        ),
+        episodic_memory=EpisodicMemoryConfPartial(**episodic_fields),
         semantic_memory=semantic_memory,
         logging=LogConf(),
         session_manager=SessionManagerConf(database="db_sessions"),
@@ -379,21 +374,18 @@ async def _prepare(configuration: Configuration) -> None:
 
 def _permutations() -> Iterable[Any]:
     for backend in ("declarative", "event"):
-        for long_term_memory_enabled in (True, False):
-            for semantic_enabled in (True, False):
-                for storage_backend in SemanticMemoryStorageBackend:
-                    yield pytest.param(
-                        backend,
-                        long_term_memory_enabled,
-                        semantic_enabled,
-                        storage_backend,
-                        id=(
-                            f"{backend}"
-                            f"-ltm_{'on' if long_term_memory_enabled else 'off'}"
-                            f"-semantic_{'on' if semantic_enabled else 'off'}"
-                            f"-{storage_backend.value}"
-                        ),
-                    )
+        for semantic_enabled in (True, False):
+            for storage_backend in SemanticMemoryStorageBackend:
+                yield pytest.param(
+                    backend,
+                    semantic_enabled,
+                    storage_backend,
+                    id=(
+                        f"{backend}"
+                        f"-semantic_{'on' if semantic_enabled else 'off'}"
+                        f"-{storage_backend.value}"
+                    ),
+                )
 
 
 @pytest.fixture
@@ -414,20 +406,18 @@ def local_semantic_storage(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("local_semantic_storage")
 @pytest.mark.parametrize(
-    ("backend", "long_term_memory_enabled", "semantic_enabled", "storage_backend"),
+    ("backend", "semantic_enabled", "storage_backend"),
     list(_permutations()),
 )
 async def test_default_requests_on_a_new_project_reach_exactly_the_required_stores(
     tmp_path,
     backend,
-    long_term_memory_enabled,
     semantic_enabled,
     storage_backend,
 ):
     configuration = _configuration(
         tmp_path,
         backend=backend,
-        long_term_memory_enabled=long_term_memory_enabled,
         semantic_enabled=semantic_enabled,
         storage_backend=storage_backend,
     )
@@ -457,87 +447,61 @@ _SEMANTIC = {"db_semantic", "db_semantic_config"}
 @pytest.mark.parametrize(
     ("settings", "required_ids", "refusal"),
     [
-        # An unset `long_term_memory_enabled` is on, as a new project's merge
-        # resolves it.
-        pytest.param(
-            {"backend": "declarative", "long_term_memory_enabled": None},
-            _ALWAYS | _DECLARATIVE | _EVENT,
-            None,
-            id="long_term_memory_enabled_unset-declarative",
-        ),
-        pytest.param(
-            {"backend": "event", "long_term_memory_enabled": None},
-            _ALWAYS | _EVENT,
-            None,
-            id="long_term_memory_enabled_unset-event",
-        ),
         # An unset backend is declarative.
         pytest.param(
-            {"backend": None, "long_term_memory_enabled": True},
+            {"backend": None},
             _ALWAYS | _DECLARATIVE | _EVENT,
             None,
             id="backend_unset",
         ),
-        pytest.param(
-            {"backend": None, "long_term_memory_enabled": None},
-            _ALWAYS | _DECLARATIVE | _EVENT,
-            None,
-            id="backend_and_long_term_memory_enabled_unset",
-        ),
-        # The event backend needs no reranker, so resolution leaves its
-        # long-term memory on.
+        # The event backend needs no reranker, so resolution leaves
+        # episodic memory on.
         pytest.param(
             {
                 "backend": "event",
-                "long_term_memory_enabled": None,
                 "unset": frozenset({"reranker"}),
             },
             _ALWAYS | _EVENT,
             None,
             id="event-no_reranker",
         ),
-        # Resolution turns long-term memory off when the declarative backend
+        # Resolution turns episodic memory off when the declarative backend
         # has no embedder or reranker, or the event backend no embedder or one
-        # of its stores. Every episodic request is then refused, because a
-        # new project's long-term memory configuration cannot be built.
+        # of its stores. Every episodic request is then refused.
         pytest.param(
             {
                 "backend": "declarative",
-                "long_term_memory_enabled": None,
                 "unset": frozenset({"embedder"}),
             },
             _ALWAYS,
-            ConfigurationError,
+            ResourceNotReadyError,
             id="declarative-no_embedder",
         ),
         pytest.param(
             {
                 "backend": "declarative",
-                "long_term_memory_enabled": None,
                 "unset": frozenset({"reranker"}),
             },
             _ALWAYS | _EVENT,
-            ConfigurationError,
+            ResourceNotReadyError,
             id="declarative-no_reranker",
         ),
         pytest.param(
             {
                 "backend": "event",
-                "long_term_memory_enabled": None,
                 "unset": frozenset({"embedder"}),
             },
             _ALWAYS,
-            ConfigurationError,
+            ResourceNotReadyError,
             id="event-no_embedder",
         ),
         pytest.param(
             {
                 "backend": "event",
-                "long_term_memory_enabled": None,
                 "unset": frozenset({"segment_store"}),
             },
             _ALWAYS,
-            ConfigurationError,
+            ResourceNotReadyError,
             id="event-no_segment_store",
         ),
         # Episodic memory refuses every request while `enabled` is false or
@@ -545,7 +509,6 @@ _SEMANTIC = {"db_semantic", "db_semantic_config"}
         pytest.param(
             {
                 "backend": "event",
-                "long_term_memory_enabled": None,
                 "episodic_enabled": False,
             },
             _ALWAYS | _EVENT,
@@ -555,7 +518,6 @@ _SEMANTIC = {"db_semantic", "db_semantic_config"}
         pytest.param(
             {
                 "backend": "event",
-                "long_term_memory_enabled": None,
                 "episodic_enabled": None,
             },
             _ALWAYS | _EVENT,
@@ -568,7 +530,6 @@ _SEMANTIC = {"db_semantic", "db_semantic_config"}
         pytest.param(
             {
                 "backend": "event",
-                "long_term_memory_enabled": None,
                 "episodic_enabled": False,
                 "semantic_enabled": True,
             },
@@ -579,7 +540,6 @@ _SEMANTIC = {"db_semantic", "db_semantic_config"}
         pytest.param(
             {
                 "backend": "event",
-                "long_term_memory_enabled": None,
                 "episodic_enabled": None,
                 "semantic_enabled": True,
             },

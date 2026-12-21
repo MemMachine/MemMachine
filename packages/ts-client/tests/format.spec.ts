@@ -171,7 +171,7 @@ describe('formatSearchResult', () => {
       status: 0,
       content: {
         episodic_memory: {
-          long_term_memory: { episodes: [] }
+          episodes: []
         },
         semantic_memory: []
       }
@@ -184,19 +184,17 @@ describe('formatSearchResult', () => {
       status: 0,
       content: {
         episodic_memory: {
-          long_term_memory: {
-            episodes: [
-              {
-                uid: '1',
-                score: 0.9,
-                content: 'Hello',
-                created_at: '2024-01-01T12:00:00.000Z',
-                producer_id: 'user_1',
-                producer_role: 'user',
-                episode_type: 'message'
-              }
-            ]
-          }
+          episodes: [
+            {
+              uid: '1',
+              score: 0.9,
+              content: 'Hello',
+              created_at: '2024-01-01T12:00:00.000Z',
+              producer_id: 'user_1',
+              producer_role: 'user',
+              episode_type: 'message'
+            }
+          ]
         },
         semantic_memory: []
       }
@@ -213,7 +211,7 @@ describe('formatSearchResult', () => {
       status: 0,
       content: {
         episodic_memory: {
-          long_term_memory: { episodes: [] }
+          episodes: []
         },
         semantic_memory: [
           {
@@ -279,19 +277,17 @@ describe('formatSearchResult', () => {
       status: 0,
       content: {
         episodic_memory: {
-          long_term_memory: {
-            episodes: [
-              {
-                uid: '1',
-                score: 0.9,
-                content: 'Hello',
-                created_at: '2024-01-01T12:00:00.000Z',
-                producer_id: 'user_1',
-                producer_role: 'user',
-                episode_type: 'message'
-              }
-            ]
-          }
+          episodes: [
+            {
+              uid: '1',
+              score: 0.9,
+              content: 'Hello',
+              created_at: '2024-01-01T12:00:00.000Z',
+              producer_id: 'user_1',
+              producer_role: 'user',
+              episode_type: 'message'
+            }
+          ]
         }
       }
     }
@@ -305,19 +301,17 @@ describe('formatSearchResult', () => {
       status: 0,
       content: {
         episodic_memory: {
-          long_term_memory: {
-            episodes: [
-              {
-                uid: '1',
-                score: 0.9,
-                content: 'I like pizza',
-                created_at: '2024-01-01T12:00:00.000Z',
-                producer_id: 'user_1',
-                producer_role: 'user',
-                episode_type: 'message'
-              }
-            ]
-          }
+          episodes: [
+            {
+              uid: '1',
+              score: 0.9,
+              content: 'I like pizza',
+              created_at: '2024-01-01T12:00:00.000Z',
+              producer_id: 'user_1',
+              producer_role: 'user',
+              episode_type: 'message'
+            }
+          ]
         },
         semantic_memory: [
           {

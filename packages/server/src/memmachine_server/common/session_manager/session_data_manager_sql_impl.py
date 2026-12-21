@@ -373,7 +373,6 @@ class SessionDataManagerSQL(SessionDataManager):
         self,
         session_key: str,
         enabled: bool | None = None,
-        long_term_memory_enabled: bool | None = None,
     ) -> None:
         """Update episodic memory configuration flags for a session."""
         async with write_session(self._async_session) as dbsession:
@@ -394,8 +393,6 @@ class SessionDataManagerSQL(SessionDataManager):
 
             if enabled is not None:
                 param_data["enabled"] = enabled
-            if long_term_memory_enabled is not None:
-                param_data["long_term_memory_enabled"] = long_term_memory_enabled
 
             # Update the session
             update_stmt = (

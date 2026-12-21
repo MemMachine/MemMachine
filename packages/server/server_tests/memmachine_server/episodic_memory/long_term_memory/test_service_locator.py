@@ -11,7 +11,6 @@ from memmachine_server.common.configuration.episodic_config import (
     DeclarativeLongTermMemoryConf,
     EpisodicMemoryConfPartial,
     EventLongTermMemoryConf,
-    LongTermMemoryConfPartial,
 )
 from memmachine_server.common.data_types import SimilarityMetric
 from memmachine_server.common.embedder import Embedder
@@ -85,7 +84,7 @@ async def test_every_backend_and_embedder_name_the_one_event_store():
     names = set()
     for vector_store, embedder_id in (("vs_a", "e"), ("vs_b", "e"), ("vs_a", "f")):
         resource_manager = _deployment_resource_manager(
-            LongTermMemoryConfPartial(
+            EpisodicMemoryConfPartial(
                 backend="event",
                 vector_store=vector_store,
                 segment_store="ss",
@@ -102,7 +101,7 @@ async def test_every_backend_and_embedder_name_the_one_event_store():
 
 
 def _deployment_resource_manager(
-    deployment: LongTermMemoryConfPartial | None,
+    deployment: EpisodicMemoryConfPartial | None,
 ) -> NonCallableMagicMock:
     """A resource manager whose deployment configures `deployment`, whose registry resolves every name, and whose stores answer autospec handles."""
     vector_store = create_autospec(VectorStore, instance=True)
@@ -116,8 +115,8 @@ def _deployment_resource_manager(
     embedder.similarity_metric = SimilarityMetric.COSINE
     resource_manager = create_autospec(CommonResourceManager, instance=True)
     resource_manager.config = create_autospec(Configuration, instance=True)
-    resource_manager.config.episodic_memory = EpisodicMemoryConfPartial(
-        long_term_memory=deployment
+    resource_manager.config.episodic_memory = (
+        deployment if deployment is not None else EpisodicMemoryConfPartial()
     )
     resource_manager.config.event_memory_ids.side_effect = lambda: (
         Configuration.event_memory_ids(resource_manager.config)
@@ -146,7 +145,7 @@ def _deployment_resource_manager(
     return resource_manager
 
 
-_DEPLOYMENT = LongTermMemoryConfPartial(
+_DEPLOYMENT = EpisodicMemoryConfPartial(
     backend="event",
     vector_store="vs",
     segment_store="ss",
@@ -222,14 +221,14 @@ async def test_event_params_uses_the_deployments_stores_whatever_a_saved_session
     "deployment",
     [
         None,
-        LongTermMemoryConfPartial(
+        EpisodicMemoryConfPartial(
             backend="declarative", vector_graph_store="g", embedder="e"
         ),
     ],
-    ids=["no_long_term_memory", "declarative_memory"],
+    ids=["no_event_memory", "declarative_memory"],
 )
 async def test_event_params_refuses_a_session_of_a_deployment_without_event_memory(
-    deployment: LongTermMemoryConfPartial | None,
+    deployment: EpisodicMemoryConfPartial | None,
 ):
     resource_manager = _deployment_resource_manager(deployment)
     config = EventLongTermMemoryConf(session_id="s")

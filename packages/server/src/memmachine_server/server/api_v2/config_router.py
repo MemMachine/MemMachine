@@ -10,12 +10,10 @@ from memmachine_common.api.config_spec import (
     DeleteResourceResponse,
     EpisodicMemoryConfigResponse,
     GetConfigResponse,
-    LongTermMemoryConfigResponse,
     ResourcesStatus,
     ResourceStatus,
     SemanticMemoryConfigResponse,
     UpdateEpisodicMemorySpec,
-    UpdateLongTermMemorySpec,
     UpdateMemoryConfigResponse,
     UpdateMemoryConfigSpec,
     UpdateResourceResponse,
@@ -122,52 +120,6 @@ async def update_episodic_memory_config(
     except Exception as e:
         raise RestError(
             code=500, message="Failed to update episodic memory configuration", ex=e
-        ) from e
-
-
-@config_router.get(
-    "/memory/episodic/long_term",
-    description=RouterDoc.GET_LTM_CONFIG,
-    tags=["Configuration"],
-)
-async def get_long_term_memory_config(
-    service: Annotated[ConfigService, Depends(get_config_service)],
-) -> LongTermMemoryConfigResponse:
-    """Get current long-term memory configuration."""
-    return service.get_long_term_memory_config()
-
-
-class UpdateLongTermMemoryConfigSpec(UpdateLongTermMemorySpec):
-    """Specification for updating long-term memory configuration with enabled flag."""
-
-    enabled: bool | None = None
-
-
-@config_router.put(
-    "/memory/episodic/long_term",
-    description=RouterDoc.UPDATE_LTM_CONFIG,
-    tags=["Configuration"],
-)
-async def update_long_term_memory_config(
-    spec: UpdateLongTermMemoryConfigSpec,
-    service: Annotated[ConfigService, Depends(get_config_service)],
-) -> UpdateMemoryConfigResponse:
-    """Update long-term memory configuration."""
-    try:
-        # Create a base spec without the enabled field
-        base_spec = UpdateLongTermMemorySpec(
-            backend=spec.backend,
-            embedder=spec.embedder,
-            reranker=spec.reranker,
-            vector_graph_store=spec.vector_graph_store,
-            vector_store=spec.vector_store,
-            segment_store=spec.segment_store,
-        )
-        message = service.update_long_term_memory_config(base_spec, spec.enabled)
-        return UpdateMemoryConfigResponse(success=True, message=message)
-    except Exception as e:
-        raise RestError(
-            code=500, message="Failed to update long-term memory configuration", ex=e
         ) from e
 
 

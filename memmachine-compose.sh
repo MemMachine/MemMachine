@@ -160,7 +160,7 @@ get_ltm_backend() {
     esac
 }
 
-# Wire episodic_memory.long_term_memory for the backend. The samples are written
+# Wire episodic_memory for the backend. The samples are written
 # for declarative, with the event lines commented out beneath; for event, comment
 # out vector_graph_store and activate backend/vector_store/segment_store/
 # partition_registry.
@@ -170,11 +170,11 @@ set_ltm_backend() {
         return 0
     fi
     awk '
-/^  long_term_memory:/ { in_ltm = 1; print; next }
-in_ltm && (/^  [^ #]/ || /^[^ ]/) { in_ltm = 0 }
-in_ltm && /^    vector_graph_store:/ { sub(/^    /, "    # "); print; next }
-in_ltm && /^    # (backend: event|vector_store:|segment_store:|partition_registry:)/ {
-  sub(/^    # /, "    ")
+/^episodic_memory:/ { in_em = 1; print; next }
+in_em && /^[^ ]/ { in_em = 0 }
+in_em && /^  vector_graph_store:/ { sub(/^  /, "  # "); print; next }
+in_em && /^  # (backend: event|vector_store:|segment_store:|partition_registry:)/ {
+  sub(/^  # /, "  ")
   sub(/[ \t]+#.*$/, "")
   print
   next
@@ -324,7 +324,6 @@ generate_config_for_provider() {
         in_episodic = 0
         in_semantic = 0
         in_retrieval = 0
-        in_long_term = 0
     }
     
     # Track embedders and language_models sections (2 spaces, under resources:)
@@ -375,10 +374,8 @@ generate_config_for_provider() {
         # Track episodic_memory and semantic_memory sections
         if (current_section == "episodic_memory") {
             in_episodic = 1
-            in_long_term = 0
         } else {
             in_episodic = 0
-            in_long_term = 0
         }
         
         if (current_section == "semantic_memory") {
@@ -445,20 +442,9 @@ generate_config_for_provider() {
     
     # Handle episodic_memory section
     in_episodic {
-        # Track long_term_memory subsection
-        if (/^  long_term_memory:/) {
-            in_long_term = 1
-            print
-            next
-        }
-        # Update embedder reference in long_term_memory
-        if (in_long_term && /^    embedder:/) {
-            print "    embedder: " embedder_name
-            next
-        }
-        # Update llm_model reference in long_term_memory
-        if (in_long_term && /^    llm_model:/) {
-            print "    llm_model: " model_name
+        # Update embedder reference in episodic_memory
+        if (/^  embedder:/) {
+            print "  embedder: " embedder_name
             next
         }
         print

@@ -48,7 +48,7 @@ declare module "@memmachine/client" {
     status: number;
     content: {
       episodic_memory?: {
-        long_term_memory?: { episodes: EpisodicMemory[] };
+        episodes: EpisodicMemory[];
       } | null;
       semantic_memory?: SemanticMemory[] | null;
     };

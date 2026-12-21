@@ -319,8 +319,7 @@ function extractSearchEpisodicEpisodes(result: SearchMemoriesResult | null): Epi
   if (!episodic) {
     return [];
   }
-  const longTerm = episodic.long_term_memory?.episodes ?? [];
-  return longTerm.filter(Boolean);
+  return (episodic.episodes ?? []).filter(Boolean);
 }
 
 function extractListEpisodicMemories(result: ListMemoriesResult | null): ListEpisodicMemory[] {

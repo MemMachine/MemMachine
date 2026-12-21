@@ -12,11 +12,9 @@ from memmachine_common.api.config_spec import (
     DeleteResourceResponse,
     EpisodicMemoryConfigResponse,
     GetConfigResponse,
-    LongTermMemoryConfigResponse,
     ResourcesStatus,
     SemanticMemoryConfigResponse,
     UpdateEpisodicMemorySpec,
-    UpdateLongTermMemorySpec,
     UpdateMemoryConfigResponse,
     UpdateMemoryConfigSpec,
     UpdateResourceResponse,
@@ -177,7 +175,6 @@ class Config:
 
         Returns:
             EpisodicMemoryConfigResponse containing current episodic memory settings
-            including long-term memory configuration
 
         Raises:
             requests.RequestException: If the request fails
@@ -199,18 +196,33 @@ class Config:
 
     def update_episodic_memory_config(
         self,
-        long_term_memory: UpdateLongTermMemorySpec | None = None,
-        long_term_memory_enabled: bool | None = None,
+        embedder: str | None = None,
+        reranker: str | None = None,
+        vector_graph_store: str | None = None,
+        backend: Literal["declarative", "event"] | None = None,
+        vector_store: str | None = None,
+        segment_store: str | None = None,
         enabled: bool | None = None,
         timeout: int | None = None,
     ) -> UpdateMemoryConfigResponse:
         """
         Update episodic memory configuration.
 
+        All fields are partial-update: pass ``None`` (the default) to leave a
+        field unchanged. Pass an empty string ``""`` for resource-id fields to
+        clear them and fall back to server defaults.
+
         Args:
-            long_term_memory: Long-term memory configuration updates
-            long_term_memory_enabled: Whether long-term memory is enabled
-            enabled: Whether episodic memory is enabled overall
+            embedder: Name of the embedder to use for episodic memory
+            reranker: Name of the reranker to use for episodic memory
+            vector_graph_store: Name of the vector graph store to use
+                (declarative backend only)
+            backend: Switch the episodic memory backend. ``None`` keeps the
+                existing backend; ``"declarative"`` or ``"event"`` switches.
+            vector_store: VectorStore resource id (event backend only)
+            segment_store: SQL engine resource id backing the segment store
+                (event backend only)
+            enabled: Whether episodic memory is enabled
             timeout: Request timeout in seconds (uses client default if not provided)
 
         Returns:
@@ -223,9 +235,13 @@ class Config:
         """
         self._check_closed()
         spec = UpdateEpisodicMemorySpec(
-            long_term_memory=long_term_memory,
-            long_term_memory_enabled=long_term_memory_enabled,
             enabled=enabled,
+            backend=backend,
+            embedder=embedder,
+            reranker=reranker,
+            vector_graph_store=vector_graph_store,
+            vector_store=vector_store,
+            segment_store=segment_store,
         )
         payload = spec.model_dump(exclude_none=True)
         try:
@@ -239,100 +255,6 @@ class Config:
             return UpdateMemoryConfigResponse(**response.json())
         except requests.RequestException:
             logger.exception("Failed to update episodic memory config")
-            raise
-
-    def get_long_term_memory_config(
-        self, timeout: int | None = None
-    ) -> LongTermMemoryConfigResponse:
-        """
-        Get the current long-term memory configuration.
-
-        Args:
-            timeout: Request timeout in seconds (uses client default if not provided)
-
-        Returns:
-            LongTermMemoryConfigResponse containing current LTM settings
-
-        Raises:
-            requests.RequestException: If the request fails
-            RuntimeError: If the client has been closed
-
-        """
-        self._check_closed()
-        try:
-            response = self.client.request(
-                "GET",
-                f"{self.client.base_url}/api/v2/config/memory/episodic/long_term",
-                timeout=timeout,
-            )
-            response.raise_for_status()
-            return LongTermMemoryConfigResponse(**response.json())
-        except requests.RequestException:
-            logger.exception("Failed to get long-term memory config")
-            raise
-
-    def update_long_term_memory_config(
-        self,
-        embedder: str | None = None,
-        reranker: str | None = None,
-        vector_graph_store: str | None = None,
-        backend: Literal["declarative", "event"] | None = None,
-        vector_store: str | None = None,
-        segment_store: str | None = None,
-        enabled: bool | None = None,
-        timeout: int | None = None,
-    ) -> UpdateMemoryConfigResponse:
-        """
-        Update long-term memory configuration.
-
-        All fields are partial-update: pass ``None`` (the default) to leave a
-        field unchanged. Pass an empty string ``""`` for resource-id fields to
-        clear them and fall back to server defaults.
-
-        Args:
-            embedder: Name of the embedder to use for long-term memory
-            reranker: Name of the reranker to use for long-term memory
-            vector_graph_store: Name of the vector graph store to use
-                (declarative backend only)
-            backend: Switch the long-term-memory backend. ``None`` keeps the
-                existing backend; ``"declarative"`` or ``"event"`` switches.
-            vector_store: VectorStore resource id (event backend only)
-            segment_store: SQL engine resource id backing the segment store
-                (event backend only)
-            enabled: Whether long-term memory is enabled
-            timeout: Request timeout in seconds (uses client default if not provided)
-
-        Returns:
-            UpdateMemoryConfigResponse indicating success
-
-        Raises:
-            requests.RequestException: If the request fails
-            RuntimeError: If the client has been closed
-
-        """
-        self._check_closed()
-        spec = UpdateLongTermMemorySpec(
-            backend=backend,
-            embedder=embedder,
-            reranker=reranker,
-            vector_graph_store=vector_graph_store,
-            vector_store=vector_store,
-            segment_store=segment_store,
-        )
-        payload = spec.model_dump(exclude_none=True)
-        if enabled is not None:
-            payload["enabled"] = enabled
-        try:
-            response = self.client.request(
-                "PUT",
-                f"{self.client.base_url}/api/v2/config/memory/episodic/long_term",
-                json=payload,
-                timeout=timeout,
-            )
-            response.raise_for_status()
-            return UpdateMemoryConfigResponse(**response.json())
-        except requests.RequestException:
-            logger.exception("Failed to update long-term memory config")
             raise
 
     def get_semantic_memory_config(

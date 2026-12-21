@@ -24,11 +24,10 @@ The server maps the high-level `MemoryMessage` from the client into a persistent
 
 ## Memory Configuration
 
-The server allows control over how episodic data is stored and searched via long-term memory:
+The server allows control over whether episodic memory is enabled per project:
 
-### Long-Term Memory (LTM)
 - **Responsibility:** Manages the persistent, vector-indexed history of a session.
-- **Operations:** `configure_long_term_memory` enables or disables the backend vector-search retrieval for historical context.
+- **Operations:** `configure_episodic_memory` enables or disables episodic memory storage and retrieval for a project.
 
 ---
 

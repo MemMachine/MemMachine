@@ -8,11 +8,9 @@ from memmachine_common.api.config_spec import (
     DeleteResourceResponse,
     EpisodicMemoryConfigResponse,
     GetConfigResponse,
-    LongTermMemoryConfigResponse,
     ResourcesStatus,
     SemanticMemoryConfigResponse,
     UpdateEpisodicMemorySpec,
-    UpdateLongTermMemorySpec,
     UpdateMemoryConfigResponse,
     UpdateResourceResponse,
     UpdateSemanticMemorySpec,
@@ -277,93 +275,6 @@ class TestConfig:
         result = repr(config)
         assert "Config" in result
 
-    def test_get_long_term_memory_config(self, config, mock_client):
-        mock_client.request.return_value = _mock_response(
-            {
-                "embedder": "default-embedder",
-                "reranker": "default-reranker",
-                "vector_graph_store": "neo4j-store",
-                "enabled": True,
-            }
-        )
-        result = config.get_long_term_memory_config()
-        assert isinstance(result, LongTermMemoryConfigResponse)
-        assert result.embedder == "default-embedder"
-        assert result.reranker == "default-reranker"
-        assert result.vector_graph_store == "neo4j-store"
-        assert result.enabled is True
-        mock_client.request.assert_called_once_with(
-            "GET",
-            "http://localhost:8080/api/v2/config/memory/episodic/long_term",
-            timeout=None,
-        )
-
-    def test_get_long_term_memory_config_closed_client(self, config, mock_client):
-        mock_client.closed = True
-        with pytest.raises(RuntimeError, match="client has been closed"):
-            config.get_long_term_memory_config()
-
-    def test_update_long_term_memory_config(self, config, mock_client):
-        mock_client.request.return_value = _mock_response(
-            {"success": True, "message": "Long-term memory configuration updated"}
-        )
-        result = config.update_long_term_memory_config(
-            embedder="new-embedder",
-            reranker="new-reranker",
-            vector_graph_store="new-store",
-            enabled=False,
-        )
-        assert isinstance(result, UpdateMemoryConfigResponse)
-        assert result.success is True
-        call_args = mock_client.request.call_args
-        assert call_args[0] == (
-            "PUT",
-            "http://localhost:8080/api/v2/config/memory/episodic/long_term",
-        )
-        body = call_args[1]["json"]
-        assert body["embedder"] == "new-embedder"
-        assert body["reranker"] == "new-reranker"
-        assert body["vector_graph_store"] == "new-store"
-        assert body["enabled"] is False
-
-    def test_update_long_term_memory_config_partial(self, config, mock_client):
-        mock_client.request.return_value = _mock_response(
-            {"success": True, "message": "Long-term memory configuration updated"}
-        )
-        result = config.update_long_term_memory_config(embedder="new-embedder")
-        assert isinstance(result, UpdateMemoryConfigResponse)
-        assert result.success is True
-        call_args = mock_client.request.call_args
-        body = call_args[1]["json"]
-        assert body == {"embedder": "new-embedder"}
-
-    def test_update_long_term_memory_config_closed_client(self, config, mock_client):
-        mock_client.closed = True
-        with pytest.raises(RuntimeError, match="client has been closed"):
-            config.update_long_term_memory_config(embedder="x")
-
-    def test_update_long_term_memory_config_event_backend(self, config, mock_client):
-        """Event-backend fields (backend / vector_store / segment_store) must
-        reach the wire — without these the SDK has no supported path to
-        event-backed projects."""
-        mock_client.request.return_value = _mock_response(
-            {"success": True, "message": "Long-term memory configuration updated"}
-        )
-        result = config.update_long_term_memory_config(
-            backend="event",
-            embedder="new-embedder",
-            vector_store="qdrant_vs",
-            segment_store="sqlite_db",
-        )
-        assert isinstance(result, UpdateMemoryConfigResponse)
-        body = mock_client.request.call_args[1]["json"]
-        assert body["backend"] == "event"
-        assert body["vector_store"] == "qdrant_vs"
-        assert body["segment_store"] == "sqlite_db"
-        assert body["embedder"] == "new-embedder"
-        # Untouched declarative-only field must NOT leak into the payload.
-        assert "vector_graph_store" not in body
-
     def test_get_semantic_memory_config(self, config, mock_client):
         mock_client.request.return_value = _mock_response(
             {
@@ -444,19 +355,18 @@ class TestConfig:
     def test_get_episodic_memory_config(self, config, mock_client):
         mock_client.request.return_value = _mock_response(
             {
-                "long_term_memory": {
-                    "embedder": "default-embedder",
-                    "reranker": "default-reranker",
-                    "vector_graph_store": "neo4j-store",
-                    "enabled": True,
-                },
+                "embedder": "default-embedder",
+                "reranker": "default-reranker",
+                "vector_graph_store": "neo4j-store",
                 "enabled": True,
             }
         )
         result = config.get_episodic_memory_config()
         assert isinstance(result, EpisodicMemoryConfigResponse)
         assert result.enabled is True
-        assert result.long_term_memory.embedder == "default-embedder"
+        assert result.embedder == "default-embedder"
+        assert result.reranker == "default-reranker"
+        assert result.vector_graph_store == "neo4j-store"
         mock_client.request.assert_called_once_with(
             "GET",
             "http://localhost:8080/api/v2/config/memory/episodic",
@@ -473,8 +383,10 @@ class TestConfig:
             {"success": True, "message": "Episodic memory configuration updated"}
         )
         result = config.update_episodic_memory_config(
+            embedder="new-embedder",
+            reranker="new-reranker",
+            vector_graph_store="new-store",
             enabled=False,
-            long_term_memory_enabled=True,
         )
         assert isinstance(result, UpdateMemoryConfigResponse)
         assert result.success is True
@@ -484,31 +396,32 @@ class TestConfig:
             "http://localhost:8080/api/v2/config/memory/episodic",
         )
         body = call_args[1]["json"]
+        assert body["embedder"] == "new-embedder"
+        assert body["reranker"] == "new-reranker"
+        assert body["vector_graph_store"] == "new-store"
         assert body["enabled"] is False
-        assert body["long_term_memory_enabled"] is True
 
-    def test_update_episodic_memory_config_with_nested_specs(self, config, mock_client):
+    def test_update_episodic_memory_config_event_backend(self, config, mock_client):
+        """Event-backend fields (backend / vector_store / segment_store) must
+        reach the wire — without these the SDK has no supported path to
+        event-backed projects."""
         mock_client.request.return_value = _mock_response(
             {"success": True, "message": "Episodic memory configuration updated"}
         )
-        ltm_spec = UpdateLongTermMemorySpec(
-            backend=None,
-            embedder="new-embedder",
-            reranker="new-reranker",
-            vector_graph_store="new-store",
-            vector_store=None,
-            segment_store=None,
-        )
         result = config.update_episodic_memory_config(
-            long_term_memory=ltm_spec,
+            backend="event",
+            embedder="new-embedder",
+            vector_store="qdrant_vs",
+            segment_store="sqlite_db",
         )
         assert isinstance(result, UpdateMemoryConfigResponse)
-        assert result.success is True
-        call_args = mock_client.request.call_args
-        body = call_args[1]["json"]
-        assert body["long_term_memory"]["embedder"] == "new-embedder"
-        assert body["long_term_memory"]["reranker"] == "new-reranker"
-        assert body["long_term_memory"]["vector_graph_store"] == "new-store"
+        body = mock_client.request.call_args[1]["json"]
+        assert body["backend"] == "event"
+        assert body["vector_store"] == "qdrant_vs"
+        assert body["segment_store"] == "sqlite_db"
+        assert body["embedder"] == "new-embedder"
+        # Untouched declarative-only field must NOT leak into the payload.
+        assert "vector_graph_store" not in body
 
     def test_update_episodic_memory_config_partial(self, config, mock_client):
         mock_client.request.return_value = _mock_response(

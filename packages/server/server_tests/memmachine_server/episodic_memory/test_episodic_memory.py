@@ -92,7 +92,7 @@ async def test_init_without_long_term_memory_allows_noop_operations(
     response = await memory.query_memory("test query")
 
     assert response is not None
-    assert response.long_term_memory.episodes == []
+    assert response.episodes == []
 
 
 def test_init_disabled(episodic_memory_params, mock_metrics_factory):
@@ -179,7 +179,7 @@ async def test_query_memory(
     response = await episodic_memory.query_memory("test query")
 
     assert response is not None
-    assert response.long_term_memory.episodes == [ep1_rsp, ep2_rsp]
+    assert response.episodes == [ep1_rsp, ep2_rsp]
     mock_long_term_memory.query.assert_awaited_once()
 
 

@@ -120,12 +120,9 @@ class TestMemMachineLongMemEval:
             )
             assert result.semantic_memory, "Semantic memory returned no features"
             assert result.episodic_memory is not None
-            assert result.episodic_memory.long_term_memory
 
             semantic_features = (result.semantic_memory or [])[:4]
-            episodic_context = list(
-                result.episodic_memory.long_term_memory.episodes[:4]
-            )
+            episodic_context = list(result.episodic_memory.episodes[:4])
 
             system_prompt = (
                 "You are an AI assistant who answers questions based on provided information. "

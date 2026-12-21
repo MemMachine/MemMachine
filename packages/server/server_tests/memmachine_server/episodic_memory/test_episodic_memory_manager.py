@@ -14,7 +14,6 @@ from memmachine_server.common.configuration.episodic_config import (
     EpisodicMemoryConf,
     EpisodicMemoryConfPartial,
     EventLongTermMemoryConf,
-    LongTermMemoryConfPartial,
 )
 from memmachine_server.common.data_types import SimilarityMetric
 from memmachine_server.common.embedder import Embedder
@@ -600,7 +599,7 @@ async def test_delete_episodic_session_not_in_cache(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("long_term_memory_enabled", [True, False])
+@pytest.mark.parametrize("enabled", [True, False])
 @patch(
     "memmachine_server.episodic_memory.episodic_memory_manager.delete_long_term_memory_storage"
 )
@@ -609,11 +608,11 @@ async def test_deleting_a_session_deletes_the_long_term_storage_its_configuratio
     manager: EpisodicMemoryManager,
     mock_session_storage,
     mock_resource_manager,
-    long_term_memory_enabled: bool,
+    enabled: bool,
 ):
-    """The long-term storage the stored configuration names is deleted, even after long-term memory was disabled.
+    """The storage the stored configuration names is deleted, even after episodic memory was disabled.
 
-    A session can write long-term memory and then have it disabled, so its
+    A session can write episodic memory and then have it disabled, so its
     storage may hold data whatever the flag says now.
     """
     session_key = "configured_session"
@@ -624,7 +623,7 @@ async def test_deleting_a_session_deletes_the_long_term_storage_its_configuratio
         EpisodicMemoryConf(
             session_key=session_key,
             long_term_memory=long_term_memory,
-            long_term_memory_enabled=long_term_memory_enabled,
+            enabled=enabled,
         ),
         "",
         {},
@@ -685,13 +684,11 @@ async def test_deleting_an_event_session_creates_none_of_its_partitions(
     session_key = "event_session"
     mock_resource_manager.config = create_autospec(Configuration, instance=True)
     mock_resource_manager.config.episodic_memory = EpisodicMemoryConfPartial(
-        long_term_memory=LongTermMemoryConfPartial(
-            backend="event",
-            vector_store="vs",
-            segment_store="ss",
-            partition_registry="pr",
-            embedder="e",
-        )
+        backend="event",
+        vector_store="vs",
+        segment_store="ss",
+        partition_registry="pr",
+        embedder="e",
     )
     vector_store = create_autospec(VectorStore, instance=True)
     vector_store.store_schema = VectorStoreSchema(

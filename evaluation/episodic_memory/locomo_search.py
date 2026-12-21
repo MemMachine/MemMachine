@@ -59,23 +59,17 @@ ANSWER_PROMPT = """
     """
 
 
-def format_memory(episodes, summary) -> str:
-    episode_context = (
-        "<LONG TERM MEMORY EPISODES>\n"
+def format_memory(episodes) -> str:
+    return (
+        "<EPISODIC MEMORY EPISODES>\n"
         + "\n".join(
             [
                 f"[{episode.metadata['source_timestamp']}] {episode.metadata['source_speaker']}: {episode.content}{f' [ATTACHED: {episode.metadata["blip_caption"]}]' if episode.metadata.get('blip_caption') else ''}"
                 for episode in episodes
             ],
         )
-        + "\n</LONG TERM MEMORY EPISODES>"
+        + "\n</EPISODIC MEMORY EPISODES>"
     )
-    summary_context = (
-        f"<WORKING MEMORY SUMMARY>\n{summary}\n</WORKING MEMORY SUMMARY>"
-        if summary
-        else ""
-    )
-    return episode_context + "\n" + summary_context
 
 
 async def process_question(
@@ -92,15 +86,11 @@ async def process_question(
         query=question, limit=30, expand_context=3
     )
 
-    if query_response is None:
-        episodes = []
-    else:
-        episodes = query_response.long_term_memory.episodes
+    episodes = [] if query_response is None else query_response.episodes
 
-    summary = ""
     memory_end = time.time()
 
-    formatted_context = format_memory(episodes, summary)
+    formatted_context = format_memory(episodes)
     prompt = ANSWER_PROMPT.format(
         conversation_memories=formatted_context,
         question=question,
