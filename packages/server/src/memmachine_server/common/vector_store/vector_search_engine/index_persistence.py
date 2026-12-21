@@ -78,8 +78,9 @@ def remove_stale_index_temp_file(index_file_path: Path) -> None:
     """
     Remove the temp file an interrupted publication left beside `index_file_path`, if any.
 
-    The caller must call this while no `index_file_replacement` block for
-    `index_file_path` is open.
+    Called while an `index_file_replacement` block for `index_file_path` is
+    open, this can make that publication fail. The caller must call this
+    only while no block is open, or when the index is no longer needed.
 
     Args:
         index_file_path (Path):

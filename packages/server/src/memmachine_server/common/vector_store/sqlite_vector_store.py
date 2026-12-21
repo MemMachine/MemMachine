@@ -869,8 +869,10 @@ class SQLiteVectorStore(VectorStore):
         index_path = self._index_path(partition_uuid)
         if index_path is not None:
             await asyncio.to_thread(index_path.unlink, missing_ok=True)
-            # An interrupted save can leave a temp file. No save is writing it,
-            # since no write to a partition is in flight when it is dropped.
+            # An interrupted save can leave a temp file. A save in progress
+            # writes its temp file at the same path, so removing the file can
+            # make that save fail, which loses nothing because the partition
+            # is dropped.
             await asyncio.to_thread(remove_stale_index_temp_file, index_path)
 
     # Helpers.
