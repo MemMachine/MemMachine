@@ -75,6 +75,21 @@ class WithValueFromEnv:
 
         return cls._ENV_RE.sub(_repl, value)
 
+    @classmethod
+    def _resolve_env_secret(
+        cls, value: SecretStr | str | None
+    ) -> SecretStr | str | None:
+        """
+        Resolve environment variable references in a secret, as a SecretStr.
+
+        A value that isn't a string is returned as it is, for the field's own
+        validation to refuse.
+        """
+        if value is None:
+            return None
+        resolved = cls._resolve_env(value)
+        return SecretStr(resolved) if isinstance(resolved, str) else resolved
+
 
 class PasswordMixin(BaseModel, WithValueFromEnv):
     """
@@ -130,8 +145,7 @@ class AWSCredentialsMixin(BaseModel, WithValueFromEnv):
     @classmethod
     def resolve_aws_access_key_id(cls, v: SecretStr | str) -> SecretStr | str | None:
         """Resolve environment variable references in the AWS Access Key ID."""
-        v = cls._resolve_env(v)
-        return SecretStr(v) if isinstance(v, str) else v
+        return cls._resolve_env_secret(v)
 
     @field_validator("aws_secret_access_key", mode="before")
     @classmethod
@@ -139,15 +153,13 @@ class AWSCredentialsMixin(BaseModel, WithValueFromEnv):
         cls, v: SecretStr | str
     ) -> SecretStr | str | None:
         """Resolve environment variable references in the AWS Secret Access Key."""
-        v = cls._resolve_env(v)
-        return SecretStr(v) if isinstance(v, str) else v
+        return cls._resolve_env_secret(v)
 
     @field_validator("aws_session_token", mode="before")
     @classmethod
     def resolve_aws_session_token(cls, v: SecretStr | str) -> SecretStr | str | None:
         """Resolve environment variable references in the AWS Session Token."""
-        v = cls._resolve_env(v)
-        return SecretStr(v) if isinstance(v, str) else v
+        return cls._resolve_env_secret(v)
 
     @model_validator(mode="after")
     def resolve_aws_env_defaults(self) -> Self:
@@ -187,8 +199,7 @@ class ApiKeyMixin(BaseModel, WithValueFromEnv):
     @classmethod
     def resolve_api_key(cls, v: SecretStr | str) -> SecretStr | str | None:
         """Resolve environment variable references in the API key."""
-        v = cls._resolve_env(v)
-        return SecretStr(v) if isinstance(v, str) else v
+        return cls._resolve_env_secret(v)
 
 
 class YamlSerializableMixin(BaseModel):

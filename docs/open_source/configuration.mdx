@@ -324,6 +324,8 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
   <Accordion title="Resources">
     This section centralizes the definitions of various external resources, which can then be referenced by ID in other parts of the configuration. 
 
+    A secret setting, such as `password`, `api_key`, `token`, `cohere_key`, or an AWS credential, can name an environment variable instead of holding the value: write `$NAME` or `${NAME}`, and the server reads the variable when it loads the file. A reference to a variable that isn't set is kept as written. A reference also resolves inside a longer value, and a `$` can't be escaped, so a value written out in full changes if it contains `$` followed by the name of a variable that is set. Under Docker Compose, the server sees only the variables listed in the `memmachine` service's `environment` in `docker-compose.yml`, so add the variable there; setting it in `.env` alone doesn't pass it to the server.
+
     ### Databases
     Defines connections to various database backends. Relational and graph
     databases store structured memory data; VectorStore providers such as
@@ -620,6 +622,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
       provider: "cohere"
       config:
         cohere_key: <COHERE_API_KEY>
+        # cohere_key: $COHERE_API_KEY
         model: "rerank-english-v3.0"
     ```
     </Tab>
@@ -652,6 +655,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
             provider: "cohere" # The reranker provider type
             config: # A dictionary containing provider-specific configuration
               cohere_key: <COHERE_API_KEY> # API key for Cohere or the server at base_url
+              # cohere_key: $COHERE_API_KEY # Or read the key from an environment variable
               model: "rerank-english-v3.0" # Rerank model
               # base_url: "http://localhost:8000" # Base URL of a Cohere-compatible rerank API
     ```
