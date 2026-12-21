@@ -73,7 +73,10 @@ The core client for interacting with MemMachine RESTful APIs.
 - `project()` — Create a MemMachineProject instance
 - `getProjects(orgId)` — List projects in an organization
 - `getMetrics()` — Retrieve Prometheus metrics from MemMachine server
-- `healthCheck()` — Check that the MemMachine server is ready to serve requests (`/ready` under the base URL)
+- `healthCheck()` — Check that the MemMachine server is ready to serve requests (`/ready` under the base URL).
+  When a required database does not answer, the server answers 503 and the call throws a `MemMachineAPIError`
+  without retrying. When that 503 came from the MemMachine server, `err.body` is the `HealthStatus` listing each
+  database and its status; a proxy in front of the server can answer 503 with another body, so check for `stores` first.
 
 ---
 
@@ -101,7 +104,8 @@ Provides methods to manage and interact with the memory in MemMachine.
 
 ### Error Handling
 
-`MemMachineAPIError` — Custom error class for API errors
+`MemMachineAPIError` — Custom error class for API errors. When the server answered, `status` holds the
+HTTP status code and `body` the parsed response body.
 
 ### Types
 

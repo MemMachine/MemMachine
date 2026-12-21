@@ -163,6 +163,49 @@ async def test_vector_search_returns_relational_features_in_similarity_order(
 
 
 @pytest.mark.asyncio
+async def test_numeric_metadata_filter_skips_values_that_are_not_numbers(
+    sqlalchemy_engine,
+    vector_store_partition: InMemoryVectorStorePartition,
+):
+    """On PostgreSQL, one text value for the key failed the whole query (#1917)."""
+    storage = VectorStoreSemanticStorage(sqlalchemy_engine, vector_store_partition)
+    await storage.prepare()
+    await storage.startup()
+    try:
+        for value, size in [
+            ("large", "large"),
+            ("five", 5),
+            ("two", 2),
+            ("five_text", "5"),
+            ("flag", True),
+        ]:
+            await storage.add_feature(
+                set_id="user",
+                category_name="default",
+                feature="size",
+                value=value,
+                tag="misc",
+                embedding=np.array([1.0, 0.0], dtype=float),
+                metadata={"size": size},
+            )
+
+        async def values(filter_str: str) -> set[str]:
+            return {
+                feature.value
+                async for feature in storage.get_feature_set(
+                    filter_expr=parse_filter(filter_str)
+                )
+            }
+
+        assert await values("metadata.size > 3") == {"five", "five_text"}
+        assert await values("metadata.size < 3") == {"two"}
+        assert await values("metadata.size = true") == {"flag"}
+    finally:
+        await storage.delete_all()
+        await storage.cleanup()
+
+
+@pytest.mark.asyncio
 async def test_vector_records_carry_no_properties(
     sqlalchemy_sqlite_engine,
     vector_store_partition: InMemoryVectorStorePartition,

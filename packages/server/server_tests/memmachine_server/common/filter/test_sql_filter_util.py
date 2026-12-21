@@ -8,6 +8,7 @@ Properties-JSON tests additionally verify the type-tagged {"t": …, "v": …} f
 against both SQLite and PostgreSQL (via testcontainers).
 """
 
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, cast
 
@@ -774,3 +775,201 @@ class TestColumnDatetimeNormalization:
         value = clause.right.value
         assert value.hour == 0
         assert value.utcoffset() == timedelta(0)
+
+
+# ============================================================================
+# Raw JSON numbers and booleans over values of every type (#1917)
+# ============================================================================
+
+
+class _MixedBase(DeclarativeBase):
+    pass
+
+
+class _MixedRow(_MixedBase):
+    __tablename__ = "test_mixed_type_metadata_filters"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String, nullable=False)
+    json_metadata = Column(_JSON_AUTO, nullable=False)
+
+
+def _resolve_mixed_field(field: str):
+    normalized = field.lower()
+    if normalized.startswith("m."):
+        return _MixedRow.json_metadata[normalized.split(".", 1)[1]], "json"
+    raise ValueError(f"Unknown filter field: {field!r}")
+
+
+# Every kind of value a row can hold for one key: JSON numbers, booleans,
+# null and objects, and strings like the ones the REST API writes.
+_MIXED_SIZES: dict[str, Any] = {
+    "num_5": 5,
+    "num_2": 2,
+    "num_1": 1,
+    "num_3.5": 3.5,
+    "num_neg_2": -2,
+    # Decimals that binary floats can't hold exactly: a filter's 0.1 must
+    # still equal them where the comparison is NUMERIC (PostgreSQL).
+    "num_0.1": 0.1,
+    "num_19.99": 19.99,
+    "str_5": "5",
+    "str_3.5": "3.5",
+    "str_neg_2": "-2",
+    "str_0.1": "0.1",
+    "str_19.99": "19.99",
+    "str_point_5": ".5",
+    "str_5_point": "5.",
+    "str_1e3": "1e3",
+    "str_large": "large",
+    "str_3abc": "3abc",
+    "str_empty": "",
+    "str_space_5": " 5",
+    "str_newline_5": "5\n",
+    "str_overflow": "1e999999",
+    # SQLite reads a three-digit exponent like this as 0 and PostgreSQL as
+    # a tiny number, so it isn't a number to either.
+    "str_tiny": "1e-999",
+    "str_too_long": "1" * 101,
+    "str_longest": "9" * 97 + "e99",
+    # A space and digits from outside ASCII, which a CJK input method can
+    # type: the numeric cast accepts only ASCII ones.
+    "str_ideographic_space": "5\u3000",
+    "str_fullwidth": "\uff11\uff12\uff13",
+    "bool_true": True,
+    "bool_false": False,
+    "str_true": "true",
+    "str_FALSE": "FALSE",
+    "null": None,
+    "object": {"size": 5},
+}
+
+
+@pytest_asyncio.fixture
+async def mixed_session(sqlalchemy_engine):
+    """Rows whose `size` holds a value of every type; `rank` is 1 but once."""
+    async with sqlalchemy_engine.begin() as conn:
+        await conn.run_sync(_MixedBase.metadata.create_all)
+
+    async with AsyncSession(sqlalchemy_engine) as s:
+        s.add_all(
+            [
+                _MixedRow(
+                    name=name,
+                    json_metadata={"size": size, "rank": 2 if name == "num_5" else 1},
+                )
+                for name, size in _MIXED_SIZES.items()
+            ]
+        )
+        s.add(_MixedRow(name="missing", json_metadata={"rank": 1}))
+        await s.commit()
+        yield s
+
+
+async def _query_mixed_names(session: AsyncSession, filter_str: str) -> set[str]:
+    expr = parse_filter(filter_str)
+    clause = compile_sql_filter(expr, _resolve_mixed_field)
+    stmt = select(_MixedRow.name).where(clause)
+    return {row[0] for row in (await session.execute(stmt))}
+
+
+# The rows that hold a number, as a JSON number or as numeric text, and
+# that number. Every other row matches no number filter, negated or not.
+_NUMBERS: dict[str, float] = {
+    "num_5": 5,
+    "num_2": 2,
+    "num_1": 1,
+    "num_3.5": 3.5,
+    "num_neg_2": -2,
+    "num_0.1": 0.1,
+    "num_19.99": 19.99,
+    "str_5": 5,
+    "str_3.5": 3.5,
+    "str_neg_2": -2,
+    "str_0.1": 0.1,
+    "str_19.99": 19.99,
+    "str_point_5": 0.5,
+    "str_5_point": 5,
+    "str_1e3": 1000,
+    "str_longest": 1e196,
+}
+
+
+def _numbers(test: Callable[[float], bool]) -> set[str]:
+    return {name for name, number in _NUMBERS.items() if test(number)}
+
+
+# Each filter has one expected answer, and runs on SQLite and on
+# PostgreSQL, so the two databases must agree on every value.
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("filter_str", "expected"),
+    [
+        ("m.size > 3", _numbers(lambda n: n > 3)),
+        ("m.size > 3.0", _numbers(lambda n: n > 3)),
+        ("m.size >= 5", _numbers(lambda n: n >= 5)),
+        ("m.size < 3", _numbers(lambda n: n < 3)),
+        ("m.size <= 2", _numbers(lambda n: n <= 2)),
+        ("m.size = 5", _numbers(lambda n: n == 5)),
+        ("m.size = 1", _numbers(lambda n: n == 1)),
+        ("m.size = 0", set()),
+        ("m.size != 5", _numbers(lambda n: n != 5)),
+        ("NOT m.size > 3", _numbers(lambda n: not n > 3)),
+        ("m.size IN (2, 5)", _numbers(lambda n: n in (2, 5))),
+        ("m.size NOT IN (2, 5)", _numbers(lambda n: n not in (2, 5))),
+        ("m.size > 3 AND m.rank = 1", _numbers(lambda n: n > 3) - {"num_5"}),
+        ("m.size = 0.1", {"num_0.1", "str_0.1"}),
+        ("m.size != 0.1", _numbers(lambda n: n != 0.1)),
+        ("m.size >= 0.1", _numbers(lambda n: n >= 0.1)),
+        ("m.size <= 0.1", _numbers(lambda n: n <= 0.1)),
+        ("m.size = 19.99", {"num_19.99", "str_19.99"}),
+        ("m.size != 19.99", _numbers(lambda n: n != 19.99)),
+        ("m.size >= 19.99", _numbers(lambda n: n >= 19.99)),
+        ("m.size <= 19.99", _numbers(lambda n: n <= 19.99)),
+        ("m.size = true", {"bool_true", "str_true"}),
+        ("m.size = false", {"bool_false", "str_FALSE"}),
+        ("m.size != true", {"bool_false", "str_FALSE"}),
+        ("NOT m.size = false", {"bool_true", "str_true"}),
+        ("m.size = 'large'", {"str_large"}),
+        ("m.size IS NULL", {"null", "missing"}),
+    ],
+)
+async def test_raw_json_literal_matches_only_values_of_its_type(
+    mixed_session, filter_str, expected
+):
+    assert await _query_mixed_names(mixed_session, filter_str) == expected
+
+
+@pytest_asyncio.fixture
+async def rest_session(sqlalchemy_engine):
+    """Rows shaped like REST-written metadata: every value a string (#1932)."""
+    async with sqlalchemy_engine.begin() as conn:
+        await conn.run_sync(_MixedBase.metadata.create_all)
+
+    async with AsyncSession(sqlalchemy_engine) as s:
+        s.add_all(
+            [
+                _MixedRow(name="str_123", json_metadata={"user_id": "123"}),
+                _MixedRow(name="str_45", json_metadata={"user_id": "45"}),
+                _MixedRow(name="str_text", json_metadata={"user_id": "abc"}),
+            ]
+        )
+        await s.commit()
+        yield s
+
+
+class TestNumericLiteralOverStringMetadata:
+    @pytest.mark.asyncio
+    async def test_documented_example_finds_numeric_string(self, rest_session):
+        # The API documents `metadata.user_id=123` (Examples.FILTER_MEM) while
+        # the REST API stores metadata values as strings; the numeric literal
+        # must still find the stored "123".
+        assert await _query_mixed_names(rest_session, "m.user_id = 123") == {"str_123"}
+
+    @pytest.mark.asyncio
+    async def test_ordering_compares_numeric_strings_numerically(self, rest_session):
+        assert await _query_mixed_names(rest_session, "m.user_id > 100") == {"str_123"}
+
+    @pytest.mark.asyncio
+    async def test_non_numeric_string_excluded_without_error(self, rest_session):
+        # A cast would read "abc" as 0 on SQLite and match it here.
+        assert await _query_mixed_names(rest_session, "m.user_id < 100") == {"str_45"}

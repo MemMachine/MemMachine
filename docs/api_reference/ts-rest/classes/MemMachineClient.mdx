@@ -57,7 +57,7 @@ Retrieves projects belonging to the specified organization.
 
 ### `healthCheck()`
 
-Checks that the MemMachine server is ready to serve requests. Requests `/ready` under the base URL, which checks the databases the server's memory configuration uses. Throws when a required database, one a default add or search on a new project reaches, does not answer, because the server then answers 503; resolves with status `degraded` when only an optional database fails.
+Checks that the MemMachine server is ready to serve requests. Requests `/ready` under the base URL, which checks the databases the server's memory configuration uses. Throws when a required database, one a default add or search on a new project reaches, does not answer, because the server then answers 503; resolves with status `degraded` when only an optional database fails. The client does not retry that 503, and the error's `status` is `503`. When the 503 came from the MemMachine server, the error's `body` is the [`HealthStatus`](../interfaces/HealthStatus) naming the database that failed; a proxy in front of the server can answer 503 with another body, so check for `stores` first.
 
 - **Returns:** `Promise<HealthStatus>` 
 - **Throws:** [`MemMachineAPIError`](./MemMachineAPIError) 
