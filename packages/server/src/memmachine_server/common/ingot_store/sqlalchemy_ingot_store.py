@@ -2434,54 +2434,52 @@ async def _delete_passed_tombstones(
     connection: AsyncConnection, partition_uuid: UUID, seqs: set[int]
 ) -> None:
     """
-    Delete the partition's tombstones of the numbers that every consumer's second passes are past and no failure references.
+    Delete the partition's tombstones of the numbers that no consumer owes a pass.
 
     Of two consumers passing a tombstone last, the later takes its turn
-    after the earlier, sees its position, and deletes the tombstone. With no
-    position left in the partition, no consumer owes the tombstones a pass.
+    after the earlier, sees its position, and deletes the tombstone.
     """
-    least_second_pass_through = (
-        select(func.min(PositionRow.second_pass_through))
-        .where(
-            PositionRow.partition_uuid == partition_uuid,
-            PositionRow.kind == _DELETE,
-        )
-        .scalar_subquery()
-    )
-    referencing = select(FailureRow.seq).where(
-        FailureRow.partition_uuid == ChangeRow.partition_uuid,
-        FailureRow.seq == ChangeRow.seq,
-    )
-    if connection.dialect.name != "sqlite":
-        # The OFFSET keeps the planner from turning the check into a join
-        # over the partition's failures: each tombstone's failures are
-        # looked up by its number.
-        referencing = referencing.offset(literal_column("0"))
-    referenced = referencing.exists()
     for chunk in _chunks(sorted(seqs)):
         await connection.execute(
             delete(ChangeRow).where(
                 ChangeRow.partition_uuid == partition_uuid,
                 _kind_is(ChangeRow.kind, _DELETE),
                 ChangeRow.seq.in_(chunk),
-                ChangeRow.seq
-                <= func.coalesce(least_second_pass_through, ChangeRow.seq),
-                ~referenced,
+                _owed_no_pass(connection.dialect.name, partition_uuid),
             )
         )
 
 
 async def _delete_unowed_tombstones(connection: AsyncConnection) -> None:
     """
-    Delete, in every partition, the tombstones that every consumer's second passes are past and no failure references.
+    Delete, in every partition, the tombstones that no consumer owes a pass.
 
     One statement for the whole store, so its caller holds off every
     partition's turn while it runs.
     """
+    await connection.execute(
+        delete(ChangeRow).where(
+            _kind_is(ChangeRow.kind, _DELETE),
+            _owed_no_pass(connection.dialect.name, ChangeRow.partition_uuid),
+        )
+    )
+
+
+def _owed_no_pass(
+    dialect_name: str, partition_uuid: UUID | InstrumentedAttribute[UUID]
+) -> ColumnElement[bool]:
+    """
+    Match a tombstone that no consumer owes a pass: every consumer's second passes in its partition are past it, and no failure references it.
+
+    `partition_uuid` is the tombstone's partition, given as a value where one
+    partition's tombstones are deleted, so the planner chooses a plan for that
+    partition. With no position left in the partition, no consumer owes the
+    tombstone a pass.
+    """
     least_second_pass_through = (
         select(func.min(PositionRow.second_pass_through))
         .where(
-            PositionRow.partition_uuid == ChangeRow.partition_uuid,
+            PositionRow.partition_uuid == partition_uuid,
             PositionRow.kind == _DELETE,
         )
         .correlate(ChangeRow)
@@ -2491,16 +2489,13 @@ async def _delete_unowed_tombstones(connection: AsyncConnection) -> None:
         FailureRow.partition_uuid == ChangeRow.partition_uuid,
         FailureRow.seq == ChangeRow.seq,
     )
-    if connection.dialect.name != "sqlite":
+    if dialect_name != "sqlite":
         # The OFFSET keeps the planner from turning the check into a join
         # over the failures, so each tombstone's are looked up by its number.
         referencing = referencing.offset(literal_column("0"))
-    await connection.execute(
-        delete(ChangeRow).where(
-            _kind_is(ChangeRow.kind, _DELETE),
-            ChangeRow.seq <= func.coalesce(least_second_pass_through, ChangeRow.seq),
-            ~referencing.exists(),
-        )
+    return and_(
+        ChangeRow.seq <= func.coalesce(least_second_pass_through, ChangeRow.seq),
+        ~referencing.exists(),
     )
 
 
