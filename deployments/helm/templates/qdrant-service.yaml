@@ -1,4 +1,4 @@
-{{- if and .Values.qdrant.enabled (eq (include "memmachine.ltmBackend" .) "event") }}
+{{- if .Values.qdrant.enabled }}
 # qdrant-service.yaml
 # ClusterIP Service for internal access to Qdrant.
 # Exposes two ports:
