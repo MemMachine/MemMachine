@@ -1308,7 +1308,7 @@ def test_rest_error_logs_the_traceback_it_leaves_out(caplog, code, error_type):
     assert record.exc_info[1] is cause
 
 
-def _shows_server_source_path(detail: dict[str, object]) -> bool:
+def _shows_server_source_path(detail: dict[str, str | int]) -> bool:
     source = str(Path(memmachine_server.__file__).parent)
     return any(source in str(value) for value in detail.values())
 
