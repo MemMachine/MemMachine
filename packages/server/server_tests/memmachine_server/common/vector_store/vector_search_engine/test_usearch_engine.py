@@ -1,11 +1,15 @@
 """Tests for USearchVectorSearchEngine."""
 
 import math
+import os
 from pathlib import Path
 
 import pytest
 
 from memmachine_server.common.data_types import SimilarityMetric
+from memmachine_server.common.vector_store.vector_search_engine.index_persistence import (
+    index_file_replacement,
+)
 from memmachine_server.common.vector_store.vector_search_engine.usearch_engine import (
     USearchVectorSearchEngine,
 )
@@ -283,7 +287,7 @@ class TestPersistence:
         )
         await engine.add({1: _normalize([1, 0, 0]), 2: _normalize([0, 1, 0])})
 
-        path = str(tmp_path / "test.idx")
+        path = tmp_path / "test.idx"
         await engine.save(path)
 
         engine2 = USearchVectorSearchEngine(
@@ -295,6 +299,89 @@ class TestPersistence:
         assert {m.key for m in result.matches} == {1, 2}
         assert result.matches[0].key == 1
         assert result.matches[0].score == pytest.approx(1.0, abs=0.01)
+
+    @pytest.mark.asyncio
+    async def test_save_leaves_no_temp_file(self, tmp_path: Path):
+        engine = USearchVectorSearchEngine(
+            num_dimensions=NDIM, similarity_metric=SimilarityMetric.COSINE
+        )
+        await engine.add({1: _normalize([1, 0, 0])})
+
+        path = tmp_path / "test.idx"
+        await engine.save(path)
+
+        assert path.exists()
+        assert not (tmp_path / "test.idx.tmp").exists()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_save_keeps_the_previous_index(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        engine = USearchVectorSearchEngine(
+            num_dimensions=NDIM, similarity_metric=SimilarityMetric.COSINE
+        )
+        await engine.add({1: _normalize([1, 0, 0])})
+        path = tmp_path / "test.idx"
+        await engine.save(path)
+        previous_index = path.read_bytes()
+
+        def write_half_then_fail(file_path: Path) -> None:
+            file_path.write_bytes(previous_index[: len(previous_index) // 2])
+            raise RuntimeError("Failed to serialize into stream")
+
+        monkeypatch.setattr(engine._index, "save", write_half_then_fail)
+        with pytest.raises(RuntimeError, match="Failed to serialize into stream"):
+            await engine.save(path)
+
+        assert path.read_bytes() == previous_index
+        assert not (tmp_path / "test.idx.tmp").exists()
+
+    @pytest.mark.asyncio
+    async def test_a_short_write_fails_the_save_and_keeps_the_previous_index(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        engine = USearchVectorSearchEngine(
+            num_dimensions=NDIM, similarity_metric=SimilarityMetric.COSINE
+        )
+        await engine.add({1: _normalize([1, 0, 0])})
+        path = tmp_path / "test.idx"
+        await engine.save(path)
+        previous_index = path.read_bytes()
+
+        await engine.add({2: _normalize([0, 1, 0])})
+        save = engine._index.save
+
+        def save_then_lose_the_last_bytes(file_path: Path) -> None:
+            save(file_path)
+            os.truncate(file_path, file_path.stat().st_size // 2)
+
+        monkeypatch.setattr(engine._index, "save", save_then_lose_the_last_bytes)
+        with pytest.raises(RuntimeError, match="USearch wrote"):
+            await engine.save(path)
+
+        assert path.read_bytes() == previous_index
+        assert not (tmp_path / "test.idx.tmp").exists()
+
+    @pytest.mark.asyncio
+    async def test_load_during_a_save_leaves_the_save_intact(self, tmp_path: Path):
+        engine = USearchVectorSearchEngine(
+            num_dimensions=NDIM, similarity_metric=SimilarityMetric.COSINE
+        )
+        await engine.add({1: _normalize([1, 0, 0])})
+        path = tmp_path / "test.idx"
+        await engine.save(path)
+        published = path.read_bytes()
+
+        engine2 = USearchVectorSearchEngine(
+            num_dimensions=NDIM, similarity_metric=SimilarityMetric.COSINE
+        )
+        with index_file_replacement(path) as index_temp_file_path:
+            index_temp_file_path.write_bytes(b"the next index")
+            await engine2.load(path)
+
+        assert path.read_bytes() == b"the next index" != published
+        result = await _search_one(engine2, _normalize([1, 0, 0]), limit=2)
+        assert {m.key for m in result.matches} == {1}
 
 
 # -- SearchResult types --

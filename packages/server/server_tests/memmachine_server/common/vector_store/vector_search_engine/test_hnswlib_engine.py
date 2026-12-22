@@ -3,6 +3,7 @@
 import math
 import os
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -21,6 +22,9 @@ pytest.importorskip("hnswlib", reason="needs the hnswlib extra")
 from memmachine_server.common.data_types import SimilarityMetric
 from memmachine_server.common.vector_store.vector_search_engine.hnswlib_engine import (
     HnswlibVectorSearchEngine,
+)
+from memmachine_server.common.vector_store.vector_search_engine.index_persistence import (
+    index_file_replacement,
 )
 
 NDIM = 3
@@ -317,6 +321,20 @@ class TestSearchDot:
 # -- Persistence --
 
 
+class _ShortWritingIndex:
+    """An hnswlib index whose `save_index` returns without raising after writing half the file."""
+
+    def __init__(self, index: Any) -> None:
+        self._index = index
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._index, name)
+
+    def save_index(self, path_to_index: str) -> None:
+        self._index.save_index(path_to_index)
+        os.truncate(path_to_index, self._index.index_file_size() // 2)
+
+
 class TestPersistence:
     @pytest.mark.asyncio
     async def test_save_and_load(self, tmp_path: Path):
@@ -325,7 +343,7 @@ class TestPersistence:
         )
         await engine.add({1: _normalize([1, 0, 0]), 2: _normalize([0, 1, 0])})
 
-        path = str(tmp_path / "test.hnswlib")
+        path = tmp_path / "test.hnswlib"
         await engine.save(path)
 
         engine2 = HnswlibVectorSearchEngine(
@@ -352,7 +370,7 @@ class TestPersistence:
         )
         await engine.remove([2])
 
-        path = str(tmp_path / "test.hnswlib")
+        path = tmp_path / "test.hnswlib"
         await engine.save(path)
 
         engine2 = HnswlibVectorSearchEngine(
@@ -362,6 +380,60 @@ class TestPersistence:
 
         result = await _search_one(engine2, _normalize([1, 0, 0]), limit=3)
         assert {m.key for m in result.matches} == {1, 3}
+
+    @pytest.mark.asyncio
+    async def test_save_leaves_no_temp_file(self, tmp_path: Path):
+        engine = HnswlibVectorSearchEngine(
+            num_dimensions=NDIM, similarity_metric=SimilarityMetric.COSINE
+        )
+        await engine.add({1: _normalize([1, 0, 0])})
+
+        path = tmp_path / "test.hnswlib"
+        await engine.save(path)
+
+        assert path.exists()
+        assert not (tmp_path / "test.hnswlib.tmp").exists()
+
+    @pytest.mark.asyncio
+    async def test_a_short_write_fails_the_save_and_keeps_the_previous_index(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        engine = HnswlibVectorSearchEngine(
+            num_dimensions=NDIM, similarity_metric=SimilarityMetric.COSINE
+        )
+        await engine.add({1: _normalize([1, 0, 0])})
+        path = tmp_path / "test.hnswlib"
+        await engine.save(path)
+        previous_index = path.read_bytes()
+
+        await engine.add({2: _normalize([0, 1, 0])})
+        monkeypatch.setattr(engine, "_index", _ShortWritingIndex(engine._index))
+        with pytest.raises(RuntimeError, match="hnswlib wrote"):
+            await engine.save(path)
+
+        assert path.read_bytes() == previous_index
+        assert not (tmp_path / "test.hnswlib.tmp").exists()
+
+    @pytest.mark.asyncio
+    async def test_load_during_a_save_leaves_the_save_intact(self, tmp_path: Path):
+        engine = HnswlibVectorSearchEngine(
+            num_dimensions=NDIM, similarity_metric=SimilarityMetric.COSINE
+        )
+        await engine.add({1: _normalize([1, 0, 0])})
+        path = tmp_path / "test.hnswlib"
+        await engine.save(path)
+        published = path.read_bytes()
+
+        engine2 = HnswlibVectorSearchEngine(
+            num_dimensions=NDIM, similarity_metric=SimilarityMetric.COSINE
+        )
+        with index_file_replacement(path) as index_temp_file_path:
+            index_temp_file_path.write_bytes(b"the next index")
+            await engine2.load(path)
+
+        assert path.read_bytes() == b"the next index" != published
+        result = await _search_one(engine2, _normalize([1, 0, 0]), limit=2)
+        assert {m.key for m in result.matches} == {1}
 
 
 # -- allow_replace_deleted=True (slot reclamation) --
@@ -627,7 +699,7 @@ class TestReplaceDeletedSlotReclamation:
         await engine.add(vecs)
         await engine.remove([5, 15, 25])
 
-        path = str(tmp_path / "engine.bin")
+        path = tmp_path / "engine.bin"
         await engine.save(path)
 
         engine2 = HnswlibVectorSearchEngine(
