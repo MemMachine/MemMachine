@@ -337,7 +337,7 @@ def _retry_after_seconds(headers: httpx.Headers) -> float | None:
     retry_after = headers.get("retry-after")
     if retry_after is None:
         return None
-    if re.fullmatch(r"\s*[0-9]+\s*", retry_after):
+    if re.fullmatch(r"\s*[0-9]+\s*", retry_after, re.ASCII):
         return float(retry_after)
     try:
         retry_time = parsedate_to_datetime(retry_after)

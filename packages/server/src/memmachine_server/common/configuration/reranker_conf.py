@@ -148,9 +148,8 @@ def _validate_cohere_key(cohere_key: SecretStr | None) -> SecretStr | None:
     return cohere_key
 
 
-# The key is checked in its type, so that the check gets the SecretStr that
-# CohereRerankerConf.resolve_cohere_key returns, and a validation error shows
-# the key masked.
+# A check in the type runs after the key is wrapped in a SecretStr, so its
+# error shows the key masked.
 _CohereKey = Annotated[SecretStr | None, AfterValidator(_validate_cohere_key)]
 
 

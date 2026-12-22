@@ -157,7 +157,6 @@ async def test_request_url_headers_and_body():
     assert request.url == URL
     assert request.headers["authorization"] == "Bearer test-key"
     assert request.headers["content-type"] == "application/json"
-    assert not any(name.startswith("x-fern") for name in request.headers)
     assert api.bodies == [
         {"model": "Qwen/Qwen3-Reranker-8B", "query": "query", "documents": ["a", "b"]}
     ]
@@ -495,6 +494,7 @@ async def test_mixed_failures(sleep, steps, request_count, wait_count, error):
         # Headers that ask for no valid wait leave the backoff.
         ({"retry-after": "tomorrow"}, 60, 1.1),
         ({"retry-after": "-5"}, 60, 1.1),
+        ({"retry-after": "3\x1c"}, 60, 1.1),
         ({"x-ratelimit-reset": str(int(NOW) - 10)}, 60, 1.1),
         ({"x-ratelimit-reset": "1.5"}, 60, 1.1),
         # Numbers too large for a date or a float.

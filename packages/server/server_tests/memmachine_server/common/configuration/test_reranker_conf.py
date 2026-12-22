@@ -262,7 +262,7 @@ def test_cohere_key_defaults_to_none():
         "SECRET-k\u00e9y",
     ],
 )
-def test_cohere_key_that_no_http_header_can_carry_is_refused_unrepeated(cohere_key):
+def test_malformed_cohere_key_is_refused_unrepeated(cohere_key):
     # Loaded as the server loads the config file, whose errors show inputs.
     with pytest.raises(ValidationError) as exc_info:
         ResourcesConf.model_validate(
@@ -463,6 +463,7 @@ def test_cohere_rerank_url_joins_base_url_and_rerank_path(
         "/v2/re rank",
         "/v2/rerank\n",
         "/v2/rerank\t",
+        "/v2/rerank\x00",
     ],
 )
 def test_cohere_rerank_path_must_be_a_path(rerank_path):
@@ -484,6 +485,7 @@ def test_cohere_rerank_path_must_be_a_path(rerank_path):
         "http://localhost:8000\n",
         "http://localhost:0",
         "http://localhost:65536",
+        "http://:8000",
     ],
 )
 def test_cohere_base_url_must_be_an_http_url_that_httpx_can_send(base_url):
