@@ -158,26 +158,42 @@ have to wait for an `upsert` or a `delete` to finish its work in SQLite.
 
 ## Replay
 
-At startup the store loads each partition's saved index, replays every
-operation still in the partition's pending log into it, and marks them
-applied. A row replay cannot honor
-is one the store never writes: an upsert with no vector, a vector that is not
-a whole number of 32-bit floats or not the store's width, or an unknown
-operation type. Another writer damaged the database.
+## Replay at startup
 
-Skipping such a row would lose its record from search for good. Until the
-next save, the log holds the only copy of the vector. A skipped row reaches
-neither the engine nor the update that marks it applied, so every restart
-skips it again, and the record stays in the records table, absent from every
-search, with nothing reporting it.
+At startup, the store finds the partitions that have operations in the pending
+operations log. For each one, it loads the saved index, if there is one,
+applies the operations to it, and marks them as applied.
 
-Replay raises `PendingOperationCorruptError` instead, naming the store, the
-partition, the row, and the fault, and leaves the log as it is. Startup
-replays every partition of the store, so the store does not start until the
-row is repaired or its loss is accepted on purpose. Clearing the log to get
-past the error would discard the only copy of every unsaved vector in it.
+The saved index can already hold some of these operations. Applying them again
+changes nothing, because the replay first removes every key that the
+operations name, then adds the vectors of the `upsert`s.
 
-`IndexLoadError` asks for the opposite judgment. Its cause is whatever the
-engine's backend raised, and backends report a truncated index and a denied
-permission alike, so the cause decides between rebuilding the index and
-fixing the disk.
+### Operations that cannot be applied
+
+Some operations are ones that the store never writes, so something else
+changed the database:
+
+- an `upsert` with no vector
+- a vector that is not a whole number of 32-bit floats, or that has the wrong
+  number of dimensions
+- an operation of an unknown type
+
+For any of these, `startup` raises `PendingOperationCorruptError`, which names
+the store, the partition, the key, and the fault. It leaves the partition's
+log as it is. The store does not start until someone repairs the row, or
+deletes it and accepts the loss.
+
+Skipping the row would lose a vector, and nothing would report it. Until the
+next save, the log holds the only copy of the vector. The record would stay in
+the records table, no search would find it, and every later startup would skip
+the row again. Deleting the whole log would also get past the error, but it
+would lose every vector that is not in a saved index.
+
+### Indexes that cannot be loaded
+
+If a saved index cannot be loaded, the store raises `IndexLoadError`. The
+engines' libraries raise the same type of error for a truncated file as for a
+file that the process may not read, so the store does not say which it was.
+The error's cause has the library's message. Someone has to read it before
+choosing a remedy, because a truncated index has to be rebuilt, and an index
+that cannot be read may be intact.
