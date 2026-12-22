@@ -38,7 +38,7 @@ export interface ClientOptions {
  *   - name: The name the database is configured under.
  *   - kind: The kind of database, such as `sql`, `neo4j`, or `qdrant`.
  *   - status: `ok`, `unreachable`, or `timeout`.
- *   - required: Whether creating a project uses the database, or an add or search uses it when it names no memory types and its project has the default configuration; only a required database that fails makes the server answer 503.
+ *   - required: Whether creating a project, or a default add or search, reaches it; only a required database that fails makes the server answer 503.
  */
 export interface HealthStatus {
   status: string

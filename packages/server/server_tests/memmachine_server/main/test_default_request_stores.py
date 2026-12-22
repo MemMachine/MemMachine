@@ -2,13 +2,13 @@
 The stores that creating a project or a default request reaches are the stores readiness requires.
 
 `Configuration.required_database_ids()` states, from the configuration alone,
-which databases these are; readiness answers 503 only for those. A default
-request is an add or a search that names no memory types, on a project with the
-default configuration. These tests drive the real `MemMachine` request path and
-record which database ids its database manager is asked for, so the rule fails
-here when the code it describes changes. The required ids are those that
-creating the project or either request reaches: an add always writes the
-episode store, while a search on a new project need not read it.
+which databases creating a project, or a default add or search on it (one that
+names no memory types), reaches; readiness answers 503 only for those. These
+tests drive the real `MemMachine` request path and record which database ids
+its database manager is asked for, so the rule fails here when the code it
+describes changes. The required ids are those the creation or either request
+reaches: an add always writes the episode store, while a search on a new
+project need not read it.
 
 The database manager serves every SQL database from a SQLite file and every
 vector store from sqlite-vec, so the stores above it run unchanged. Only what

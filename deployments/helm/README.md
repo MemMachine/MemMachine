@@ -433,13 +433,12 @@ curl http://<node-ip>:31001/api/v2/ready
 
 The readiness probe uses `/api/v2/ready`, which answers 503 while a required
 database does not answer, so Kubernetes stops routing requests to the pod
-until it recovers. A required database is one that creating a project uses, or
-that an add or search uses when it names no memory types and its project has
-the default configuration. These are the session and episode databases, the
-chosen long-term memory backend's store, event memory's stores whenever event
-memory is configured, and semantic memory's databases while semantic memory is
-enabled. With this chart's default configuration, every database it names is
-required. Any other database the configuration names is checked and reported
+until it recovers. A required database is one that creating a
+project, or a default add or search, reaches: the session and episode
+databases, the chosen long-term memory backend's store, and semantic memory's databases while semantic memory
+is enabled. With this chart's default configuration, every database it names
+is required. Any other database the configuration names, such as the other
+backend's store or the store of a disabled section, is checked and reported
 with `required: false`; while one of those fails the endpoint answers 200
 with status `degraded`, because every replica shares it and taking them all
 out of service would refuse requests that do not use it. A database that is

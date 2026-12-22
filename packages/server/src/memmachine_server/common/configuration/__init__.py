@@ -660,15 +660,15 @@ class Configuration(BaseModel):
         Return the ids of the databases that creating a project or a default request reaches.
 
         A default request is an add or a search that names no memory types, on
-        a project that has the deployment's default configuration. The
-        databases are the session and episode store databases; the stores
-        of the deployment's long-term memory backend while episodic memory and
+        a project with the default configuration. The databases are the
+        session and episode store databases; the stores of the deployment's
+        long-term memory backend while episodic memory and
         long-term memory are enabled; event memory's stores whenever the
-        deployment configures event memory, because creating a project creates
-        its event memory partition; and semantic memory's storage and config
-        database while semantic memory is enabled. Every replica shares these
-        stores, so an outage of one fails creating projects, or default
-        requests, on every replica alike.
+        deployment configures event memory, because creating a project
+        creates its event memory partition; and semantic memory's
+        storage and config database while semantic memory is enabled. Every replica
+        shares these stores, so an outage of one fails them on every
+        replica alike.
 
         It reflects the configuration as it stands. MemMachine resolves the
         configuration once, at startup: it turns long-term memory off when it
@@ -714,7 +714,7 @@ class Configuration(BaseModel):
         backend's stores while episodic memory or long-term memory is
         disabled; and semantic memory's storage and config database while
         semantic memory is disabled. Event memory's stores are never among
-        them while the deployment configures event memory, since creating a
+        them while the deployment configures event memory, since every new
         project then reaches them. Only some requests reach them, so their
         outage fails only those requests. They are still checked and reported;
         deleting a project still uses semantic memory's storage while semantic

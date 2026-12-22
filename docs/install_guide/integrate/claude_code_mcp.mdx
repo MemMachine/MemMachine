@@ -158,15 +158,15 @@ If you have MemMachine installed locally, create or edit the `.mcp.json` file in
 
 <Step title="Create the Project">
 
-The MCP tools do not create projects, so create the one that the MCP server uses for your `MM_USER_ID`, with a script from the MemMachine repository.
+The MCP tools do not create projects, so create the one that the MCP server uses for your `MM_USER_ID`.
 
-**Option A (Docker):** run [`tools/create_project.py`](https://github.com/MemMachine/MemMachine/blob/main/tools/create_project.py) against the server in the container:
+**Option A (Docker):**
 
 ```bash
-uv run tools/create_project.py http://localhost:8080 mcp-universal mcp-your-username
+uvx --from memmachine-client mem-cli --base-url http://localhost:8080 projects get-or-create --org-id mcp-universal --project-id mcp-your-username
 ```
 
-**Option B (Direct Command):** run [`tools/create_mcp_project.py`](https://github.com/MemMachine/MemMachine/blob/main/tools/create_mcp_project.py) in the Python environment that has MemMachine installed:
+**Option B (Direct Command):** run [`tools/create_mcp_project.py`](https://github.com/MemMachine/MemMachine/blob/main/tools/create_mcp_project.py) from the MemMachine repository, in the Python environment that has MemMachine installed:
 
 ```bash
 MEMORY_CONFIG=/absolute/path/to/config.yml MM_USER_ID=your-username python tools/create_mcp_project.py

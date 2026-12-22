@@ -120,10 +120,10 @@ First, start MemMachine using the provided script:
 
 This will start all required services (PostgreSQL, Neo4j, and MemMachine) in Docker containers. The MemMachine container will be named `memmachine-app`.
 
-Then create the project that the MCP server uses for your user ID with [`tools/create_project.py`](https://github.com/MemMachine/MemMachine/blob/main/tools/create_project.py):
+Then create the project that the MCP server uses for your user ID:
 
 ```
-uv run tools/create_project.py http://localhost:8080 mcp-universal mcp-your-name
+uvx --from memmachine-client mem-cli --base-url http://localhost:8080 projects get-or-create --org-id mcp-universal --project-id mcp-your-name
 ```
 
 **Step 2: Configure Claude Desktop**
