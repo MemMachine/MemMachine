@@ -92,15 +92,6 @@ Here is a sample `openclaw.json` entry:
 }
 ```
 
-On a self-hosted server, create the project that `orgId` and `projectId` name
-before you enable the plugin, which does not create it. Use
-[`tools/create_project.py`](https://github.com/MemMachine/MemMachine/blob/main/tools/create_project.py)
-from the MemMachine repository:
-
-```bash
-uv run tools/create_project.py http://host:port openclaw openclaw
-```
-
 ### Configuration entries
 
 Here are the required configuration entries:

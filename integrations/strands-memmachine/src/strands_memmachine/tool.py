@@ -275,6 +275,12 @@ class MemMachineClient:
         url = f"{self.base_url}{path}"
         logger.debug("MemMachine API %s %s", method, url)
         response = self.session.request(method, url, json=json_data, timeout=60)
+        if response.status_code == 404 and path in ("/v2/memories", "/v2/memories/search"):
+            # The project does not exist yet: create it, and try again. The
+            # request names no project, so the server uses its default.
+            project = {"org_id": "universal", "project_id": "universal"}
+            self.session.post(f"{self.base_url}/v2/projects", json=project, timeout=60)
+            response = self.session.request(method, url, json=json_data, timeout=60)
         response.raise_for_status()
         return response
 

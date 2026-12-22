@@ -19,10 +19,10 @@ MemMachine provides a toolset that integrates with FastGPT workflows, enabling A
 
 ## Available Tools
 
-The tools do not create projects. Before you use them, create the project that `orgId` and `projectId` name with [`tools/create_project.py`](../../tools/create_project.py):
+The tools do not create projects. On a self-hosted server, create the project that `orgId` and `projectId` name before you use them:
 
 ```bash
-uv run tools/create_project.py http://host:port universal universal
+uvx --from memmachine-client mem-cli --base-url http://host:port projects get-or-create --org-id universal --project-id universal
 ```
 
 ### 1. Store Memory
