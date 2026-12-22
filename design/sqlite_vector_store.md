@@ -24,9 +24,9 @@ the key.
 
 ### What a reused key would break
 
-**A record could be returned with another record's score.** `query` holds no
-lock between its search and its read of the rows, so a `delete` and an
-`upsert` can run in between:
+A record could be returned with another record's score. `query` holds no lock
+between its search and its read of the rows, so a `delete` and an `upsert` can
+run in between:
 
 1. Record A has key 7. A `query` searches the engine, which scores A's vector
    1.0 and returns key 7.
@@ -37,16 +37,6 @@ lock between its search and its read of the rows, so a `delete` and an
 B's vector was never compared with the query vector. Nothing in the result
 shows that, because B exists and the score is in range.
 
-**A record could lose its vector.** A `delete` holds no lock between its
-commit and its change to the engine, so an `upsert` can run in between:
-
-1. A `delete` of A commits. The engine still holds A's vector under key 7.
-2. An `upsert` inserts B, which gets key 7, and replaces A's vector in the
-   engine with B's.
-3. The `delete` removes key 7 from the engine, and B's vector with it.
-
-B is then in the records table, but no search finds it.
-
 ### How reuse is prevented
 
 SQLite reuses keys by default. An `INTEGER PRIMARY KEY` column, such as
@@ -56,9 +46,8 @@ value is deleted, the next row gets that value again.
 
 The records table is therefore declared with `AUTOINCREMENT`, which makes
 SQLite give each new row a higher value than any row of the table has ever
-had. In the first case above, the `query` finds no row for key 7 and leaves
-the match out, so it can return fewer than `limit` matches. In the second, the
-`delete` removes a key that only A has had.
+had. In the case above, the `query` finds no row for key 7 and leaves the
+match out, so it can return fewer than `limit` matches.
 
 The cost is one more write for an insert, because SQLite records the highest
 value in its `sqlite_sequence` table. Dropping a partition's records table
@@ -111,32 +100,48 @@ lock before the trim, so a search does not wait for the whole transaction. A
 `query` can still wait for its commit, because it reads rows from the same
 database.
 
-## Write order
+## The write lock
 
-A write commits to SQLite and then applies to the engine. Without more, two
-writes to one partition could reach the engine in the opposite order to the
-one they committed in:
+An `upsert` or a `delete` has two steps: it commits to SQLite, then changes
+the engine. A second lock, the write lock, makes the `upsert`s and `delete`s
+of a partition run one at a time, so the engine gets their changes in the
+order in which they committed.
 
-- An upsert that overtakes a delete of the same record re-adds a vector for a
-  record that is gone. The vector wins result slots, resolves to no row, and
-  is dropped from them, and the next save publishes it.
-- Two upserts of one record that invert leave the engine serving the older
-  vector.
+### What would go wrong without it
 
-Row ids do not prevent either, because an upsert of an existing record keeps
-its row id. The engine lock does not either: a write takes it after its
-commit, so a write that committed later can take it first.
+The engine lock is not enough. An `upsert` or a `delete` takes it only after
+its commit, so one that commits later can take it first.
 
-A save in that window loses a write outright. A save writes the index and
-then trims every applied operation from the log. A write that applied after
-the file was written but before the trim is in neither the file nor the log.
+**The engine could keep a vector that it should not have:**
 
-The store keeps one write lock per partition, shared by every handle on the
-partition. A write holds it from before its SQL transaction through its
-engine apply, the update that marks its operations applied, and any save it
-triggers; shutdown holds it for each partition's save. The engine therefore
-sees a partition's writes in commit order, and no write applies between a
-save's file write and its trim. Reads take no write lock.
+1. An `upsert` of record A commits.
+2. A `delete` of A commits, and removes A's key from the engine.
+3. The `upsert` adds A's vector to the engine.
 
-A handle is built per `get_partition` call, so a lock held by a handle would
-serialize nothing across handles; the store owns the lock for that reason.
+The engine now holds a vector under a key that has no row. The vector can take
+one of the `limit` places in a search, and the `query` then leaves it out and
+returns fewer matches. The next save writes it to the index file. Two
+`upsert`s of one record can be swapped in the same way, which leaves the older
+vector in the engine.
+
+**A save could lose a vector.** A save writes the index file, then trims the
+pending operations log. The trim deletes every operation that is marked as
+applied to the engine:
+
+1. A save writes the index file.
+2. An `upsert` adds a vector to the engine and marks its operation as applied.
+3. The save trims the log, and deletes that operation.
+
+The vector is then in neither the file nor the log, so it is lost when the
+process ends, unless a later save writes it.
+
+### What it covers
+
+An `upsert` or a `delete` holds the write lock from before its transaction
+until it has changed the engine, marked its operations as applied, and
+finished any save that it started. `shutdown` holds it while it saves the
+partition. A `query` never takes it.
+
+The lock belongs to the store, and every handle on a partition uses the same
+one. Each call of `get_partition` makes a new handle, so a lock that belonged
+to a handle would not hold off the `upsert`s and `delete`s of another.
