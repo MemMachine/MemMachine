@@ -167,21 +167,13 @@ class RerankerManager(BaseResourceManager[Reranker]):
 
         conf = self.conf.cohere[name]
 
-        if conf.base_url is None:
-            if os.environ.get("CO_API_URL"):
-                raise ValueError(
-                    f"Cohere reranker '{name}' has no base_url, so it would send "
-                    "requests to Cohere's API, but the CO_API_URL environment "
-                    "variable is set, and MemMachine doesn't read it. Set "
-                    "base_url to the rerank API's URL, or unset CO_API_URL."
-                )
-            if conf.cohere_key is None or not conf.cohere_key.get_secret_value():
-                raise ValueError(
-                    f"Cohere reranker '{name}' has no cohere_key, which Cohere's "
-                    "API needs. Set cohere_key, such as to $COHERE_API_KEY to "
-                    "read that environment variable, or set base_url to a rerank "
-                    "API that needs no key."
-                )
+        if conf.base_url is None and os.environ.get("CO_API_URL"):
+            raise ValueError(
+                f"Cohere reranker '{name}' has no base_url, so it would send "
+                "requests to Cohere's API, but the CO_API_URL environment "
+                "variable is set, and MemMachine doesn't read it. Set "
+                "base_url to the rerank API's URL, or unset CO_API_URL."
+            )
 
         client = httpx.AsyncClient(
             timeout=conf.request_timeout_seconds, follow_redirects=True

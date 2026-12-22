@@ -15,6 +15,7 @@ from pydantic import (
     PrivateAttr,
     SecretStr,
     field_validator,
+    model_validator,
 )
 
 from memmachine_server.common.configuration.mixin_confs import (
@@ -134,6 +135,7 @@ class AmazonBedrockRerankerConf(
 
 
 _COHERE_API_BASE_URL = "https://api.cohere.com"
+_COHERE_API_DOMAINS = ("cohere.com", "cohere.ai")
 
 
 def _validate_cohere_key(cohere_key: SecretStr | None) -> SecretStr | None:
@@ -160,8 +162,9 @@ class CohereRerankerConf(YamlSerializableMixin, WithValueFromEnv):
         default=None,
         description=(
             "API key of Cohere or of the server at base_url, sent as a "
-            "Bearer token; none is sent when it is unset or empty. Can "
-            "reference an environment variable using $ENV_NAME syntax."
+            "Bearer token; none is sent when it is unset or empty. "
+            "Required when base_url is unset. Can reference an "
+            "environment variable using $ENV_NAME syntax."
         ),
     )
     model: str = Field(
@@ -245,6 +248,16 @@ class CohereRerankerConf(YamlSerializableMixin, WithValueFromEnv):
                     "base_url must be an http or https URL with a host, a valid "
                     f"port, and no spaces, query or fragment: base_url={v!r}"
                 )
+            host = url.host.rstrip(".")
+            if "v1" in url.path.split("/") and any(
+                host == domain or host.endswith("." + domain)
+                for domain in _COHERE_API_DOMAINS
+            ):
+                raise ValueError(
+                    "base_url for Cohere's API must not have /v1 in its path, "
+                    "because rerank_path has the API version; drop /v1: "
+                    f"base_url={v!r}"
+                )
         return v
 
     @field_validator("rerank_path")
@@ -264,6 +277,19 @@ class CohereRerankerConf(YamlSerializableMixin, WithValueFromEnv):
                 f"control characters, query or fragment: rerank_path={v!r}"
             )
         return v
+
+    @model_validator(mode="after")
+    def _require_cohere_key_for_cohere_api(self) -> Self:
+        """Refuse a config that would send requests to Cohere's API with no key."""
+        if self.base_url is None and (
+            self.cohere_key is None or not self.cohere_key.get_secret_value()
+        ):
+            raise ValueError(
+                "cohere_key is needed for Cohere's API. Set cohere_key, such as "
+                "to $COHERE_API_KEY to read that environment variable, or set "
+                "base_url to a rerank API that needs no key."
+            )
+        return self
 
     @property
     def rerank_url(self) -> str:

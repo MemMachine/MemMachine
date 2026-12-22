@@ -12,11 +12,12 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture
 def reranker(cohere_client, cohere_integration_config):
+    api_key = SecretStr(cohere_integration_config["api_key"])
     return CohereReranker(
         CohereRerankerParams(
             client=cohere_client,
-            url=CohereRerankerConf().rerank_url,
-            api_key=SecretStr(cohere_integration_config["api_key"]),
+            url=CohereRerankerConf(cohere_key=api_key).rerank_url,
+            api_key=api_key,
             model="rerank-english-v3.0",
         )
     )

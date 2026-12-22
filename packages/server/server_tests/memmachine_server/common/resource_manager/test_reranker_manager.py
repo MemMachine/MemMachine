@@ -394,35 +394,11 @@ async def test_cohere_reranker_sends_no_key_to_another_host_it_is_redirected_to(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("environment", "cohere_key", "error"),
-    [
-        ({}, None, "has no cohere_key, which Cohere's API needs"),
-        ({}, SecretStr(""), "has no cohere_key, which Cohere's API needs"),
-        # Neither variable is read for an unset cohere_key.
-        (
-            {"CO_API_KEY": "key", "COHERE_API_KEY": "key"},
-            None,
-            "has no cohere_key, which Cohere's API needs",
-        ),
-        (
-            {"CO_API_URL": "http://localhost:8000"},
-            SecretStr("test-cohere-key"),
-            "the CO_API_URL environment variable is set",
-        ),
-    ],
-)
-async def test_build_cohere_reranker_without_base_url_fails_in_place_of_a_silent_mistake(
-    http_clients,
-    without_cohere_environment,
-    monkeypatch,
-    environment,
-    cohere_key,
-    error,
+async def test_build_cohere_reranker_without_base_url_fails_when_co_api_url_is_set(
+    http_clients, without_cohere_environment, monkeypatch
 ):
-    for variable, value in environment.items():
-        monkeypatch.setenv(variable, value)
-    reranker_manager = cohere_reranker_manager(cohere_key=cohere_key)
+    monkeypatch.setenv("CO_API_URL", "http://localhost:8000")
+    reranker_manager = cohere_reranker_manager(cohere_key=SecretStr("test-cohere-key"))
 
     await reranker_manager.build_all()
 
@@ -430,7 +406,9 @@ async def test_build_cohere_reranker_without_base_url_fails_in_place_of_a_silent
     assert reranker_manager.get_resource_status("cohere_reranker_id") == (
         ResourceStatus.FAILED
     )
-    assert error in str(reranker_manager.get_resource_error("cohere_reranker_id"))
+    assert "the CO_API_URL environment variable is set" in str(
+        reranker_manager.get_resource_error("cohere_reranker_id")
+    )
     assert reranker_manager.has_reranker("bm_ranker_id")
     assert http_clients.clients == []
 
@@ -530,9 +508,10 @@ async def test_close_closes_the_http_clients_and_forgets_the_rerankers(http_clie
 
 
 @pytest.mark.asyncio
-async def test_close_forgets_build_errors(without_cohere_environment):
-    # With neither base_url nor cohere_key, the build fails.
-    reranker_manager = cohere_reranker_manager()
+async def test_close_forgets_build_errors(without_cohere_environment, monkeypatch):
+    # With CO_API_URL set and no base_url, the build fails.
+    monkeypatch.setenv("CO_API_URL", "http://localhost:8000")
+    reranker_manager = cohere_reranker_manager(cohere_key=SecretStr("test-cohere-key"))
     await reranker_manager.build_all()
     assert reranker_manager.get_resource_status("cohere_reranker_id") == (
         ResourceStatus.FAILED

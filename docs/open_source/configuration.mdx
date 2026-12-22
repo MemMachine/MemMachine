@@ -680,7 +680,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
     | `config.model_id` | Bedrock model ID.                                                    | *Required for Bedrock*.   |
     | `config.cohere_key` | API key for `cohere`, sent as a Bearer token: a Cohere API key, or the key of the server at `config.base_url`. Leave it out for a server that needs no key. | *Required for Cohere's API* |
     | `config.model` | Rerank model for `cohere`. | `rerank-english-v3.0` |
-    | `config.base_url` | Base URL of a Cohere-compatible rerank API for `cohere`, such as a vLLM server. | Cohere's API, `https://api.cohere.com` |
+    | `config.base_url` | Base URL of a Cohere-compatible rerank API for `cohere`, such as a vLLM server. For Cohere's own API it has no `/v1`, since `config.rerank_path` has the version. | Cohere's API, `https://api.cohere.com` |
     | `config.rerank_path` | Path of the rerank endpoint for `cohere`, joined to `config.base_url`, such as `/v1/rerank`. It starts with `/` and has no spaces or query. | `/v2/rerank` |
     | `config.request_timeout_seconds` | Whole seconds a rerank request of `cohere` may take; must be positive. | `30` |
     | `config.max_retry_interval_seconds` | Maximal wait in whole seconds before `cohere` sends a request again; must be positive. | `60` |

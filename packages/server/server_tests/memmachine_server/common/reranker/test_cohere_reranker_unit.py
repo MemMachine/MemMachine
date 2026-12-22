@@ -44,7 +44,10 @@ class FakeRerankAPI:
         if isinstance(step, httpx.Response):
             return step
         if isinstance(step, int):
-            return httpx.Response(step, json={"message": f"status {step}"})
+            # Fixed bytes: how httpx writes json= differs between versions.
+            return httpx.Response(
+                step, content=f'{{"message":"status {step}"}}'.encode()
+            )
         if isinstance(step, type):
             raise step(f"{step.__name__} on request {len(self.requests)}")
         documents = json.loads(request.content)["documents"]
@@ -180,6 +183,20 @@ async def test_blank_query_is_replaced():
         await reranker.score("  ", ["a"])
 
     assert api.bodies[0]["query"] == "."
+
+
+@pytest.mark.asyncio
+async def test_additional_body_parameters_replace_fields_of_the_request():
+    api = FakeRerankAPI()
+    async with reranker_for(
+        api,
+        additional_body_parameters={"model": "other-model", "query": "other query"},
+    ) as reranker:
+        await reranker.score("query", ["a"])
+
+    assert api.bodies == [
+        {"model": "other-model", "query": "other query", "documents": ["a"]}
+    ]
 
 
 @pytest.mark.asyncio
