@@ -36,7 +36,9 @@ async def get_memmachine(request: Request) -> MemMachine:
 
 
 @dataclass(frozen=True)
-class _SessionData:
+class SessionData:
+    """Project-scoped session data passed to MemMachine calls."""
+
     org_id: str
     project_id: str
 
@@ -45,11 +47,12 @@ class _SessionData:
         return f"{self.org_id}/{self.project_id}"
 
 
-async def _add_messages_to(
+async def add_messages_to(
     target_memories: list[MemoryTypeE],
     spec: AddMemoriesSpec,
     memmachine: MemMachine,
 ) -> list[AddMemoryResult]:
+    """Add the spec's messages to the target memories as episodes."""
     episodes: list[EpisodeEntry] = [
         EpisodeEntry(
             content=message.content,
@@ -64,7 +67,7 @@ async def _add_messages_to(
     ]
 
     episode_ids = await memmachine.add_episodes(
-        session_data=_SessionData(
+        session_data=SessionData(
             org_id=spec.org_id,
             project_id=spec.project_id,
         ),
@@ -74,12 +77,13 @@ async def _add_messages_to(
     return [AddMemoryResult(uid=e_id) for e_id in episode_ids]
 
 
-async def _delete_memories(
+async def delete_memories(
     spec: DeleteMemoriesSpec,
     memmachine: MemMachine,
 ) -> None:
+    """Delete the episodes and semantic features the spec lists."""
     delete_episodes = memmachine.delete_episodes(
-        session_data=_SessionData(
+        session_data=SessionData(
             org_id=spec.org_id,
             project_id=spec.project_id,
         ),
@@ -91,14 +95,15 @@ async def _delete_memories(
     await asyncio.gather(delete_episodes, delete_semantics)
 
 
-async def _search_target_memories(
+async def search_target_memories(
     target_memories: list[MemoryTypeE],
     spec: SearchMemoriesSpec,
     memmachine: MemMachine,
 ) -> SearchResult:
+    """Search the target memories with the spec's query and filters."""
     logger.debug("Service received search: query=%s", spec.query)
     results = await memmachine.query_search(
-        session_data=_SessionData(
+        session_data=SessionData(
             org_id=spec.org_id,
             project_id=spec.project_id,
         ),
@@ -132,13 +137,14 @@ async def _search_target_memories(
     )
 
 
-async def _list_target_memories(
+async def list_target_memories(
     target_memories: list[MemoryTypeE],
     spec: ListMemoriesSpec,
     memmachine: MemMachine,
 ) -> ListResult:
+    """List one page of the target memories that match the spec's filters."""
     results = await memmachine.list_search(
-        session_data=_SessionData(
+        session_data=SessionData(
             org_id=spec.org_id,
             project_id=spec.project_id,
         ),

@@ -1,7 +1,7 @@
 """Unit tests for the Episode → Event translation in LongTermMemory."""
 
 from datetime import UTC, datetime
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 import pytest
 
@@ -17,7 +17,6 @@ from memmachine_server.episodic_memory.event_memory.data_types import (
     TextBlock,
 )
 from memmachine_server.episodic_memory.long_term_memory.long_term_memory import (
-    _EVENT_UUID_NAMESPACE,
     LongTermMemory,
 )
 
@@ -52,7 +51,10 @@ def _episode(
 def test_event_uuid_is_deterministic_uuid5_of_episode_uid():
     episode = _episode(uid="abc-123")
     event = LongTermMemory._episode_to_event(episode)
-    assert event.uuid == uuid5(_EVENT_UUID_NAMESPACE, str(episode.uid))
+    # The namespace that stored event UUIDs were made with, written out so that
+    # a change to it fails this test.
+    namespace = UUID("8c2c0e0a-3a2f-4b9c-9d1f-9b6c2a3a4f7e")
+    assert event.uuid == uuid5(namespace, str(episode.uid))
     # Stable across calls.
     assert LongTermMemory._episode_to_event(episode).uuid == event.uuid
 

@@ -20,7 +20,6 @@ from memmachine_server.common.configuration.database_conf import (
 )
 from memmachine_server.common.resource_manager.database_manager import DatabaseManager
 from memmachine_server.server.api_v2.health import (
-    _MILVUS_PING_MARGIN_SECONDS,
     STORE_CHECK_DEADLINE_SECONDS,
     STORE_CHECK_REUSE_SECONDS,
     StoreHealthChecker,
@@ -837,12 +836,12 @@ async def test_a_milvus_ping_outlasts_the_deadline():
     milvus_client.list_collections = AsyncMock(return_value=[])
     manager.milvus_clients = {"db_milvus": milvus_client}
 
-    await _checker(manager, deadline_seconds=0.25).check()
+    await _checker(manager).check()
 
-    milvus_client.list_collections.assert_awaited_once_with(
-        timeout=0.25 + _MILVUS_PING_MARGIN_SECONDS
-    )
-    assert _MILVUS_PING_MARGIN_SECONDS > 0
+    (ping,) = milvus_client.list_collections.await_args_list
+    assert ping.args == ()
+    assert set(ping.kwargs) == {"timeout"}
+    assert ping.kwargs["timeout"] > STORE_CHECK_DEADLINE_SECONDS
 
 
 @pytest.mark.asyncio

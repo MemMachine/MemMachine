@@ -45,7 +45,7 @@ from memmachine_server.common.partition_registry.sqlalchemy_partition_registry i
     PurgeQueueRow,
     SQLAlchemyPartitionRegistry,
     SQLAlchemyPartitionRegistryParams,
-    _prefix_range_end,
+    prefix_range_end,
 )
 from memmachine_server.common.sql import enable_sqlite_explicit_begin
 
@@ -2400,7 +2400,7 @@ def test_a_prefixs_range_end_bounds_exactly_the_strings_with_the_prefix():
     encoded = {string: string.encode() for string in strings}
 
     for prefix in (string for string in strings if len(string) <= 2):
-        range_end = _prefix_range_end(prefix)
+        range_end = prefix_range_end(prefix)
         encoded_range_end = None if range_end is None else range_end.encode()
         for string in strings:
             in_range = encoded[prefix] <= encoded[string] and (

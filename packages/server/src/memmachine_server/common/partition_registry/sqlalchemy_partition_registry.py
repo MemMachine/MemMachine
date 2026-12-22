@@ -435,7 +435,7 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
             if after is not None and after >= prefix
             else PartitionRow.partition_name >= prefix,
         ]
-        range_end = _prefix_range_end(prefix)
+        range_end = prefix_range_end(prefix)
         if range_end is not None:
             conditions.append(PartitionRow.partition_name < range_end)
         async with self._engine.connect() as connection:
@@ -744,7 +744,7 @@ async def _unregister_where(
     return True
 
 
-def _prefix_range_end(prefix: str) -> str | None:
+def prefix_range_end(prefix: str) -> str | None:
     """
     The first string that sorts after every string starting with a prefix.
 

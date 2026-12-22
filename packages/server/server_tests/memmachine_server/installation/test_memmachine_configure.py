@@ -27,7 +27,6 @@ from memmachine_server.installation.memmachine_configure import (
     MacosInstaller,
     WindowsEnvironment,
     WindowsInstaller,
-    _safe_extract_zip,
 )
 
 MOCK_GPG_KEY_CONTENT = "mocked-gpg-key-content"
@@ -319,7 +318,7 @@ def _make_zip(tmp_path: Path, entries: list[tuple[str, bytes, int]]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# _safe_extract_zip - path-traversal tests
+# WindowsEnvironment.extract_zip - path-traversal tests
 # ---------------------------------------------------------------------------
 
 
@@ -334,7 +333,7 @@ def test_safe_extract_zip_normal(tmp_path: Path) -> None:
             ("top.txt", b"world", 0),
         ],
     )
-    _safe_extract_zip(zip_path, str(extract_to))
+    WindowsEnvironment().extract_zip(zip_path, str(extract_to))
     assert (extract_to / "subdir" / "file.txt").read_bytes() == b"hello"
     assert (extract_to / "top.txt").read_bytes() == b"world"
 
@@ -348,7 +347,7 @@ def test_safe_extract_zip_rejects_path_traversal(tmp_path: Path) -> None:
         [("../evil.txt", b"pwned", 0)],
     )
     with pytest.raises(ValueError, match="would extract outside"):
-        _safe_extract_zip(zip_path, str(extract_to))
+        WindowsEnvironment().extract_zip(zip_path, str(extract_to))
 
 
 def test_safe_extract_zip_rejects_absolute_path(tmp_path: Path) -> None:
@@ -360,7 +359,7 @@ def test_safe_extract_zip_rejects_absolute_path(tmp_path: Path) -> None:
         [("/etc/passwd", b"bad", 0)],
     )
     with pytest.raises(ValueError, match="would extract outside"):
-        _safe_extract_zip(zip_path, str(extract_to))
+        WindowsEnvironment().extract_zip(zip_path, str(extract_to))
 
 
 def test_safe_extract_zip_rejects_symlink_entry(tmp_path: Path) -> None:
@@ -374,7 +373,7 @@ def test_safe_extract_zip_rejects_symlink_entry(tmp_path: Path) -> None:
         [("link", b"../secret", symlink_attr)],
     )
     with pytest.raises(ValueError, match="symlink"):
-        _safe_extract_zip(zip_path, str(extract_to))
+        WindowsEnvironment().extract_zip(zip_path, str(extract_to))
 
 
 def test_safe_extract_zip_no_traversal_no_false_positive(tmp_path: Path) -> None:
@@ -386,23 +385,5 @@ def test_safe_extract_zip_no_traversal_no_false_positive(tmp_path: Path) -> None
         [("file..name.txt", b"ok", 0)],
     )
     # Should not raise
-    _safe_extract_zip(zip_path, str(extract_to))
+    WindowsEnvironment().extract_zip(zip_path, str(extract_to))
     assert (extract_to / "file..name.txt").read_bytes() == b"ok"
-
-
-# ---------------------------------------------------------------------------
-# WindowsEnvironment.extract_zip - delegates to _safe_extract_zip
-# ---------------------------------------------------------------------------
-
-
-def test_windows_environment_extract_zip_delegates(tmp_path: Path) -> None:
-    """WindowsEnvironment.extract_zip uses _safe_extract_zip and rejects traversal."""
-    extract_to = tmp_path / "out"
-    extract_to.mkdir()
-    zip_path = _make_zip(
-        tmp_path,
-        [("../escape.txt", b"bad", 0)],
-    )
-    env = WindowsEnvironment()
-    with pytest.raises(ValueError, match="would extract outside"):
-        env.extract_zip(zip_path, str(extract_to))

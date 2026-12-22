@@ -10,7 +10,6 @@ from memmachine_server.common.sql_lease_lock import (
     LeaseLostError,
     SQLLeaseLockService,
 )
-from memmachine_server.common.sql_lease_lock._store import _metadata
 
 pytestmark = pytest.mark.integration
 
@@ -59,8 +58,6 @@ async def test_postgres_exclusive_expiry_and_fencing(
         with pytest.raises(LeaseLostError):
             await short.renew()
     finally:
-        async with sqlalchemy_pg_engine.begin() as conn:
-            await conn.run_sync(_metadata.drop_all)
         await second_engine.dispose()
 
 
@@ -80,6 +77,4 @@ async def test_postgres_simultaneous_writers_are_exclusive(
         )
         assert sum(grant is not None for grant in grants) == 1
     finally:
-        async with sqlalchemy_pg_engine.begin() as conn:
-            await conn.run_sync(_metadata.drop_all)
         await second_engine.dispose()

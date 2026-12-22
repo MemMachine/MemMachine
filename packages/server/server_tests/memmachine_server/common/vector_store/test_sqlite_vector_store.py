@@ -39,12 +39,11 @@ from memmachine_server.common.vector_store.sqlite_properties import (
     property_column_name,
 )
 from memmachine_server.common.vector_store.sqlite_vector_store import (
+    BaseSQLiteVectorStore,
     IndexLoadError,
     SQLiteVectorStore,
     SQLiteVectorStoreParams,
     SQLiteVectorStorePartition,
-    _PartitionRow,
-    _PendingOperationRow,
 )
 from memmachine_server.common.vector_store.vector_search_engine.usearch_engine import (
     USearchVectorSearchEngine,
@@ -64,6 +63,13 @@ INDEXED_PROPERTIES: dict[str, PropertyType] = {
     "active": bool,
     "created_at": datetime,
 }
+
+# The store's partition and pending operation tables, read through the public
+# ORM base class.
+partition_table = BaseSQLiteVectorStore.metadata.tables["vector_store_sqlite_pt"]
+pending_operation_table = BaseSQLiteVectorStore.metadata.tables[
+    "vector_store_sqlite_pd_op"
+]
 
 
 def _normalize(vector: list[float]) -> list[float]:
@@ -1253,7 +1259,7 @@ async def _pending_operation_count(engine) -> int:
     async with session_factory() as session:
         return (
             await session.execute(
-                select(func.count()).select_from(_PendingOperationRow)
+                select(func.count()).select_from(pending_operation_table)
             )
         ).scalar_one()
 
@@ -1262,7 +1268,7 @@ async def _set_all_pending_operations_unapplied(engine) -> None:
     """Mark all pending operations as unapplied (simulates crash before engine apply)."""
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
     async with session_factory() as session, session.begin():
-        await session.execute(update(_PendingOperationRow).values(applied=False))
+        await session.execute(update(pending_operation_table).values(applied=False))
 
 
 async def _unapplied_operation_counts(engine) -> dict[str, int]:
@@ -1271,9 +1277,9 @@ async def _unapplied_operation_counts(engine) -> dict[str, int]:
     async with session_factory() as session:
         rows = (
             await session.execute(
-                select(_PendingOperationRow.vector_store_name, func.count())
-                .where(_PendingOperationRow.applied.is_(False))
-                .group_by(_PendingOperationRow.vector_store_name)
+                select(pending_operation_table.c.vector_store_name, func.count())
+                .where(pending_operation_table.c.applied.is_(False))
+                .group_by(pending_operation_table.c.vector_store_name)
             )
         ).all()
     return {row[0]: row[1] for row in rows}
@@ -1489,9 +1495,9 @@ async def _get_index_saved(engine, partition_uuid: UUID) -> bool | None:
     async with session_factory() as session:
         return (
             await session.execute(
-                select(_PartitionRow.index_saved).where(
-                    _PartitionRow.vector_store_name == VECTOR_STORE_NAME,
-                    _PartitionRow.partition_uuid == partition_uuid,
+                select(partition_table.c.index_saved).where(
+                    partition_table.c.vector_store_name == VECTOR_STORE_NAME,
+                    partition_table.c.partition_uuid == partition_uuid,
                 )
             )
         ).scalar_one_or_none()
@@ -1937,8 +1943,8 @@ async def _unapplied_pending_count(engine: AsyncEngine) -> int:
         return int(
             await connection.scalar(
                 select(func.count())
-                .select_from(_PendingOperationRow)
-                .where(_PendingOperationRow.applied.is_(False))
+                .select_from(pending_operation_table)
+                .where(pending_operation_table.c.applied.is_(False))
             )
             or 0
         )
@@ -1992,7 +1998,7 @@ class TestMoreRecordsThanOneStatementCanBind:
             # Mark every operation unapplied so the final count checks the replay.
             async with async_sessionmaker(engine)() as session, session.begin():
                 await session.execute(
-                    update(_PendingOperationRow).values(applied=False)
+                    update(pending_operation_table).values(applied=False)
                 )
 
             await vector_store.shutdown()

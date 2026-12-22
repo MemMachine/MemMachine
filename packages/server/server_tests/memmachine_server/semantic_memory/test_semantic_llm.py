@@ -4,8 +4,8 @@ import pytest
 
 from memmachine_server.common.language_model import LanguageModel
 from memmachine_server.semantic_memory.semantic_llm import (
-    _features_to_consolidation_format,
-    _features_to_llm_format,
+    features_to_consolidation_format,
+    features_to_llm_format,
     llm_consolidate_features,
     llm_feature_update,
 )
@@ -283,7 +283,7 @@ class TestConsolidationSerialization:
         need them."""
         import json
 
-        formatted = _features_to_llm_format(features_with_ids)
+        formatted = features_to_llm_format(features_with_ids)
         serialized = json.dumps(formatted)
 
         assert "42" not in serialized
@@ -294,7 +294,7 @@ class TestConsolidationSerialization:
         the LLM can return them in ``keep_memories``."""
         import json
 
-        formatted = _features_to_consolidation_format(features_with_ids)
+        formatted = features_to_consolidation_format(features_with_ids)
         serialized = json.dumps(formatted)
 
         assert "42" in serialized
@@ -304,7 +304,7 @@ class TestConsolidationSerialization:
     def test_consolidation_format_preserves_all_fields(self, features_with_ids):
         """Each entry in the consolidation format should have tag, feature,
         value, and metadata.id."""
-        formatted = _features_to_consolidation_format(features_with_ids)
+        formatted = features_to_consolidation_format(features_with_ids)
 
         assert len(formatted) == 2
         entry = formatted[0]

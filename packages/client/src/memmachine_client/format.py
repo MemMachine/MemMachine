@@ -5,7 +5,7 @@ client-side consumers get the same compact representation the server
 uses when feeding memories into language models.
 
 Episodic format matches ``string_from_episode_context`` in the server.
-Semantic format matches ``_features_to_llm_format`` in the server.
+Semantic format matches ``features_to_llm_format`` in the server.
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ def format_semantic_memories(features: Iterable[SemanticFeature]) -> str:
 
     Produces a ``{tag: {feature_name: value}}`` structure, omitting all
     metadata for context efficiency.  This mirrors the server's
-    ``_features_to_llm_format`` output.
+    ``features_to_llm_format`` output.
 
     Args:
         features: Semantic memory entries from a search or list result.

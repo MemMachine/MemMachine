@@ -179,7 +179,7 @@ class LiteLLMLanguageModel(OpenAIChatCompletionsLanguageModel):
             try:
                 return await litellm.acompletion(**merged_args)
             except Exception as e:
-                if not _is_retryable_litellm_error(e) or attempt >= max_attempts:
+                if not is_retryable_litellm_error(e) or attempt >= max_attempts:
                     error_message = (
                         f"[call uuid: {generate_response_call_uuid}] "
                         "Giving up generating response "
@@ -204,7 +204,7 @@ class LiteLLMLanguageModel(OpenAIChatCompletionsLanguageModel):
         raise RuntimeError("unreachable")
 
 
-def _is_retryable_litellm_error(exc: BaseException) -> bool:
+def is_retryable_litellm_error(exc: BaseException) -> bool:
     """Return True for transient LiteLLM errors worth retrying.
 
     LiteLLM raises subclasses of `litellm.exceptions.*` that mirror the

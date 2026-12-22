@@ -24,7 +24,7 @@ from memmachine_server.common.data_types import ExternalServiceAPIError  # noqa:
 from memmachine_server.common.language_model.litellm_language_model import (  # noqa: E402
     LiteLLMLanguageModel,
     LiteLLMLanguageModelParams,
-    _is_retryable_litellm_error,
+    is_retryable_litellm_error,
 )
 
 
@@ -281,7 +281,7 @@ def test_is_retryable_litellm_error_recognizes_known_classes() -> None:
     ]
     for name, expected in cases:
         cls = type(name, (Exception,), {})
-        assert _is_retryable_litellm_error(cls()) is expected, name
+        assert is_retryable_litellm_error(cls()) is expected, name
 
 
 @pytest.mark.asyncio

@@ -23,9 +23,10 @@ from memmachine_server.semantic_memory.semantic_model import (
 logger = logging.getLogger(__name__)
 
 
-def _features_to_llm_format(
+def features_to_llm_format(
     features: list[SemanticFeature],
 ) -> dict[str, dict[str, str]]:
+    """Serialize features for the update LLM as ``{tag: {feature_name: value}}``."""
     structured_features: dict[str, dict[str, str]] = {}
 
     for feature in features:
@@ -39,12 +40,12 @@ def _features_to_llm_format(
     return structured_features
 
 
-def _features_to_consolidation_format(
+def features_to_consolidation_format(
     features: list[SemanticFeature],
 ) -> list[dict[str, str | dict[str, str | None]]]:
     """Serialize features for the consolidation LLM, preserving metadata IDs.
 
-    Unlike ``_features_to_llm_format`` (used for updates), this format
+    Unlike ``features_to_llm_format`` (used for updates), this format
     matches the schema described in the consolidation prompt — each memory
     is a flat object with ``tag``, ``feature``, ``value``, and
     ``metadata.id`` so the LLM can reference IDs in ``keep_memories``.
@@ -77,7 +78,7 @@ async def llm_feature_update(
     user_prompt = (
         "The old feature set is provided below:\n"
         "<OLD_PROFILE>\n"
-        f"{json.dumps(_features_to_llm_format(features), ensure_ascii=False)}\n"
+        f"{json.dumps(features_to_llm_format(features), ensure_ascii=False)}\n"
         "</OLD_PROFILE>\n"
         "\n"
         "The history is provided below:\n"
@@ -134,7 +135,7 @@ async def llm_consolidate_features(
     parsed_output = await model.generate_parsed_response(
         system_prompt=consolidate_prompt,
         user_prompt=json.dumps(
-            _features_to_consolidation_format(features), ensure_ascii=False
+            features_to_consolidation_format(features), ensure_ascii=False
         ),
         output_format=SemanticConsolidateMemoryRes,
     )
