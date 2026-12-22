@@ -93,12 +93,12 @@ Here is a sample `openclaw.json` entry:
 ```
 
 On a self-hosted server, create the project that `orgId` and `projectId` name
-before you enable the plugin. The plugin does not create it:
+before you enable the plugin, which does not create it. Use
+[`tools/create_project.py`](https://github.com/MemMachine/MemMachine/blob/main/tools/create_project.py)
+from the MemMachine repository:
 
 ```bash
-curl -X POST http://host:port/api/v2/projects \
-  -H "Content-Type: application/json" \
-  -d '{"org_id": "openclaw", "project_id": "openclaw"}'
+uv run tools/create_project.py http://host:port openclaw openclaw
 ```
 
 ### Configuration entries

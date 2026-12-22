@@ -12,34 +12,21 @@ Server API using `curl` commands. It can also be found in our [Quick Start Guide
 
 ### Prerequisites
 
-First, ensure your stand alone MCP server is up and running. You can use these sample commands to create the schema of the configured databases, then start it:
+First, ensure your stand alone MCP server is up and running. You can use these sample commands to create the schema of the configured databases, create your project, then start it:
 
 ```
 MEMORY_CONFIG=config.yml uv run memmachine-server prepare
-MEMORY_CONFIG=config.yml uv run memmachine-mcp-http --host localhost --port 8080
+MEMORY_CONFIG=config.yml MM_USER_ID=user uv run tools/create_mcp_project.py
+MEMORY_CONFIG=config.yml MM_USER_ID=user uv run memmachine-mcp-http --host localhost --port 8080
 ```
 
 In which `config.yml` is your MemMachine configuration file.  `localhost` and `8080` are the host and port
 where the MCP server will listen for requests.
 
 The MCP tools do not create projects, and until the project exists, adds and searches return status `422`.
-Projects are created through the REST API, which `memmachine-server` serves and the stand alone MCP servers do not.
-Before you start a stand alone MCP server, start `memmachine-server` with the same configuration file, create the
-project, and stop it again:
-
-```bash
-MEMORY_CONFIG=config.yml uv run memmachine-server
-```
-
-```bash
-curl -X POST http://localhost:8080/api/v2/projects \
-  -H "Content-Type: application/json" \
-  -d '{"org_id": "mcp-universal", "project_id": "mcp-user"}'
-```
-
-`mcp-universal` and `mcp-user` are the organization and the project of a client that sets the user ID `user` and
-no other ID. The Docker Compose setup already runs `memmachine-server`, so it needs only the `curl` command.
-
+[`tools/create_mcp_project.py`](https://github.com/MemMachine/MemMachine/blob/main/tools/create_mcp_project.py)
+creates the project of the user ID in `MM_USER_ID`. A client that sends another `user-id` header uses another
+project, so run the script once for each user ID.
 
 If you want to check that the server is running correctly, you can use following steps to query the tools
 available on the server with `curl`.
@@ -133,6 +120,12 @@ First, start MemMachine using the provided script:
 
 This will start all required services (PostgreSQL, Neo4j, and MemMachine) in Docker containers. The MemMachine container will be named `memmachine-app`.
 
+Then create the project that the MCP server uses for your user ID with [`tools/create_project.py`](https://github.com/MemMachine/MemMachine/blob/main/tools/create_project.py):
+
+```
+uv run tools/create_project.py http://localhost:8080 mcp-universal mcp-your-name
+```
+
 **Step 2: Configure Claude Desktop**
 
 Edit `claude_desktop_config.json` with the following configuration:
@@ -145,7 +138,7 @@ Edit `claude_desktop_config.json` with the following configuration:
       "args": [
         "exec",
         "-e",
-        "MM_USER_ID=Your Name",
+        "MM_USER_ID=your-name",
         "-i",
         "memmachine-app",
         "/app/.venv/bin/memmachine-mcp-stdio"
@@ -159,7 +152,7 @@ Edit `claude_desktop_config.json` with the following configuration:
 }
 ```
 
-Replace `Your Name` with your desired user ID. The `memmachine-app` is the default container name created by the Docker Compose setup.
+Replace `your-name` with your desired user ID, here and in the command above. It cannot contain spaces. The `memmachine-app` is the default container name created by the Docker Compose setup.
 
 **Configuration Details:**
 - `memmachine-app`: The Docker container name (default from `memmachine-compose.sh`)
@@ -172,10 +165,11 @@ Replace `Your Name` with your desired user ID. The `memmachine-app` is the defau
 Here is an example of working in the development environment with `uv`.  In order to call the command,
 you need to have `uv` installed and issue `uv build` to build the project first.
 
-The desktop app starts the MCP server itself, so create the schema of the configured databases first:
+The desktop app starts the MCP server itself, so create the schema of the configured databases and your project first:
 
 ```
 MEMORY_CONFIG=config.yml uv run memmachine-server prepare
+MEMORY_CONFIG=config.yml MM_USER_ID=user uv run tools/create_mcp_project.py
 ```
 
 ```

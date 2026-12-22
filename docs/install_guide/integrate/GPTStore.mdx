@@ -91,12 +91,10 @@ Scroll to **Capabilities** and enable:
 
 ## **4. Add MemMachine Action**
 
-The instructions above use the project `universal` of the organization `universal`. Create it on your MemMachine server first:
+The instructions above use the project `universal` of the organization `universal`. Create it on your MemMachine server first with [`tools/create_project.py`](https://github.com/MemMachine/MemMachine/blob/main/tools/create_project.py) from the MemMachine repository:
 
 ```bash
-curl -X POST https://your-memmachine-host/api/v2/projects \
-  -H "Content-Type: application/json" \
-  -d '{"org_id": "universal", "project_id": "universal"}'
+uv run tools/create_project.py https://your-memmachine-host universal universal
 ```
 
 Click:
