@@ -634,36 +634,23 @@ Every operation on the handle with valid arguments that begins after that
 partition is deleted raises `PartitionDeletedError`, and a partition created
 again under the same name is a new partition the old handle cannot reach.
 
-The owner fences each of its operations with the partition's registration:
-an operation that writes calls `require_current` before and after its
-writes, one that reads calls it before its reads, and one that deletes calls
-it after its deletes. For event memory, an encode writes, a query reads, and
-a forget deletes.
+The owner fences each of its operations with the partition's registration.
 
-- The check before an operation follows the owner's own validation of its
-  inputs; an operation with nothing to send (no events to encode or forget)
-  checks too.
-- The check after a write makes a write that completed to a partition
-  deleted meanwhile raise instead of reporting success.
-- A delete is checked once, after it runs: it adds nothing a purge must
-  reclaim, and a stale handle's delete reaches its own partition's records
-  alone.
 - A handle reaches the registry through its registration.
-- A read is not checked afterward. A deleted partition's records stay until
-  a purge round claims its tombstone, after the retention, so a read in
-  flight when the deletion commits still finds the partition's records and
-  returns what it would have returned had the partition not been deleted,
-  and no state partway through a deletion.
+- A deleted partition's records stay until a purge round claims its tombstone,
+  after the retention, so a read in flight when the deletion commits still
+  finds the partition's records and returns what it would have returned had
+  the partition not been deleted, and no state partway through a deletion.
 - Stores, SQL ones included, check nothing themselves. No lock on the
   registry, and no lock within a process, is held across a store's call or
   transaction.
 
-A write can still land in a deleted partition: between its two checks, or
-after its process died before the second check. No store refuses it, and no
-query begun after the deletion returns it, so the purge reclaims it, which is
-why a tombstone waits out a retention before its purge starts. The retention is
-chosen to exceed how long a write can be in flight after the check before it.
-That time has three parts: the operation's own work before it writes, such as
+A write can still land in a deleted partition, when the deletion commits while
+the write is in flight. No store refuses it, and no query begun after the
+deletion returns it, so the purge reclaims it, which is why a tombstone waits
+out a retention before its purge starts. The retention is chosen to exceed how
+long a write can be in flight after the owner's check that admits it. That
+time has three parts: the operation's own work before it writes, such as
 segmenting, deriving, and embedding an encode's events; the time the client
 allows the write, such as a remote store's request timeout or, on PostgreSQL,
 the driver's `command_timeout`; and the time a backend can take, after the
@@ -671,10 +658,9 @@ client stops waiting, to apply a write it has received (see
 [purge](vector_store_purge.md#tombstones)). The server's configuration checks
 the retention against one of these parts, a Qdrant or Milvus store's request
 timeout (see [Event memory on the registry](#event-memory-on-the-registry));
-that the retention also exceeds the other parts is assumed. Checking before
-the operation's work saves that work for an operation on a deleted partition. A
-process paused, or an event loop stalled, between its check and its send or
-commit is outside this design.
+that the retention also exceeds the other parts is assumed. A process paused,
+or an event loop stalled, between its check and its send or commit is outside
+this design.
 
 ### Deletion and purge
 
@@ -802,9 +788,8 @@ differs where a store is remote:
 - Deletion is `DELETE ... RETURNING` followed by the queue insert. No write
   to a remote store holds the partition's row, so the deletion does not wait
   for such writes.
-- A write is fenced by a registry read before and after it (a read by one
-  before, a delete by one after), since the write is not in the registry's
-  database and no lock can span it.
+- A write is fenced by the owner's reads of the registry, since the write is
+  not in the registry's database and no lock can span it.
 - The purge works on one tombstone per call, and each store deletes in the
   way that measured best on its backend.
 - The purge claim is a lease, committed before the round, rather than the
@@ -848,9 +833,9 @@ differs where a store is remote:
   for itself. A purge round drops once the purge is finished in every store,
   so the drop removes the last of the partition from every store.
 - **The owner fences each operation by its registration.** One liveness and
-  late-write mechanism serves every store, the registry can live in a
-  database apart from the stores', and an operation makes one check before
-  and one after its writes, whatever number of stores it calls.
+  late-write mechanism serves every store, the registry can live in a database
+  apart from the stores', and an operation checks its registration the same
+  way whatever number of stores it calls.
 - **Lookup and deletion each take a name or a UUID** (see [Names and
   UUIDs](#names-and-uuids)).
   - By name, a caller that holds only a name deletes in one registry call,
@@ -1036,11 +1021,10 @@ differs where a store is remote:
   liveness in the same statement as each read and, while it writes, hold a
   lock that a deletion of the partition waits for, so no SQL write would land
   late. With the registry's tables in the same database, the store would do so
-  through a predicate the registry supplies. It would prevent late SQL writes
-  and, for an owner whose stores are all in that database, save the check
-  after a write, at the cost of placing the registry in that database. It
-  cannot cover a store outside that database, so an owner with such a store
-  would need both mechanisms (see [Comparison with a catalog in the stores'
+  through a predicate the registry supplies. It would prevent late SQL writes,
+  at the cost of placing the registry in that database. It cannot cover a
+  store outside that database, so an owner with such a store would need both
+  mechanisms (see [Comparison with a catalog in the stores'
   database](#comparison-with-a-catalog-in-the-stores-database)).
 - **Namespaces fixed by each memory system.** A library user could then run
   no more than one owner of each memory system per registry database.

@@ -59,11 +59,11 @@ A tombstone becomes *due* once the partition namespace's
   that no search reads. A round that lists records an earlier round deleted,
   before the deletion is reflected, deletes them again: a repeated round,
   never a wrong result.
-- **The retention decides nothing about validity.** A stale write is
-  reported by its owner's check after it; the retention only has to outlast the
-  longest write in flight and then the read delay. A write that lands after its
-  tombstone is gone stays in a deleted partition no search reads: leaked
-  storage, never a wrong result.
+- **The retention decides nothing about validity.** A stale write is reported
+  by its owner's fencing; the retention only has to outlast the longest write
+  in flight and then the read delay. A write that lands after its tombstone is
+  gone stays in a deleted partition no search reads: leaked storage, never a
+  wrong result.
 - **The configuration enforces a floor of 10 × the vector store's
   `request_timeout_seconds` + 300 s** on event memory's retention when its
   vector store is Qdrant or Milvus. The request timeout is the only part of
