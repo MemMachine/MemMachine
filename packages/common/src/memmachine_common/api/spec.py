@@ -180,24 +180,16 @@ class ProjectConfig(BaseModel):
     """
     Project configuration model.
 
-    Identifies the long-term-memory backend and the resource ids it should
-    bind to. If any string field is left empty (""), the server falls back to
-    its globally-configured defaults.
-
-    Backend selection:
-    - `backend="event"` (default for new projects): uses the server's event
-      memory, its vector store, segment store, and embedder.
-    - `backend="declarative"`: uses VectorGraphStore. Requires
-      `vector_graph_store`.
-    - Empty/null `backend`: server falls back to its parse-time default
-      (declarative, for backwards compatibility with pre-discriminator clients).
+    A project's long-term memory uses the server's event memory: its vector
+    store, segment store, and embedder. If `reranker` is left empty (""), the
+    server falls back to its globally-configured default.
     """
 
     backend: Annotated[
-        Literal["declarative", "event"] | None,
+        Literal["event"] | None,
         Field(
             default=None,
-            description=("Long-term memory backend. New projects should set 'event'."),
+            description="Long-term memory backend. Null is the same as 'event'.",
         ),
     ]
 
@@ -216,15 +208,6 @@ class ProjectConfig(BaseModel):
             default="",
             description=SpecDoc.EMBEDDER_ID,
             examples=Examples.EMBEDDER,
-        ),
-    ]
-
-    # Declarative-backend resource id.
-    vector_graph_store: Annotated[
-        str,
-        Field(
-            default="",
-            description="VectorGraphStore resource id (declarative backend only)",
         ),
     ]
 
@@ -1683,7 +1666,6 @@ class StoreKind(Enum):
 
     SQL = "sql"
     NEO4J = "neo4j"
-    NEBULA = "nebula"
     QDRANT = "qdrant"
     MILVUS = "milvus"
     SQLITE_VECTOR_STORE = "sqlite_vector_store"

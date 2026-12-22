@@ -24,7 +24,6 @@ from memmachine_server.common.configuration import Configuration
 from memmachine_server.common.configuration.episodic_config import (
     EpisodicMemoryConf,
     EpisodicMemoryConfPartial,
-    EventLongTermMemoryConf,
     LongTermMemoryConfPartial,
 )
 from memmachine_server.common.configuration.retrieval_config import RetrievalAgentConf
@@ -239,51 +238,31 @@ class MemMachine:
         if ltm.embedder is None:
             return
 
-        # Reranker is required for declarative; optional for event.
-        # `backend is None` means the writer predates the discriminator, so
-        # treat it as declarative for backwards compatibility (matches the
-        # parse-time default).
-        backend = ltm.backend if ltm.backend is not None else "declarative"
-        if backend == "declarative":
-            ltm.reranker = self._resolve_ltm_resource_default(
-                current_value=ltm.reranker,
-                default_getter=lambda: self._conf.default_long_term_memory_reranker,
-                missing_warning=(
-                    "No default reranker configured; disabling long-term episodic memory."
-                ),
+        # The reranker is optional; only resolve if explicit or available as a
+        # default.
+        if ltm.reranker is None:
+            try:
+                ltm.reranker = self._conf.default_long_term_memory_reranker
+            except Exception:
+                ltm.reranker = None
+
+        # vector_store, segment_store, and partition_registry are required
+        # to materialize long-term memory. If any is missing, disable.
+        missing = [
+            name
+            for name, value in (
+                ("vector_store", ltm.vector_store),
+                ("segment_store", ltm.segment_store),
+                ("partition_registry", ltm.partition_registry),
             )
-            if ltm.reranker is None:
-                return
-
-            if ltm.vector_graph_store is None:
-                ltm.vector_graph_store = "default_store"
-        else:
-            # Event backend: reranker is optional; only resolve if explicit or
-            # available as a default.
-            if ltm.reranker is None:
-                try:
-                    ltm.reranker = self._conf.default_long_term_memory_reranker
-                except Exception:
-                    ltm.reranker = None
-
-            # vector_store, segment_store, and partition_registry are required
-            # to materialize an event-backed long-term memory. If any is
-            # missing, disable.
-            missing = [
-                name
-                for name, value in (
-                    ("vector_store", ltm.vector_store),
-                    ("segment_store", ltm.segment_store),
-                    ("partition_registry", ltm.partition_registry),
-                )
-                if value is None
-            ]
-            if missing:
-                self._disable_long_term_memory(
-                    "Event-backed long-term memory requires vector_store, "
-                    f"segment_store, and partition_registry; missing: "
-                    f"{', '.join(missing)}. Disabling long-term episodic memory."
-                )
+            if value is None
+        ]
+        if missing:
+            self._disable_long_term_memory(
+                "Long-term memory requires vector_store, segment_store, and "
+                f"partition_registry; missing: {', '.join(missing)}. Disabling "
+                "long-term episodic memory."
+            )
 
     def _disable_long_term_memory(self, warning_message: str) -> None:
         """Disable long-term memory and emit a warning message."""
@@ -641,10 +620,7 @@ class MemMachine:
             user_conf.session_key = session_key
             episodic_conf = user_conf.merge(self._conf.episodic_memory)
             if episodic_conf.long_term_memory is not None:
-                if isinstance(episodic_conf.long_term_memory, EventLongTermMemoryConf):
-                    deployment_event_memory_ids(self._conf)
-                elif episodic_conf.long_term_memory.embedder is not None:
-                    self._conf.check_embedder(episodic_conf.long_term_memory.embedder)
+                deployment_event_memory_ids(self._conf)
                 if episodic_conf.long_term_memory.reranker is not None:
                     self._conf.check_reranker(episodic_conf.long_term_memory.reranker)
         except ValidationError as e:

@@ -261,8 +261,8 @@ def test_parse_unknown_provider_raises():
         "databases": {"bad_storage": {"provider": "unknown_db", "host": "localhost"}},
     }
     message = (
-        "Supported providers are: neo4j, postgres, sqlite, nebula_graph, qdrant, "
-        "milvus, sqlite_vector_store, sqlite_vec_vector_store"
+        "Supported providers are: neo4j, postgres, sqlite, qdrant, milvus, "
+        "sqlite_vector_store, sqlite_vec_vector_store"
     )
     with pytest.raises(ValueError, match=message):
         DatabasesConf.parse(input_dict)
@@ -273,7 +273,6 @@ def test_parse_empty_storage_returns_empty_conf():
     storage_conf = DatabasesConf.parse(input_dict)
     assert storage_conf.neo4j_confs == {}
     assert storage_conf.relational_db_confs == {}
-    assert storage_conf.nebula_graph_confs == {}
     assert storage_conf.qdrant_confs == {}
     assert storage_conf.milvus_confs == {}
     assert storage_conf.sqlite_vector_store_confs == {}

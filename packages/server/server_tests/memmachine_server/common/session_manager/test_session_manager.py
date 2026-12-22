@@ -9,8 +9,8 @@ from sqlalchemy import delete, insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from memmachine_server.common.configuration.episodic_config import (
-    DeclarativeLongTermMemoryConf,
     EpisodicMemoryConf,
+    LongTermMemoryConf,
 )
 from memmachine_server.common.errors import (
     SessionAlreadyExistsError,
@@ -63,10 +63,8 @@ def episodic_memory_conf():
     """Fixture for a dummy EpisodicMemoryConf object."""
     return EpisodicMemoryConf(
         session_key="test_session",
-        long_term_memory=DeclarativeLongTermMemoryConf(
+        long_term_memory=LongTermMemoryConf(
             session_id="test_session",
-            vector_graph_store="test_store",
-            embedder="test_embedder",
             reranker="test_reranker",
         ),
         long_term_memory_enabled=True,

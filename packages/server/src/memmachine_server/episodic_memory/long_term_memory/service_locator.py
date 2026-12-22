@@ -8,9 +8,7 @@ from pydantic import InstanceOf
 
 from memmachine_server.common.configuration import Configuration
 from memmachine_server.common.configuration.episodic_config import (
-    DeclarativeLongTermMemoryConf,
     DeriverConf,
-    EventLongTermMemoryConf,
     LongTermMemoryConf,
     PassthroughSegmenterConf,
     SegmenterConf,
@@ -32,10 +30,6 @@ from memmachine_server.common.partition_registry import (
 from memmachine_server.common.reranker import Reranker
 from memmachine_server.common.resource_manager import CommonResourceManager
 from memmachine_server.common.vector_store import VectorStore, VectorStoreSchema
-from memmachine_server.episodic_memory.declarative_memory import (
-    DeclarativeMemory,
-    DeclarativeMemoryParams,
-)
 from memmachine_server.episodic_memory.event_memory.deriver import Deriver
 from memmachine_server.episodic_memory.event_memory.deriver.text_deriver import (
     SentenceTextDeriver,
@@ -87,29 +81,19 @@ async def long_term_memory_from_config(
     resource_manager: InstanceOf[CommonResourceManager],
 ) -> LongTermMemory:
     """Build a session's LongTermMemory from its configuration and the deployment's resources."""
-    match config:
-        case DeclarativeLongTermMemoryConf():
-            return LongTermMemory(await _declarative_memory(config, resource_manager))
-        case EventLongTermMemoryConf():
-            reranker = (
-                await resource_manager.get_reranker(config.reranker)
-                if config.reranker is not None
-                else None
-            )
-            event_memory = await _event_memory(
-                config, resource_manager, reranker=reranker
-            )
-            return LongTermMemory(
-                await _get_or_create_event_memory_partition(
-                    event_memory, partition_name_for_session(config.session_id)
-                ),
-                episode_storage=await resource_manager.get_episode_storage(),
-                reranker=reranker,
-            )
-        case _:
-            raise NotImplementedError(
-                f"Unsupported long-term memory backend: {type(config).__name__}"
-            )
+    reranker = (
+        await resource_manager.get_reranker(config.reranker)
+        if config.reranker is not None
+        else None
+    )
+    event_memory = await _event_memory(config, resource_manager, reranker=reranker)
+    return LongTermMemory(
+        await _get_or_create_event_memory_partition(
+            event_memory, partition_name_for_session(config.session_id)
+        ),
+        episode_storage=await resource_manager.get_episode_storage(),
+        reranker=reranker,
+    )
 
 
 async def _get_or_create_event_memory_partition(
@@ -170,26 +154,12 @@ async def delete_long_term_memory_storage(
     """
     Delete a session's long-term memory storage.
 
-    The event backend deletes the session's partition by name, without
-    getting or creating it.
+    The session's event memory partition is deleted by name, without getting
+    or creating it.
     """
-    match config:
-        case DeclarativeLongTermMemoryConf():
-            declarative_memory = await _declarative_memory(config, resource_manager)
-            episodes = await declarative_memory.get_matching_episodes()
-            await declarative_memory.delete_episodes(
-                episode.uid for episode in episodes
-            )
-        case EventLongTermMemoryConf():
-            # Deleting a partition uses no reranker.
-            event_memory = await _event_memory(config, resource_manager, reranker=None)
-            await event_memory.delete_partition(
-                partition_name_for_session(config.session_id)
-            )
-        case _:
-            raise NotImplementedError(
-                f"Unsupported long-term memory backend: {type(config).__name__}"
-            )
+    # Deleting a partition uses no reranker.
+    event_memory = await _event_memory(config, resource_manager, reranker=None)
+    await event_memory.delete_partition(partition_name_for_session(config.session_id))
 
 
 async def create_event_memory_storage(
@@ -216,7 +186,7 @@ async def create_event_memory_storage(
         return
     # Creating a partition uses no reranker, segmenter, or deriver.
     event_memory = await _event_memory(
-        EventLongTermMemoryConf(session_id=session_id), resource_manager, reranker=None
+        LongTermMemoryConf(session_id=session_id), resource_manager, reranker=None
     )
     await event_memory.create_partition(partition_name_for_session(session_id))
 
@@ -229,29 +199,12 @@ async def delete_event_memory_storage(
     if resource_manager.config.event_memory_ids() is None:
         return
     await delete_long_term_memory_storage(
-        EventLongTermMemoryConf(session_id=session_id), resource_manager
-    )
-
-
-async def _declarative_memory(
-    config: DeclarativeLongTermMemoryConf,
-    resource_manager: InstanceOf[CommonResourceManager],
-) -> DeclarativeMemory:
-    return DeclarativeMemory(
-        DeclarativeMemoryParams(
-            session_id=config.session_id,
-            vector_graph_store=await resource_manager.get_vector_graph_store(
-                config.vector_graph_store,
-            ),
-            embedder=await resource_manager.get_embedder(config.embedder),
-            reranker=await resource_manager.get_reranker(config.reranker),
-            message_sentence_chunking=config.message_sentence_chunking,
-        ),
+        LongTermMemoryConf(session_id=session_id), resource_manager
     )
 
 
 async def _event_memory(
-    config: EventLongTermMemoryConf,
+    config: LongTermMemoryConf,
     resource_manager: InstanceOf[CommonResourceManager],
     *,
     reranker: Reranker | None,

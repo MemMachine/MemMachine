@@ -11,9 +11,9 @@ writes the episode store, while a search on a new project need not read it.
 
 The database manager serves every SQL database from a SQLite file and every
 vector store from sqlite-vec, so the stores above it run unchanged. Only what
-has no local backend is faked: the graph store a declarative long-term memory
-uses, and the pgvector and Neo4j semantic storages. The getters record the id
-either way, so the faked stores still show which database the code asked for.
+has no local backend is faked: the pgvector and Neo4j semantic storages. The
+getters record the id either way, so the faked stores still show which
+database the code asked for.
 Embedders and language models are faked; no store choice depends on them.
 """
 
@@ -57,7 +57,6 @@ from memmachine_server.common.resource_manager import semantic_manager
 from memmachine_server.common.resource_manager.resource_manager import (
     ResourceManagerImpl,
 )
-from memmachine_server.common.vector_graph_store import VectorGraphStore
 from memmachine_server.main.memmachine import (
     MemMachine,
     prepare_memmachine_partition_registry,
@@ -77,44 +76,7 @@ _SQL_DATABASES = (
     "db_semantic_config",
 )
 _VECTOR_STORES = ("db_vectors", "db_collection")
-_GRAPH_DATABASES = ("db_graph", "db_semantic_graph")
-
-
-class _EmptyVectorGraphStore(VectorGraphStore):
-    """A graph store that keeps nothing and finds nothing."""
-
-    async def add_nodes(self, **kwargs: Any) -> None:
-        pass
-
-    async def add_edges(self, **kwargs: Any) -> None:
-        pass
-
-    async def search_similar_nodes(self, **kwargs: Any) -> list[Any]:
-        return []
-
-    async def search_related_nodes(self, **kwargs: Any) -> list[Any]:
-        return []
-
-    async def search_directional_nodes(self, **kwargs: Any) -> list[Any]:
-        return []
-
-    async def search_matching_nodes(self, **kwargs: Any) -> list[Any]:
-        return []
-
-    async def get_nodes(self, **kwargs: Any) -> list[Any]:
-        return []
-
-    async def delete_nodes(self, **kwargs: Any) -> None:
-        pass
-
-    async def delete_all_data(self) -> None:
-        pass
-
-    async def prepare(self) -> None:
-        pass
-
-    async def close(self) -> None:
-        pass
+_GRAPH_DATABASES = ("db_semantic_graph",)
 
 
 class _UnusedLanguageModel(LanguageModel):
@@ -145,7 +107,6 @@ class _SessionData:
 def _configuration(
     tmp_path: Path,
     *,
-    backend: Literal["declarative", "event"] | None,
     long_term_memory_enabled: bool | None,
     semantic_enabled: bool,
     storage_backend: SemanticMemoryStorageBackend = SemanticMemoryStorageBackend.AUTO,
@@ -153,15 +114,13 @@ def _configuration(
     unset: frozenset[str] = frozenset(),
 ) -> Configuration:
     """
-    A deployment that names both long-term backends' stores and one semantic storage.
+    A deployment that names long-term memory's stores and one semantic storage.
 
     The long-term memory fields `unset` names are left unset.
     """
     long_term_memory: dict[str, Any] = {
-        "backend": backend,
         "embedder": "embedder",
         "reranker": "identity",
-        "vector_graph_store": "db_graph",
         "vector_store": "db_vectors",
         "segment_store": "db_segments",
         "partition_registry": "db_registry",
@@ -249,8 +208,7 @@ def _resource_manager(
     """
     A resource manager whose database manager records each database id it is asked for in `reached`.
 
-    SQL databases and vector stores are served from their SQLite files; a graph
-    database is served by a store that keeps nothing.
+    SQL databases and vector stores are served from their SQLite files.
     """
     resources = ResourceManagerImpl(configuration)
     database_manager = resources.database_manager
@@ -266,10 +224,6 @@ def _resource_manager(
         record(vector_store_id)
         return await get_vector_store(vector_store_id, **kwargs)
 
-    async def get_vector_graph_store(name: str) -> VectorGraphStore:
-        record(name)
-        return _EmptyVectorGraphStore()
-
     async def async_get_neo4j_driver(name: str, validate: bool = False) -> Any:
         record(name)
         return MagicMock()
@@ -280,9 +234,7 @@ def _resource_manager(
     getters: dict[str, Callable[..., Awaitable[Any]]] = {
         "async_get_sql_engine": async_get_sql_engine,
         "get_vector_store": async_get_vector_store,
-        "get_vector_graph_store": get_vector_graph_store,
         "async_get_neo4j_driver": async_get_neo4j_driver,
-        "async_get_nebula_client": unreachable_getter,
         "async_get_qdrant_client": unreachable_getter,
         "async_get_milvus_client": unreachable_getter,
     }
@@ -352,10 +304,10 @@ def _skip_if_sqlite_cannot_load_the_vector_extension(
     """Skip a case that opens a SQLite vector store where sqlite3 cannot load extensions."""
     # The vector stores here are real sqlite-vec stores, which need a sqlite3
     # built with extension loading; some Python builds lack it. A case opens
-    # one when its requests reach the event backend's vector store, or when
+    # one when its requests reach long-term memory's vector store, or when
     # semantic memory's storage is a vector store, which the prepare step
     # opens whether or not semantic memory is enabled. The required ids are
-    # read before startup resolution, so an event case whose long-term memory
+    # read before startup resolution, so a case whose long-term memory
     # resolution turns off is skipped as well.
     if hasattr(sqlite3.Connection, "enable_load_extension"):
         return
@@ -378,22 +330,19 @@ async def _prepare(configuration: Configuration) -> None:
 
 
 def _permutations() -> Iterable[Any]:
-    for backend in ("declarative", "event"):
-        for long_term_memory_enabled in (True, False):
-            for semantic_enabled in (True, False):
-                for storage_backend in SemanticMemoryStorageBackend:
-                    yield pytest.param(
-                        backend,
-                        long_term_memory_enabled,
-                        semantic_enabled,
-                        storage_backend,
-                        id=(
-                            f"{backend}"
-                            f"-ltm_{'on' if long_term_memory_enabled else 'off'}"
-                            f"-semantic_{'on' if semantic_enabled else 'off'}"
-                            f"-{storage_backend.value}"
-                        ),
-                    )
+    for long_term_memory_enabled in (True, False):
+        for semantic_enabled in (True, False):
+            for storage_backend in SemanticMemoryStorageBackend:
+                yield pytest.param(
+                    long_term_memory_enabled,
+                    semantic_enabled,
+                    storage_backend,
+                    id=(
+                        f"ltm_{'on' if long_term_memory_enabled else 'off'}"
+                        f"-semantic_{'on' if semantic_enabled else 'off'}"
+                        f"-{storage_backend.value}"
+                    ),
+                )
 
 
 @pytest.fixture
@@ -414,19 +363,17 @@ def local_semantic_storage(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("local_semantic_storage")
 @pytest.mark.parametrize(
-    ("backend", "long_term_memory_enabled", "semantic_enabled", "storage_backend"),
+    ("long_term_memory_enabled", "semantic_enabled", "storage_backend"),
     list(_permutations()),
 )
 async def test_default_requests_on_a_new_project_reach_exactly_the_required_stores(
     tmp_path,
-    backend,
     long_term_memory_enabled,
     semantic_enabled,
     storage_backend,
 ):
     configuration = _configuration(
         tmp_path,
-        backend=backend,
         long_term_memory_enabled=long_term_memory_enabled,
         semantic_enabled=semantic_enabled,
         storage_backend=storage_backend,
@@ -447,7 +394,6 @@ async def test_default_requests_on_a_new_project_reach_exactly_the_required_stor
 
 
 _ALWAYS = {"db_sessions", "db_episodes"}
-_DECLARATIVE = {"db_graph"}
 _EVENT = {"db_vectors", "db_segments", "db_registry"}
 _SEMANTIC = {"db_semantic", "db_semantic_config"}
 
@@ -460,91 +406,48 @@ _SEMANTIC = {"db_semantic", "db_semantic_config"}
         # An unset `long_term_memory_enabled` is on, as a new project's merge
         # resolves it.
         pytest.param(
-            {"backend": "declarative", "long_term_memory_enabled": None},
-            _ALWAYS | _DECLARATIVE | _EVENT,
-            None,
-            id="long_term_memory_enabled_unset-declarative",
-        ),
-        pytest.param(
-            {"backend": "event", "long_term_memory_enabled": None},
+            {"long_term_memory_enabled": None},
             _ALWAYS | _EVENT,
             None,
-            id="long_term_memory_enabled_unset-event",
+            id="long_term_memory_enabled_unset",
         ),
-        # An unset backend is declarative.
-        pytest.param(
-            {"backend": None, "long_term_memory_enabled": True},
-            _ALWAYS | _DECLARATIVE | _EVENT,
-            None,
-            id="backend_unset",
-        ),
-        pytest.param(
-            {"backend": None, "long_term_memory_enabled": None},
-            _ALWAYS | _DECLARATIVE | _EVENT,
-            None,
-            id="backend_and_long_term_memory_enabled_unset",
-        ),
-        # The event backend needs no reranker, so resolution leaves its
-        # long-term memory on.
+        # Event memory needs no reranker, so resolution leaves long-term
+        # memory on.
         pytest.param(
             {
-                "backend": "event",
                 "long_term_memory_enabled": None,
                 "unset": frozenset({"reranker"}),
             },
             _ALWAYS | _EVENT,
             None,
-            id="event-no_reranker",
+            id="no_reranker",
         ),
-        # Resolution turns long-term memory off when the declarative backend
-        # has no embedder or reranker, or the event backend no embedder or one
-        # of its stores. Every episodic request is then refused, because a
-        # new project's long-term memory configuration cannot be built.
+        # Resolution turns long-term memory off when it has no embedder or
+        # lacks one of its stores. Every episodic request is then refused,
+        # because a new project's long-term memory configuration cannot be
+        # built.
         pytest.param(
             {
-                "backend": "declarative",
                 "long_term_memory_enabled": None,
                 "unset": frozenset({"embedder"}),
             },
             _ALWAYS,
             ConfigurationError,
-            id="declarative-no_embedder",
+            id="no_embedder",
         ),
         pytest.param(
             {
-                "backend": "declarative",
-                "long_term_memory_enabled": None,
-                "unset": frozenset({"reranker"}),
-            },
-            _ALWAYS | _EVENT,
-            ConfigurationError,
-            id="declarative-no_reranker",
-        ),
-        pytest.param(
-            {
-                "backend": "event",
-                "long_term_memory_enabled": None,
-                "unset": frozenset({"embedder"}),
-            },
-            _ALWAYS,
-            ConfigurationError,
-            id="event-no_embedder",
-        ),
-        pytest.param(
-            {
-                "backend": "event",
                 "long_term_memory_enabled": None,
                 "unset": frozenset({"segment_store"}),
             },
             _ALWAYS,
             ConfigurationError,
-            id="event-no_segment_store",
+            id="no_segment_store",
         ),
         # Episodic memory refuses every request while `enabled` is false or
         # null; omitting the key leaves its default, true.
         pytest.param(
             {
-                "backend": "event",
                 "long_term_memory_enabled": None,
                 "episodic_enabled": False,
             },
@@ -554,7 +457,6 @@ _SEMANTIC = {"db_semantic", "db_semantic_config"}
         ),
         pytest.param(
             {
-                "backend": "event",
                 "long_term_memory_enabled": None,
                 "episodic_enabled": None,
             },
@@ -567,7 +469,6 @@ _SEMANTIC = {"db_semantic", "db_semantic_config"}
         # and the search still reads it.
         pytest.param(
             {
-                "backend": "event",
                 "long_term_memory_enabled": None,
                 "episodic_enabled": False,
                 "semantic_enabled": True,
@@ -578,7 +479,6 @@ _SEMANTIC = {"db_semantic", "db_semantic_config"}
         ),
         pytest.param(
             {
-                "backend": "event",
                 "long_term_memory_enabled": None,
                 "episodic_enabled": None,
                 "semantic_enabled": True,

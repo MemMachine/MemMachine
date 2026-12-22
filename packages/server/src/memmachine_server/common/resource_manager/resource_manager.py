@@ -46,7 +46,6 @@ from memmachine_server.common.session_manager.session_data_manager_sql_impl impo
     SessionDataManagerSQL,
 )
 from memmachine_server.common.sql_lease_lock import SQLLeaseLockService
-from memmachine_server.common.vector_graph_store import VectorGraphStore
 from memmachine_server.common.vector_store import VectorStore, VectorStoreSchema
 from memmachine_server.episodic_memory.episodic_memory_manager import (
     EpisodicMemoryManager,
@@ -165,7 +164,6 @@ class ResourceManagerImpl:
         await (await self._build_sql_lock_service()).prepare()
         await (await self._build_episode_storage()).prepare()
         await prepare_event_memory_storage(self)
-        await self._database_manager.prepare_graph_stores()
         await (await self.get_semantic_manager()).prepare()
 
     async def close(self) -> None:
@@ -201,10 +199,6 @@ class ResourceManagerImpl:
         return await self._database_manager.async_get_neo4j_driver(
             name, validate=validate
         )
-
-    async def get_vector_graph_store(self, name: str) -> VectorGraphStore:
-        """Return a vector graph store by name."""
-        return await self._database_manager.get_vector_graph_store(name)
 
     async def get_vector_store(
         self,

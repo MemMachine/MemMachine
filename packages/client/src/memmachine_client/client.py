@@ -224,8 +224,7 @@ class MemMachineClient:
         description: str = "",
         embedder: str = "",
         reranker: str = "",
-        backend: Literal["declarative", "event"] | None = None,
-        vector_graph_store: str = "",
+        backend: Literal["event"] | None = None,
         timeout: int | None = None,
     ) -> Project:
         """
@@ -235,20 +234,13 @@ class MemMachineClient:
             org_id: Organization identifier (required)
             project_id: Project identifier (required)
             description: Optional description for the project (default: "")
-            embedder: Embedder model name to use (default: "").
-                     Use "" to let server use its configured defaults, or specify a model name like "default".
-                     Declarative backend only: an event-backed project uses the
-                     server's event memory embedder.
+            embedder: Accepted and ignored: every project uses the server's
+                     event memory embedder (default: "").
             reranker: Reranker model name to use (default: "").
                      Use "" to let server use its configured defaults, or specify a model name like "default".
-            backend: Long-term-memory backend selector. ``None`` (default)
-                lets the server pick its configured default. Set to ``"event"``
-                for the VectorStore + SegmentStore event backend or
-                ``"declarative"`` for the legacy VectorGraphStore backend.
-                An event-backed project uses the server's event memory: its
-                vector store, segment store, and embedder.
-            vector_graph_store: VectorGraphStore resource id (declarative
-                backend only). Use ``""`` to let the server pick its default.
+            backend: Long-term memory backend. ``None`` (default) is the same
+                as ``"event"``: the project uses the server's event memory,
+                with its vector store, segment store, and embedder.
             timeout: Request timeout in seconds (uses client default if not provided)
 
         Returns:
@@ -272,7 +264,6 @@ class MemMachineClient:
                 backend=backend,
                 embedder=embedder,
                 reranker=reranker,
-                vector_graph_store=vector_graph_store,
             ),
         )
         data = spec.model_dump(exclude_none=True)
@@ -399,8 +390,7 @@ class MemMachineClient:
         description: str,
         embedder: str,
         reranker: str,
-        backend: Literal["declarative", "event"] | None,
-        vector_graph_store: str,
+        backend: Literal["event"] | None,
         timeout: int | None,
     ) -> Project:
         """Create the project; on a 409, fetch the project instead, which may be pending."""
@@ -412,7 +402,6 @@ class MemMachineClient:
                 embedder=embedder,
                 reranker=reranker,
                 backend=backend,
-                vector_graph_store=vector_graph_store,
                 timeout=timeout,
             )
         except requests.HTTPError as create_error:
@@ -435,8 +424,7 @@ class MemMachineClient:
         description: str = "",
         embedder: str = "",
         reranker: str = "",
-        backend: Literal["declarative", "event"] | None = None,
-        vector_graph_store: str = "",
+        backend: Literal["event"] | None = None,
         timeout: int | None = None,
     ) -> Project:
         """
@@ -453,19 +441,14 @@ class MemMachineClient:
             project_id: Project identifier (required)
             description: Optional description for the project (default: "").
                         Only used if project needs to be created.
-            embedder: Embedder model name to use (default: "").
-                     Only used if project needs to be created.
-                     Use "" to let server use its configured defaults, or specify a model name like "default".
-                     Declarative backend only: an event-backed project uses the
-                     server's event memory embedder.
+            embedder: Accepted and ignored: every project uses the server's
+                     event memory embedder (default: "").
             reranker: Reranker model name to use (default: "").
                      Only used if project needs to be created.
                      Use "" to let server use its configured defaults, or specify a model name like "default".
-            backend: Long-term-memory backend selector for the project being
-                created. Ignored if the project already exists. See
+            backend: Long-term memory backend of the project being created.
+                Ignored if the project already exists. See
                 :py:meth:`create_project` for accepted values.
-            vector_graph_store: VectorGraphStore resource id (declarative
-                backend only). Only used if project needs to be created.
             timeout: Request timeout in seconds (uses client default if not provided)
 
         Returns:
@@ -497,7 +480,6 @@ class MemMachineClient:
                     embedder,
                     reranker,
                     backend,
-                    vector_graph_store,
                     timeout,
                 )
             # Re-raise other HTTP errors

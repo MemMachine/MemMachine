@@ -1676,7 +1676,7 @@ class TestConfigIntegration:
         assert isinstance(result, LongTermMemoryConfigResponse)
         assert hasattr(result, "embedder")
         assert hasattr(result, "reranker")
-        assert hasattr(result, "vector_graph_store")
+        assert hasattr(result, "vector_store")
         assert hasattr(result, "enabled")
         assert isinstance(result.enabled, bool)
 

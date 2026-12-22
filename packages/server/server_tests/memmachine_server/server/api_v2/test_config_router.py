@@ -75,7 +75,7 @@ def mock_resource_manager():
         long_term_memory=LongTermMemoryConfPartial(
             embedder="old-embedder",
             reranker="old-reranker",
-            vector_graph_store="old-store",
+            vector_store="old-store",
         ),
         enabled=True,
     )
@@ -564,7 +564,7 @@ def test_get_config_includes_memory_config(client, mock_resource_manager):
     ltm = em["long_term_memory"]
     assert ltm["embedder"] == "old-embedder"
     assert ltm["reranker"] == "old-reranker"
-    assert ltm["vector_graph_store"] == "old-store"
+    assert ltm["vector_store"] == "old-store"
     assert ltm["enabled"] is True
 
     # Check semantic_memory is present
@@ -586,7 +586,7 @@ def test_get_long_term_memory_config(client, mock_resource_manager):
     data = response.json()
     assert data["embedder"] == "old-embedder"
     assert data["reranker"] == "old-reranker"
-    assert data["vector_graph_store"] == "old-store"
+    assert data["vector_store"] == "old-store"
     assert data["enabled"] is True
 
 
@@ -628,7 +628,7 @@ def test_update_long_term_memory_config_all_fields(client, mock_resource_manager
     payload = {
         "embedder": "new-embedder",
         "reranker": "new-reranker",
-        "vector_graph_store": "new-store",
+        "vector_store": "new-store",
         "enabled": False,
     }
 
@@ -639,7 +639,7 @@ def test_update_long_term_memory_config_all_fields(client, mock_resource_manager
     assert data["success"] is True
     assert "embedder=new-embedder" in data["message"]
     assert "reranker=new-reranker" in data["message"]
-    assert "vector_graph_store=new-store" in data["message"]
+    assert "vector_store=new-store" in data["message"]
     assert "long_term_memory_enabled=False" in data["message"]
 
 
@@ -807,7 +807,7 @@ def test_update_episodic_memory_config_all_fields(client, mock_resource_manager)
         "long_term_memory": {
             "embedder": "new-embedder",
             "reranker": "new-reranker",
-            "vector_graph_store": "new-store",
+            "vector_store": "new-store",
         },
         "long_term_memory_enabled": True,
         "enabled": True,

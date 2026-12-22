@@ -4,6 +4,7 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
+from neo4j import AsyncDriver
 from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
@@ -30,7 +31,6 @@ from memmachine_server.common.errors import (
 from memmachine_server.common.optional_dependencies import MissingExtraError
 from memmachine_server.common.resource_manager.database_manager import DatabaseManager
 from memmachine_server.common.sql import write_connection, write_session
-from memmachine_server.common.vector_graph_store import VectorGraphStore
 from memmachine_server.common.vector_store import VectorStoreSchema
 
 requires_pymilvus = pytest.mark.skipif(
@@ -86,7 +86,6 @@ def mock_conf():
         ),
     }
     conf.sqlite_confs = {}
-    conf.nebula_graph_confs = {}
     _empty_vector_store_confs(conf)
     return conf
 
@@ -126,9 +125,7 @@ async def test_build_neo4j(mock_conf):
     builder = DatabaseManager(mock_conf)
     await builder._build_neo4j()
 
-    assert "neo1" in builder.graph_stores
-    driver = builder.graph_stores["neo1"]
-    assert isinstance(driver, VectorGraphStore)
+    assert isinstance(builder.neo4j_drivers["neo1"], AsyncDriver)
 
 
 @pytest.mark.asyncio
@@ -170,18 +167,6 @@ async def test_neo4j_validation_failure():
 
 
 @pytest.mark.asyncio
-async def test_nebula_validation_failure():
-    """validate_nebula_client closes the client and raises on failure."""
-    mock_client = AsyncMock()
-    mock_client.execute = AsyncMock(side_effect=ConnectionError("refused"))
-
-    with pytest.raises(ValueError, match="failed verification"):
-        await DatabaseManager.validate_nebula_client("nebula1", mock_client)
-
-    mock_client.close.assert_awaited_once()
-
-
-@pytest.mark.asyncio
 async def test_a_sql_ping_refuses_an_answer_other_than_1():
     row_result = MagicMock()
     row_result.fetchone.return_value = (2,)
@@ -210,20 +195,9 @@ async def test_a_neo4j_ping_refuses_an_answer_other_than_1():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("rows", [[{"ok": 2}], []])
-async def test_a_nebula_ping_refuses_an_answer_other_than_1(rows):
-    client = AsyncMock()
-    client.execute = AsyncMock(return_value=rows)
-
-    with pytest.raises(ValueError, match=r"answered|no results"):
-        await DatabaseManager.ping_nebula_client(client)
-
-
-@pytest.mark.asyncio
 async def test_a_sql_engine_that_fails_validation_is_disposed(tmp_path):
     conf = MagicMock(spec=DatabasesConf)
     conf.neo4j_confs = {}
-    conf.nebula_graph_confs = {}
     _empty_vector_store_confs(conf)
     conf.relational_db_confs = {
         "sqlite1": SqlAlchemyConf(
@@ -258,7 +232,6 @@ async def test_build_sqlite(mock_conf):
 async def test_build_and_validate_sqlite(tmp_path):
     conf = MagicMock(spec=DatabasesConf)
     conf.neo4j_confs = {}
-    conf.nebula_graph_confs = {}
     _empty_vector_store_confs(conf)
     conf.relational_db_confs = {
         "sqlite1": SqlAlchemyConf(
@@ -289,7 +262,7 @@ async def test_build_all_without_validation(mock_conf):
 
     assert "sqlite1" in builder.sql_engines
     assert "pg1" in builder.sql_engines
-    assert "neo1" in builder.graph_stores
+    assert "neo1" in builder.neo4j_drivers
 
 
 @pytest.mark.asyncio
@@ -306,24 +279,15 @@ async def test_neo4j_pool_lifecycle_kwargs():
     )
     conf.neo4j_confs = {"neo1": neo4j_conf}
     conf.relational_db_confs = {}
-    conf.nebula_graph_confs = {}
     _empty_vector_store_confs(conf)
 
     mock_driver = MagicMock()
     mock_driver.close = AsyncMock()
 
-    with (
-        patch(
-            "memmachine_server.common.resource_manager.database_manager.AsyncGraphDatabase.driver",
-            return_value=mock_driver,
-        ) as mock_driver_cls,
-        patch(
-            "memmachine_server.common.resource_manager.database_manager.Neo4jVectorGraphStoreParams",
-        ),
-        patch(
-            "memmachine_server.common.resource_manager.database_manager.Neo4jVectorGraphStore",
-        ),
-    ):
+    with patch(
+        "memmachine_server.common.resource_manager.database_manager.AsyncGraphDatabase.driver",
+        return_value=mock_driver,
+    ) as mock_driver_cls:
         builder = DatabaseManager(conf)
         await builder.async_get_neo4j_driver("neo1")
 
@@ -345,7 +309,6 @@ async def test_sqlalchemy_pool_lifecycle_kwargs(tmp_path):
         pool_pre_ping=True,
     )
     conf.neo4j_confs = {}
-    conf.nebula_graph_confs = {}
     _empty_vector_store_confs(conf)
     conf.relational_db_confs = {"db1": sql_conf}
 
@@ -375,24 +338,15 @@ async def test_neo4j_pool_lifecycle_kwargs_none_omitted():
     )
     conf.neo4j_confs = {"neo1": neo4j_conf}
     conf.relational_db_confs = {}
-    conf.nebula_graph_confs = {}
     _empty_vector_store_confs(conf)
 
     mock_driver = MagicMock()
     mock_driver.close = AsyncMock()
 
-    with (
-        patch(
-            "memmachine_server.common.resource_manager.database_manager.AsyncGraphDatabase.driver",
-            return_value=mock_driver,
-        ) as mock_driver_cls,
-        patch(
-            "memmachine_server.common.resource_manager.database_manager.Neo4jVectorGraphStoreParams",
-        ),
-        patch(
-            "memmachine_server.common.resource_manager.database_manager.Neo4jVectorGraphStore",
-        ),
-    ):
+    with patch(
+        "memmachine_server.common.resource_manager.database_manager.AsyncGraphDatabase.driver",
+        return_value=mock_driver,
+    ) as mock_driver_cls:
         builder = DatabaseManager(conf)
         await builder.async_get_neo4j_driver("neo1")
 
@@ -411,7 +365,6 @@ async def test_sqlalchemy_pool_lifecycle_kwargs_none_omitted(tmp_path):
         path=str(tmp_path / "db1.db"),
     )
     conf.neo4j_confs = {}
-    conf.nebula_graph_confs = {}
     _empty_vector_store_confs(conf)
     conf.relational_db_confs = {"db1": sql_conf}
 
@@ -437,7 +390,6 @@ def _qdrant_only_conf() -> MagicMock:
     conf = MagicMock(spec=DatabasesConf)
     conf.neo4j_confs = {}
     conf.relational_db_confs = {}
-    conf.nebula_graph_confs = {}
     conf.qdrant_confs = {
         "qdrant1": QdrantConf(
             host="localhost",
@@ -705,7 +657,6 @@ def _milvus_only_conf() -> MagicMock:
     conf = MagicMock(spec=DatabasesConf)
     conf.neo4j_confs = {}
     conf.relational_db_confs = {}
-    conf.nebula_graph_confs = {}
     conf.qdrant_confs = {}
     conf.milvus_confs = {
         "milvus1": MilvusConf(uri="http://milvus:19530"),
@@ -946,7 +897,6 @@ def _sqlite_vector_store_only_conf(**vs_overrides) -> MagicMock:
     conf = MagicMock(spec=DatabasesConf)
     conf.neo4j_confs = {}
     conf.relational_db_confs = {}
-    conf.nebula_graph_confs = {}
     conf.qdrant_confs = {}
     conf.milvus_confs = {}
     conf.sqlite_vector_store_confs = vs_overrides.get("sqlite_vector_store_confs", {})
@@ -1014,7 +964,6 @@ async def test_a_sqlite_relational_engine_takes_the_write_lock_at_begin(tmp_path
     path = tmp_path / "relational.db"
     conf = MagicMock(spec=DatabasesConf)
     conf.neo4j_confs = {}
-    conf.nebula_graph_confs = {}
     _empty_vector_store_confs(conf)
     conf.relational_db_confs = {
         "sqlite1": SqlAlchemyConf(dialect="sqlite", driver="aiosqlite", path=str(path))

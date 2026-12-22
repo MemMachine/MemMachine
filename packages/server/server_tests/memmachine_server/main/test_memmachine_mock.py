@@ -23,9 +23,8 @@ from memmachine_server.common.configuration import (
     Configuration,
 )
 from memmachine_server.common.configuration.episodic_config import (
-    DeclarativeLongTermMemoryConf,
     EpisodicMemoryConfPartial,
-    EventLongTermMemoryConf,
+    LongTermMemoryConf,
     LongTermMemoryConfPartial,
 )
 from memmachine_server.common.configuration.retrieval_config import RetrievalAgentConf
@@ -140,7 +139,9 @@ def _minimal_conf(long_term_memory_enabled: bool = True) -> Configuration:
     ret.resources = resource_conf
     ret.episodic_memory = EpisodicMemoryConfPartial(
         long_term_memory=LongTermMemoryConfPartial(
-            vector_graph_store=None,
+            vector_store="default-vector-store",
+            segment_store="default-segment-store",
+            partition_registry="default-registry",
             embedder="default-embedder",
             reranker="default-reranker",
         ),
@@ -306,10 +307,8 @@ def test_with_default_episodic_memory_conf_uses_fallbacks(
 
     assert conf.session_key == "session-1"
     assert conf.long_term_memory is not None
-    assert isinstance(conf.long_term_memory, DeclarativeLongTermMemoryConf)
-    assert conf.long_term_memory.embedder == "default-embedder"
+    assert conf.long_term_memory.session_id == "session-1"
     assert conf.long_term_memory.reranker == "default-reranker"
-    assert conf.long_term_memory.vector_graph_store == "default_store"
 
 
 def test_with_default_retrieval_agent_llm_falls_back_to_semantic_model(
@@ -368,7 +367,7 @@ def test_an_event_project_takes_the_deployments_event_memory(
         session_key="s", user_conf=_EVENT_PROJECT
     )
 
-    assert isinstance(merged.long_term_memory, EventLongTermMemoryConf)
+    assert isinstance(merged.long_term_memory, LongTermMemoryConf)
     assert merged.long_term_memory.reranker == "default-reranker"
 
 
@@ -395,9 +394,13 @@ def test_an_event_deployment_missing_a_store_or_registry_disables_long_term_memo
 
 
 def test_a_deployment_without_event_memory_refuses_an_event_project(
-    minimal_conf, patched_resource_manager
+    minimal_conf_factory, patched_resource_manager
 ):
-    memmachine = MemMachine(minimal_conf, patched_resource_manager)
+    conf = minimal_conf_factory()
+    conf.episodic_memory.long_term_memory = LongTermMemoryConfPartial(
+        embedder="default-embedder"
+    )
+    memmachine = MemMachine(conf, patched_resource_manager)
 
     with pytest.raises(ConfigurationError, match="no event memory"):
         memmachine._with_default_episodic_memory_conf(
@@ -436,10 +439,7 @@ async def test_create_session_passes_generated_config(
     memmachine = MemMachine(minimal_conf, patched_resource_manager)
 
     user_conf = EpisodicMemoryConfPartial(
-        long_term_memory=LongTermMemoryConfPartial(
-            embedder="custom-embed",
-            reranker="custom-reranker",
-        )
+        long_term_memory=LongTermMemoryConfPartial(reranker="custom-reranker")
     )
     await memmachine.create_session(
         "alpha",
@@ -451,7 +451,6 @@ async def test_create_session_passes_generated_config(
     _, kwargs = session_manager.create_or_validate_session.await_args
     episodic_conf = kwargs["param"]
 
-    assert episodic_conf.long_term_memory.embedder == "custom-embed"
     assert episodic_conf.long_term_memory.reranker == "custom-reranker"
     assert episodic_conf.session_key == await _partition_key(
         partition_registry, "alpha"

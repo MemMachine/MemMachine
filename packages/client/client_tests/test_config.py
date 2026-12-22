@@ -282,7 +282,7 @@ class TestConfig:
             {
                 "embedder": "default-embedder",
                 "reranker": "default-reranker",
-                "vector_graph_store": "neo4j-store",
+                "vector_store": "qdrant-store",
                 "enabled": True,
             }
         )
@@ -290,7 +290,7 @@ class TestConfig:
         assert isinstance(result, LongTermMemoryConfigResponse)
         assert result.embedder == "default-embedder"
         assert result.reranker == "default-reranker"
-        assert result.vector_graph_store == "neo4j-store"
+        assert result.vector_store == "qdrant-store"
         assert result.enabled is True
         mock_client.request.assert_called_once_with(
             "GET",
@@ -310,7 +310,7 @@ class TestConfig:
         result = config.update_long_term_memory_config(
             embedder="new-embedder",
             reranker="new-reranker",
-            vector_graph_store="new-store",
+            vector_store="new-store",
             enabled=False,
         )
         assert isinstance(result, UpdateMemoryConfigResponse)
@@ -323,7 +323,7 @@ class TestConfig:
         body = call_args[1]["json"]
         assert body["embedder"] == "new-embedder"
         assert body["reranker"] == "new-reranker"
-        assert body["vector_graph_store"] == "new-store"
+        assert body["vector_store"] == "new-store"
         assert body["enabled"] is False
 
     def test_update_long_term_memory_config_partial(self, config, mock_client):
@@ -361,8 +361,6 @@ class TestConfig:
         assert body["vector_store"] == "qdrant_vs"
         assert body["segment_store"] == "sqlite_db"
         assert body["embedder"] == "new-embedder"
-        # Untouched declarative-only field must NOT leak into the payload.
-        assert "vector_graph_store" not in body
 
     def test_get_semantic_memory_config(self, config, mock_client):
         mock_client.request.return_value = _mock_response(
@@ -447,7 +445,7 @@ class TestConfig:
                 "long_term_memory": {
                     "embedder": "default-embedder",
                     "reranker": "default-reranker",
-                    "vector_graph_store": "neo4j-store",
+                    "vector_store": "qdrant-store",
                     "enabled": True,
                 },
                 "enabled": True,
@@ -495,8 +493,7 @@ class TestConfig:
             backend=None,
             embedder="new-embedder",
             reranker="new-reranker",
-            vector_graph_store="new-store",
-            vector_store=None,
+            vector_store="new-store",
             segment_store=None,
         )
         result = config.update_episodic_memory_config(
@@ -508,7 +505,7 @@ class TestConfig:
         body = call_args[1]["json"]
         assert body["long_term_memory"]["embedder"] == "new-embedder"
         assert body["long_term_memory"]["reranker"] == "new-reranker"
-        assert body["long_term_memory"]["vector_graph_store"] == "new-store"
+        assert body["long_term_memory"]["vector_store"] == "new-store"
 
     def test_update_episodic_memory_config_partial(self, config, mock_client):
         mock_client.request.return_value = _mock_response(

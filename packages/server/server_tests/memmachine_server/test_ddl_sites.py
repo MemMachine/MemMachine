@@ -70,10 +70,6 @@ _PREPARE = {
         "MilvusVectorStore.prepare._create_collection",
     ),
     (
-        "common/vector_graph_store/nebula_graph_vector_graph_store.py",
-        "NebulaGraphVectorGraphStore.prepare",
-    ),
-    (
         "semantic_memory/storage/sqlalchemy_pgvector_semantic.py",
         "apply_alembic_migrations",
     ),
@@ -116,35 +112,6 @@ _REQUEST_PATH = {
     (
         "common/vector_store/sqlite_vec_vector_store.py",
         "SQLiteVecVectorStore.drop_partition",
-    ),
-    # Graph stores' indexes and types of one session.
-    (
-        "common/vector_graph_store/neo4j_vector_graph_store.py",
-        "Neo4jVectorGraphStore._create_range_index_if_not_exists",
-    ),
-    (
-        "common/vector_graph_store/neo4j_vector_graph_store.py",
-        "Neo4jVectorGraphStore._create_vector_index_if_not_exists",
-    ),
-    (
-        "common/vector_graph_store/nebula_graph_vector_graph_store.py",
-        "NebulaGraphVectorGraphStore._create_range_index_if_not_exists",
-    ),
-    (
-        "common/vector_graph_store/nebula_graph_vector_graph_store.py",
-        "NebulaGraphVectorGraphStore._create_vector_index_if_not_exists",
-    ),
-    (
-        "common/vector_graph_store/nebula_graph_vector_graph_store.py",
-        "NebulaGraphVectorGraphStore._ensure_graph_type_for_edges",
-    ),
-    (
-        "common/vector_graph_store/nebula_graph_vector_graph_store.py",
-        "NebulaGraphVectorGraphStore._ensure_graph_type_for_nodes",
-    ),
-    (
-        "common/vector_graph_store/nebula_graph_vector_graph_store.py",
-        "NebulaGraphVectorGraphStore.delete_all_data",
     ),
     # Neo4j semantic memory's index of one set.
     (

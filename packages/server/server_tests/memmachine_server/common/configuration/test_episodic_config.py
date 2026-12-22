@@ -14,7 +14,9 @@ def episodic_memory_conf() -> dict[str, Any]:
         "long_term_memory": {
             "embedder": "my_embedder",
             "reranker": "my_reranker",
-            "vector_graph_store": "my_neo4j",
+            "vector_store": "my_qdrant",
+            "segment_store": "my_postgres",
+            "partition_registry": "my_postgres",
         },
     }
 

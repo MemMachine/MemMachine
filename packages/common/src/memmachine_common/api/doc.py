@@ -75,11 +75,8 @@ class SpecDoc:
     EMBEDDER_ID = """
     The name of the embedder model to use for this project.
 
-    - Must refer to an embedder model defined in the system configuration.
-    - If set to an empty string (default), the globally configured embedder will
-      be used.
-    - Applies to the declarative backend only: an event-backed project uses the
-      embedder the server configures for event memory.
+    - Accepted and ignored: every project uses the embedder the server
+      configures for event memory.
 
     Embedders generate vector embeddings for text to support semantic search and
     similarity operations.
@@ -457,10 +454,6 @@ class SpecDoc:
     The ID of the reranker resource to use for long-term memory search.
     Must reference a reranker configured in the resources section."""
 
-    LTM_VECTOR_GRAPH_STORE = """
-    The ID of the vector graph store (database) for storing long-term memories.
-    Must reference a database configured in the resources section."""
-
     EPISODIC_LTM_UPDATE = """
     Partial update for long-term memory settings. Only supplied fields
     are updated; omitted fields remain unchanged."""
@@ -532,9 +525,6 @@ class SpecDoc:
 
     LTM_CONFIG_RERANKER = """
     ID of the reranker resource used for long-term memory search."""
-
-    LTM_CONFIG_VECTOR_GRAPH_STORE = """
-    ID of the vector graph store (database) for storing long-term memories."""
 
     LTM_CONFIG_ENABLED = """
     Whether long-term memory is enabled."""
@@ -835,13 +825,11 @@ class RouterDoc:
     READINESS_CHECK = """
     Check that the databases the memory configuration uses answer.
 
-    The server checks each SQL database, Neo4j, NebulaGraph, Qdrant, and
-    Milvus instance that the session, episode store, episodic memory, or
-    semantic memory configuration names, connecting to one it has not used
-    yet. A database that is only listed under `resources.databases` is not
-    checked. A project can select a store other than the deployment's; that
-    store is checked once the server has connected to it, as is any other
-    store the server holds a connection to. A SQLite database, including one
+    The server checks each SQL database, Neo4j, Qdrant, and Milvus instance
+    that the session, episode store, episodic memory, or semantic memory
+    configuration names, connecting to one it has not used yet. A database
+    that is only listed under `resources.databases` is not checked, unless the
+    server holds a connection to it. A SQLite database, including one
     behind a SQLite vector store, is checked once the server has opened it,
     because connecting creates its file. Embedders, language models, and
     rerankers are not checked.
@@ -849,15 +837,14 @@ class RouterDoc:
     A store fails when its check fails or it does not answer within 5
     seconds. Each store is required or optional. A required store is one a
     default add or search, which names no memory types, on a new project
-    reaches: the session and episode store databases, the stores of the
-    deployment's long-term memory backend while episodic memory and
-    long-term memory are enabled, and semantic memory's storage and config
-    database while semantic memory is enabled. Every other checked store is
-    optional: the other backend's stores, the stores of a disabled section,
-    and a store the server holds a connection to that the configuration does
-    not name. Every replica shares these stores, so failing readiness on a
-    store only some requests use would refuse every request; such a store is
-    reported instead.
+    reaches: the session and episode store databases, long-term memory's
+    stores while episodic memory and long-term memory are enabled, and
+    semantic memory's storage and config database while semantic memory is
+    enabled. Every other checked store is optional: the stores of a disabled
+    section, and a store the server holds a connection to that the
+    configuration does not name. Every replica shares these stores, so failing
+    readiness on a store only some requests use would refuse every request;
+    such a store is reported instead.
 
     Answers 200 with status `healthy` when every store answers, 200 with
     status `degraded` when only optional stores fail, and 503 with status
@@ -1146,7 +1133,8 @@ class RouterDoc:
     The configuration includes:
     - embedder: The embedder resource to use for creating embeddings
     - reranker: The reranker resource to use for search result reranking
-    - vector_graph_store: The database for storing long-term memories
+    - vector_store: The vector store of event memory
+    - segment_store: The SQL engine resource backing event memory's segment store
     - enabled: Whether long-term memory is enabled
     """
 
@@ -1166,7 +1154,7 @@ class RouterDoc:
     current values.
 
     The configuration includes:
-    - long_term_memory: Long-term memory settings (embedder, reranker, vector_graph_store)
+    - long_term_memory: Long-term memory settings (embedder, reranker, vector_store, segment_store)
     - long_term_memory_enabled: Whether long-term memory is enabled
     - enabled: Whether episodic memory is enabled overall
     """
@@ -1175,7 +1163,7 @@ class RouterDoc:
     Get long-term memory configuration.
 
     Returns the current long-term memory configuration including embedder,
-    reranker, vector graph store, and enabled status.
+    reranker, vector store, segment store, and enabled status.
     """
 
     GET_SEMANTIC_CONFIG = """

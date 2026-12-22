@@ -12,13 +12,11 @@ from memmachine_common.api.spec import ContentType, Episode, SearchResult
 from memmachine_server.common.configuration import Configuration
 from memmachine_server.common.configuration.database_conf import (
     DatabasesConf,
-    Neo4jConf,
     QdrantConf,
     SqlAlchemyConf,
 )
 from memmachine_server.common.configuration.episodic_config import (
-    DeclarativeLongTermMemoryConf,
-    EventLongTermMemoryConf,
+    LongTermMemoryConf,
 )
 from memmachine_server.common.episode_store.episode_model import EpisodeType
 from memmachine_server.common.errors import (
@@ -80,11 +78,9 @@ def test_create_project(client, mock_memmachine):
     }
 
     mock_session = MagicMock()
-    mock_session.episode_memory_conf.long_term_memory = DeclarativeLongTermMemoryConf(
+    mock_session.episode_memory_conf.long_term_memory = LongTermMemoryConf(
         session_id="test_org/test_proj",
-        embedder="openai",
         reranker="cohere",
-        vector_graph_store="store",
     )
 
     mock_session.description = payload["description"]
@@ -96,7 +92,7 @@ def test_create_project(client, mock_memmachine):
     assert response.json()["org_id"] == "test_org"
     assert response.json()["project_id"] == "test_proj"
     assert response.json()["description"] == "A test project"
-    assert response.json()["config"]["embedder"] == "openai"
+    assert response.json()["config"]["embedder"] == ""
     assert response.json()["config"]["reranker"] == "cohere"
     assert response.json()["live"] is True
 
@@ -227,11 +223,9 @@ def test_recreate_project_returns_stored_description(
     # session, whose description is the one stored at the first creation.
     stored_session = MagicMock()
     stored_session.description = stored_description
-    stored_session.episode_memory_conf.long_term_memory = DeclarativeLongTermMemoryConf(
+    stored_session.episode_memory_conf.long_term_memory = LongTermMemoryConf(
         session_id="test_org/test_proj",
-        embedder="openai",
         reranker="cohere",
-        vector_graph_store="store",
     )
     mock_memmachine.create_session.return_value = stored_session
 
@@ -276,13 +270,9 @@ def test_get_project(client, mock_memmachine):
 
     mock_session_info = MagicMock()
     mock_session_info.description = "A test project"
-    mock_session_info.episode_memory_conf.long_term_memory = (
-        DeclarativeLongTermMemoryConf(
-            session_id="test_org/test_proj",
-            embedder="openai",
-            reranker="cohere",
-            vector_graph_store="store",
-        )
+    mock_session_info.episode_memory_conf.long_term_memory = LongTermMemoryConf(
+        session_id="test_org/test_proj",
+        reranker="cohere",
     )
     mock_memmachine.find_session.return_value = FoundSession(
         live=True, info=mock_session_info
@@ -293,7 +283,7 @@ def test_get_project(client, mock_memmachine):
     assert response.json()["org_id"] == "test_org"
     assert response.json()["project_id"] == "test_proj"
     assert response.json()["description"] == "A test project"
-    assert response.json()["config"]["embedder"] == "openai"
+    assert response.json()["config"]["embedder"] == ""
     assert response.json()["config"]["reranker"] == "cohere"
     assert response.json()["live"] is True
 
@@ -351,7 +341,7 @@ def test_create_project_with_explicit_event_backend(client, mock_memmachine):
     }
 
     mock_session = MagicMock()
-    mock_session.episode_memory_conf.long_term_memory = EventLongTermMemoryConf(
+    mock_session.episode_memory_conf.long_term_memory = LongTermMemoryConf(
         session_id="test_org/test_proj",
     )
     mock_session.description = payload["description"]
@@ -374,12 +364,7 @@ def test_create_project_with_explicit_event_backend(client, mock_memmachine):
 
 
 def test_create_project_without_backend_passes_none_through(client, mock_memmachine):
-    """Without an explicit `backend`, the v2 API leaves it as None.
-
-    The server-side config determines resolution: legacy configs without a
-    `backend` field resolve to declarative (backwards-compat); wizard-generated
-    configs explicitly set `backend: event`.
-    """
+    """Without an explicit `backend`, the v2 API leaves it as None."""
     payload = {
         "org_id": "test_org",
         "project_id": "test_proj",
@@ -388,11 +373,9 @@ def test_create_project_without_backend_passes_none_through(client, mock_memmach
     }
 
     mock_session = MagicMock()
-    mock_session.episode_memory_conf.long_term_memory = DeclarativeLongTermMemoryConf(
+    mock_session.episode_memory_conf.long_term_memory = LongTermMemoryConf(
         session_id="test_org/test_proj",
-        embedder="openai",
         reranker="cohere",
-        vector_graph_store="store",
     )
     mock_session.description = payload["description"]
     mock_memmachine.create_session.return_value = mock_session
@@ -404,38 +387,19 @@ def test_create_project_without_backend_passes_none_through(client, mock_memmach
     assert user_conf.long_term_memory.backend is None
 
 
-def test_create_project_with_explicit_declarative_backend(client, mock_memmachine):
-    """Explicit `backend: declarative` is honored and resource ids round-trip."""
-    payload = {
-        "org_id": "test_org",
-        "project_id": "test_proj",
-        "description": "declarative",
-        "config": {
-            "backend": "declarative",
-            "embedder": "openai",
-            "reranker": "cohere",
-            "vector_graph_store": "neo",
+def test_create_project_refuses_a_backend_other_than_event(client, mock_memmachine):
+    response = client.post(
+        "/api/v2/projects",
+        json={
+            "org_id": "test_org",
+            "project_id": "test_proj",
+            "config": {"backend": "declarative"},
         },
-    }
-
-    mock_session = MagicMock()
-    mock_session.episode_memory_conf.long_term_memory = DeclarativeLongTermMemoryConf(
-        session_id="test_org/test_proj",
-        embedder="openai",
-        reranker="cohere",
-        vector_graph_store="neo",
     )
-    mock_session.description = payload["description"]
-    mock_memmachine.create_session.return_value = mock_session
 
-    response = client.post("/api/v2/projects", json=payload)
-    assert response.status_code == 201
-    body = response.json()
-    assert body["config"]["backend"] == "declarative"
-    assert body["config"]["vector_graph_store"] == "neo"
-
-    user_conf = mock_memmachine.create_session.call_args[1]["user_conf"]
-    assert user_conf.long_term_memory.backend == "declarative"
+    assert response.status_code == 422
+    assert "config.backend" in response.json()["detail"]["message"]
+    mock_memmachine.create_session.assert_not_called()
 
 
 def test_get_episode_count(client, mock_memmachine):
@@ -1085,7 +1049,7 @@ def _serve_helm_event_default(
     down: set[str],
 ) -> DatabaseManager:
     """
-    Serve the chart's databases, plus `db_neo4j` and `db_semantic`, under `configuration`.
+    Serve the chart's databases, plus `db_semantic`, under `configuration`.
 
     Connecting to a database `down` names fails; every other connects.
     """
@@ -1095,7 +1059,6 @@ def _serve_helm_event_default(
                 "db_postgres": _postgres("postgres"),
                 "db_semantic": _postgres("semantic"),
             },
-            neo4j_confs={"db_neo4j": Neo4jConf(host="neo4j")},
             qdrant_confs={"event_vector_store": QdrantConf(host="qdrant")},
         )
     )
@@ -1107,11 +1070,7 @@ def _serve_helm_event_default(
             raise ConnectionError("refused")
         return MagicMock()
 
-    for getter in (
-        "async_get_sql_engine",
-        "async_get_neo4j_driver",
-        "async_get_qdrant_client",
-    ):
+    for getter in ("async_get_sql_engine", "async_get_qdrant_client"):
         setattr(database_manager, getter, AsyncMock(side_effect=connect))
     return database_manager
 
@@ -1128,7 +1087,7 @@ def test_readiness_answers_503_for_the_helm_default_with_its_vector_store_down(
 ):
     _serve_helm_event_default(
         mock_memmachine,
-        helm_default_configuration("event"),
+        helm_default_configuration(),
         down={"event_vector_store"},
     )
 
@@ -1142,35 +1101,14 @@ def test_readiness_answers_503_for_the_helm_default_with_its_vector_store_down(
     }
 
 
-def test_readiness_answers_200_degraded_with_the_other_backends_store_down(
-    client, mock_memmachine
-):
-    configuration = helm_default_configuration("event")
-    long_term_memory = configuration.episodic_memory.long_term_memory
-    assert long_term_memory is not None
-    long_term_memory.vector_graph_store = "db_neo4j"
-    _serve_helm_event_default(mock_memmachine, configuration, down={"db_neo4j"})
-
-    response = client.get("/api/v2/ready")
-
-    assert response.status_code == 200
-    assert response.json()["status"] == "degraded"
-    assert _stores_by_name(response) == {
-        "db_postgres": ("ok", True),
-        "event_vector_store": ("ok", True),
-        "db_neo4j": ("unreachable", False),
-    }
-
-
 def test_readiness_answers_503_when_a_required_and_an_optional_store_fail(
     client, mock_memmachine
 ):
-    configuration = helm_default_configuration("event")
-    long_term_memory = configuration.episodic_memory.long_term_memory
-    assert long_term_memory is not None
-    long_term_memory.vector_graph_store = "db_neo4j"
+    configuration = helm_default_configuration()
+    configuration.semantic_memory.database = "db_semantic"
+    configuration.semantic_memory.enabled = False
     _serve_helm_event_default(
-        mock_memmachine, configuration, down={"event_vector_store", "db_neo4j"}
+        mock_memmachine, configuration, down={"event_vector_store", "db_semantic"}
     )
 
     response = client.get("/api/v2/ready")
@@ -1180,14 +1118,14 @@ def test_readiness_answers_503_when_a_required_and_an_optional_store_fail(
     assert _stores_by_name(response) == {
         "db_postgres": ("ok", True),
         "event_vector_store": ("unreachable", True),
-        "db_neo4j": ("unreachable", False),
+        "db_semantic": ("unreachable", False),
     }
 
 
 def test_readiness_answers_200_degraded_with_a_disabled_semantic_storage_down(
     client, mock_memmachine
 ):
-    configuration = helm_default_configuration("event")
+    configuration = helm_default_configuration()
     configuration.semantic_memory.database = "db_semantic"
     configuration.semantic_memory.enabled = False
     _serve_helm_event_default(mock_memmachine, configuration, down={"db_semantic"})
@@ -1202,7 +1140,7 @@ def test_readiness_answers_200_degraded_with_a_disabled_semantic_storage_down(
 def test_readiness_answers_503_with_an_enabled_semantic_storage_down(
     client, mock_memmachine
 ):
-    configuration = helm_default_configuration("event")
+    configuration = helm_default_configuration()
     configuration.semantic_memory.database = "db_semantic"
     assert configuration.semantic_memory.enabled
     _serve_helm_event_default(mock_memmachine, configuration, down={"db_semantic"})
