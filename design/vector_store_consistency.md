@@ -140,9 +140,10 @@ but makes writes unavailable while a shard's permanent leader is down.
   call, but an update that reads back and writes again still has the
   lost-update race, and the contract would have a clause that Milvus meets
   only at Strong's cost.
-- **Carry write timestamps across processes**, in the registry (a SQL write
-  per upsert) or as session tokens returned to API clients (an API change),
-  for read-your-writes.
+- **Carry write timestamps across processes** for read-your-writes, in the
+  registry (a SQL write per upsert) or as session tokens returned to API
+  clients (an API change). The contract promises no read-your-writes, so it
+  takes neither cost.
 - **Per-handle guarantee timestamps on Milvus**, so a tenant waits only for
   its own writes. However, pymilvus's `AsyncMilvusClient`, which the store
   uses, returns no write's timestamp, pymilvus documents a caller's guarantee

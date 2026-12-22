@@ -182,8 +182,7 @@ MemMachine treats a pending partition as follows:
 - An add, or a search of episodic memory, under its name waits for the creation,
   as described below.
 - Reading and updating the memory configuration, and listing, counting, and
-  deleting episodes, treat it as absent (see [Requests and the check after a
-  write](#requests-and-the-check-after-a-write)).
+  deleting episodes, treat it as absent (see [Requests](#requests)).
 - A list of the organization's partitions includes it, marked as not live (see
   [Listing](#listing)).
 - Deleting it unregisters it (see [Deletion and purge](#deletion-and-purge)).
@@ -208,7 +207,7 @@ waits and tries again a bounded number of times, and raises
 `PartitionPendingError` if the partition is still pending at the last attempt. A
 search of semantic memory alone resolves no partition.
 
-### Requests and the check after a write
+### Requests
 
 A request that reads or writes an existing partition's episodic data or
 configuration resolves the partition's name before it calls any component with
@@ -216,14 +215,6 @@ the key, and uses the key from that resolution until it ends. When no live
 partition has the name, a request that lists or counts episodes returns no
 episodes or a count of zero, and a request that updates a partition's
 configuration raises `SessionNotFoundError`.
-
-An add, an update of a partition's configuration, and a creation check, after
-the writes they wait for, that the partition is live, and raise
-`SessionNotFoundError` when it was deleted in the meantime. When such a
-request reports success, the partition was therefore live after those writes.
-What the failed request wrote under the key stays there, out of reach of every
-later request, until purge rounds delete it. A request that only reads makes
-no second check.
 
 ### Deletion and purge
 
@@ -508,9 +499,8 @@ That data is therefore deleted after the two retentions, one after the other.
 
 - A request that reads or writes an existing partition's episodic data or
   configuration resolves its name in the registry before it calls any
-  component with the partition's key. An add, an update of a partition's
-  configuration, and a creation read the registry again after their writes.
-  Semantic ingestion reads the registry once for each episode it loads.
+  component with the partition's key. Semantic ingestion reads the registry
+  once for each episode it loads.
 - Listing an organization's partitions reads the registry and no component.
 - A list of partitions and a get request include pending partitions, marked as
   not live.

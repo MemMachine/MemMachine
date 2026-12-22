@@ -300,10 +300,9 @@ The resource manager's sweepers each run at most one round a second.
   busy timeout (5 s by default in Python's `sqlite3`) with a locked-database
   error. On PostgreSQL the session would sit idle in a transaction for the
   round, holding back vacuum.
-- **Renew the lease while a round runs.** A round's requests are each subject
-  to their clients' timeouts, and overlapping rounds are harmless, so renewal
-  would add a task to every round and would save work only in a round that
-  outlasts its lease.
+- **Renew the lease while a round runs.** Overlapping rounds are harmless, so
+  renewal would add a task to every round and would save work only in a round
+  that outlasts its lease.
 - **A token the purger mints for each claim**, in place of the generation.
   Either fences the claim's writes; the generation needs nothing from the
   purger, since the database assigns it.

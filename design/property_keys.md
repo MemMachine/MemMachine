@@ -37,10 +37,11 @@ scheme that gives one party a privileged tier leaves the others sharing a
 space that stays disjoint only by luck, and a key the memory adds later
 can collide with one an application already writes.
 
-A leading underscore was rejected as the reservation. Divided among
-MemMachine's components, it would reserve short prefixes such as `_em_` and
-`_ltm_`, which are likelier to conflict with a user's keys than
-`memmachine_`, and its rule would be an underscore followed by one of a set
+A leading underscore was rejected as the reservation, because names that
+start with an underscore are more desirable to users for keys of their own.
+Reserving short prefixes after it, such as `_em_` and `_ltm_`, was rejected
+as well, because they are likelier to conflict with a user's keys than
+`memmachine_`, and their rule would be an underscore followed by one of a set
 of prefixes that may change, where `memmachine_` is one prefix. Shared
 spaces are divided by a qualified prefix instead, the way a database
 reserves its catalog's names.
