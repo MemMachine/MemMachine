@@ -45,8 +45,18 @@ from sqlalchemy.sql.elements import ColumnElement
 from memmachine_server.common.data_types import (
     SimilarityMetric,
 )
+from memmachine_server.common.errors import NotPreparedError
 from memmachine_server.common.filter.filter_parser import FilterExpr
-from memmachine_server.common.sql import validate_engine_connections, write_session
+from memmachine_server.common.schema_migration import (
+    Lineage,
+    upgrade_lineage,
+    validate_lineage,
+)
+from memmachine_server.common.sql import (
+    validate_engine_connections,
+    write_connection,
+    write_session,
+)
 
 from .data_types import (
     _IDENTIFIER_MAX_BYTES,
@@ -54,6 +64,11 @@ from .data_types import (
     QueryResult,
     Record,
     VectorStoreSchema,
+)
+from .sql_store_schema import (
+    record_store_schema,
+    store_schema_tables,
+    validate_store_schema,
 )
 from .sqlite_properties import (
     compile_property_filter,
@@ -149,6 +164,17 @@ class _PendingOperationRow(BaseSQLiteVectorStore):
     )  # "upsert" or "delete"
     vector: MappedColumn[bytes | None] = mapped_column(LargeBinary, nullable=True)
     applied: MappedColumn[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+_STORE_SCHEMA_TABLES = store_schema_tables(
+    BaseSQLiteVectorStore.metadata, "vector_store_sqlite"
+)
+
+SQLITE_VECTOR_STORE_LINEAGE = Lineage(
+    name="sqlite_vector_store",
+    versions=Path(__file__).parent / "migrations" / "sqlite_vector_store",
+    metadata=BaseSQLiteVectorStore.metadata,
+)
 
 
 def _enable_sqlite_foreign_keys(
@@ -688,14 +714,42 @@ class SQLiteVectorStore(VectorStore):
     async def prepare(self) -> None:
         if self._index_directory is not None:
             self._index_directory.mkdir(parents=True, exist_ok=True)
-        async with self._sqlalchemy_engine.begin() as connection:
-            await connection.run_sync(BaseSQLiteVectorStore.metadata.create_all)
+        await upgrade_lineage(self._sqlalchemy_engine, SQLITE_VECTOR_STORE_LINEAGE)
+        async with write_connection(self._sqlalchemy_engine) as connection:
+            await record_store_schema(
+                connection,
+                _STORE_SCHEMA_TABLES,
+                self._vector_store_name,
+                self._store_schema,
+            )
+        # The recorded schema is an earlier preparation's, if there was one.
+        await self.validate_prepared()
+
+    @override
+    async def validate_prepared(self) -> None:
+        await validate_lineage(self._sqlalchemy_engine, SQLITE_VECTOR_STORE_LINEAGE)
+        await validate_store_schema(
+            self._sqlalchemy_engine,
+            _STORE_SCHEMA_TABLES,
+            self._vector_store_name,
+            self._store_schema,
+        )
+        # A new directory holds no indexes, so `prepare` is the answer only for
+        # a store that has saved none.
+        if self._index_directory is not None and not self._index_directory.is_dir():
+            raise NotPreparedError(
+                f"The index directory {str(self._index_directory)!r} of the vector "
+                f"store {self._vector_store_name!r} is missing. If the store holds "
+                "data, restore the directory; otherwise, run "
+                "`memmachine-server prepare`."
+            )
 
     @override
     async def startup(self) -> None:
         if self._started:
             return
 
+        await self.validate_prepared()
         await self._replay_pending_operations()
 
         self._started = True

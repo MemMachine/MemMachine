@@ -90,6 +90,9 @@ class InMemorySemanticStorage(SemanticStorage):
     async def prepare(self):
         return None
 
+    async def validate_prepared(self):
+        return None
+
     async def startup(self):
         return None
 

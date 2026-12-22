@@ -232,8 +232,10 @@ class PartitionRegistry(ABC):
     @abstractmethod
     async def prepare(self) -> None:
         """
-        Create the registry's durable resources, starting from none.
+        Create the registry's durable resources, or bring them up to date.
 
+        Starting from none, it creates what the registry needs; on what an earlier
+        `prepare` created, it brings that up to date through the registry's lineage.
         The caller runs it before `startup`, while no other process uses the
         registry. Run again on what it created, it changes nothing. One call
         serves every registry object over the same resources.
@@ -241,8 +243,28 @@ class PartitionRegistry(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    async def validate_prepared(self) -> None:
+        """
+        Validate that what `prepare` creates is there, and is what the registry needs.
+
+        It changes nothing, and can be called without `startup`.
+
+        Raises:
+            NotPreparedError:
+                If a durable resource is missing, or is not what the registry
+                needs.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
     async def startup(self) -> None:
-        """Start the registry on the durable resources `prepare` created."""
+        """
+        Start the registry on the durable resources `prepare` created, creating none.
+
+        Raises:
+            NotPreparedError:
+                If `validate_prepared` refuses them.
+        """
         raise NotImplementedError
 
     async def reserve(self, partition_name: str) -> Reservation:

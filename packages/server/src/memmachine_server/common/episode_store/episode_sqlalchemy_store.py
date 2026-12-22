@@ -4,6 +4,7 @@ import logging
 import socket
 from collections.abc import Iterable
 from datetime import UTC
+from pathlib import Path
 from typing import Any, TypeVar, overload
 from uuid import UUID
 
@@ -26,7 +27,7 @@ from sqlalchemy import (
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.dialects import postgresql as pg_dialect
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase, mapped_column
 from sqlalchemy.sql import Select
@@ -57,6 +58,11 @@ from memmachine_server.common.metrics_factory import (
     MetricsFactory,
     OperationTracker,
     timed,
+)
+from memmachine_server.common.schema_migration import (
+    Lineage,
+    upgrade_lineage,
+    validate_lineage,
 )
 from memmachine_server.common.sql import write_session
 from memmachine_server.common.utils import ensure_tz_aware
@@ -137,6 +143,13 @@ class Episode(BaseEpisodeStore):
         )
 
 
+EPISODE_STORE_LINEAGE = Lineage(
+    name="episode_store",
+    versions=Path(__file__).parent / "migrations",
+    metadata=BaseEpisodeStore.metadata,
+)
+
+
 class SqlAlchemyEpisodeStore(EpisodeStorage):
     """SQLAlchemy episode store implementation."""
 
@@ -161,28 +174,22 @@ class SqlAlchemyEpisodeStore(EpisodeStorage):
 
     async def prepare(self) -> None:
         try:
-            async with self._engine.begin() as conn:
-                if conn.dialect.name == "postgresql":
-                    try:
-                        async with conn.begin_nested():
-                            await conn.run_sync(
-                                lambda sync_conn: _EPISODE_PG_ENUM.create(
-                                    sync_conn, checkfirst=True
-                                )
-                            )
-                    except (IntegrityError, ProgrammingError):
-                        logger.debug(
-                            "episode_type enum already exists (concurrent creation); continuing"
-                        )
-
-                await conn.run_sync(BaseEpisodeStore.metadata.create_all)
+            await upgrade_lineage(self._engine, EPISODE_STORE_LINEAGE)
         except (OperationalError, socket.gaierror) as err:
             raise ConfigurationError(
                 "Failed to connect to the database while preparing, please check your configuration."
             ) from err
 
+    async def validate_prepared(self) -> None:
+        try:
+            await validate_lineage(self._engine, EPISODE_STORE_LINEAGE)
+        except (OperationalError, socket.gaierror) as err:
+            raise ConfigurationError(
+                "Failed to connect to the database while checking that it is prepared, please check your configuration."
+            ) from err
+
     async def startup(self) -> None:
-        pass
+        await self.validate_prepared()
 
     async def delete_all(self) -> None:
         async with write_session(self._session_factory) as session:

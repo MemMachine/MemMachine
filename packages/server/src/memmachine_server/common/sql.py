@@ -1,9 +1,9 @@
-"""SQL engine setup and write transactions."""
+"""SQL engine setup, write transactions, and table validation."""
 
 import contextlib
 from collections.abc import AsyncGenerator
 
-from sqlalchemy import event
+from sqlalchemy import MetaData, event, inspect
 from sqlalchemy.engine import Connection
 from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.ext.asyncio import (
@@ -13,6 +13,8 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
 )
 from sqlalchemy.pool import ConnectionPoolEntry, StaticPool
+
+from memmachine_server.common.errors import NotPreparedError
 
 _BEGIN_IMMEDIATE_OPTION = "memmachine_sqlite_begin_immediate"
 """Execution option asking the begin hook for `BEGIN IMMEDIATE`."""
@@ -124,6 +126,52 @@ async def write_connection(
         await connection.execution_options(**{_BEGIN_IMMEDIATE_OPTION: True})
         async with connection.begin():
             yield connection
+
+
+async def validate_tables(engine: AsyncEngine, metadata: MetaData) -> None:
+    """
+    Validate that the engine's database has every table and column the metadata declares.
+
+    Tables and columns are compared by name, and ones the metadata does not
+    declare are accepted.
+
+    Raises:
+        NotPreparedError:
+            If a table or a column is missing.
+    """
+    async with engine.connect() as connection:
+        existing = await connection.run_sync(_column_names, metadata)
+
+    missing_tables = sorted(set(metadata.tables) - set(existing))
+    if missing_tables:
+        raise NotPreparedError(
+            f"The database {engine.url.database!r} is missing the tables "
+            f"{', '.join(missing_tables)}. Run `memmachine-server prepare`."
+        )
+    missing_columns = sorted(
+        f"{table_name}.{column.name}"
+        for table_name, table in metadata.tables.items()
+        for column in table.columns
+        if column.name not in existing[table_name]
+    )
+    if missing_columns:
+        raise NotPreparedError(
+            f"The database {engine.url.database!r} is missing the columns "
+            f"{', '.join(missing_columns)}: another version of MemMachine created "
+            "its tables. If `memmachine-server prepare` does not add them, start "
+            "from a new database."
+        )
+
+
+def _column_names(connection: Connection, metadata: MetaData) -> dict[str, set[str]]:
+    """The column names of each of the metadata's tables that exists, by table name."""
+    columns_by_table = inspect(connection).get_multi_columns(
+        filter_names=list(metadata.tables)
+    )
+    return {
+        table_name: {column["name"] for column in columns}
+        for (_schema, table_name), columns in columns_by_table.items()
+    }
 
 
 def _disable_implicit_begin(

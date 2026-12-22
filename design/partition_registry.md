@@ -99,8 +99,8 @@ starts empty in every store.
   may partition stores or any other resource by its partitions' UUIDs.
   `PartitionRegistry` (`common/partition_registry/`) is the ABC: its methods
   that take a name or a listing's arguments validate them. `prepare`,
-  `startup`, and `claim_tombstone` are an implementation's own, and every
-  other public method calls a step an implementation supplies.
+  `validate_prepared`, `startup`, and `claim_tombstone` are an implementation's
+  own, and every other public method calls a step an implementation supplies.
   `SQLAlchemyPartitionRegistry` is its one implementation. It supports
   PostgreSQL and SQLite 3.35 or newer (for `RETURNING`), and its params
   refuse any other dialect or an older SQLite.
@@ -166,6 +166,7 @@ own, apart from the namespace.
 ```python
 class PartitionRegistry(ABC):
     async def prepare(self) -> None: ...
+    async def validate_prepared(self) -> None: ...
     async def startup(self) -> None: ...
     async def reserve(self, partition_name: str) -> Reservation: ...
     async def resolve(self, partition_name: str) -> Registration | None: ...
@@ -178,8 +179,8 @@ class PartitionRegistry(ABC):
     async def unregister_uuid(self, partition_uuid: UUID) -> None: ...
     async def claim_tombstone(self) -> TombstoneClaim | None: ...
 
-    # Supplied by an implementation, with prepare, startup, and
-    # claim_tombstone.
+    # Supplied by an implementation, with prepare, validate_prepared,
+    # startup, and claim_tombstone.
     async def _reserve(self, partition_name: str) -> Reservation: ...
     async def _resolve(self, partition_name: str) -> UUID | None: ...
     async def _resolve_uuid(self, partition_uuid: UUID) -> str | None: ...
@@ -721,7 +722,7 @@ let an earlier claim's end take effect after it.
   `PartitionManager` over that call's stores, in a background task, until
   the resource manager closes. Later calls return objects that are not
   started; each is the same registry as the first, and the SQL registry's
-  `startup` does nothing.
+  `startup` only validates its lineage.
 - The service locator builds event memory over the deployment's two stores,
   gives the resource manager the same two stores for the namespace's purge
   rounds, and gets a session's partition by get-or-create (see
@@ -743,14 +744,15 @@ let an earlier claim's end take effect after it.
   handle, with no schema change and no change to the registry.
 
 Semantic memory's vector-store backend keeps one partition, which it does
-not delete. It gets the partition named `semantic_memory` in the namespace
-`semantic_memory` through a manager over its vector store, by get-or-create
-(see [Creation](#creation)), and builds its storage on the vector store's
-handle on the registration's UUID. Semantic memory's resource manager gets
-the registry from the resource manager, which runs the namespace's purge
-rounds over the same store. When semantic memory's resource manager
-prepares storage, it creates the partition through a manager over the
-registry it prepared, which is not started and runs no purge rounds. The
+not delete. It resolves the partition named `semantic_memory` in the
+namespace `semantic_memory` through a manager over its vector store, refuses
+to start when the partition is missing, and builds its storage on the vector
+store's handle on the registration's UUID. Semantic memory's resource manager
+gets the registry from the resource manager, which runs the namespace's purge
+rounds over the same store. When semantic memory's resource manager prepares
+storage, it creates the partition by get-or-create (see
+[Creation](#creation)), through a manager over the registry it prepared,
+which is not started and runs no purge rounds. The
 registry is in the SQL database that semantic memory's vector backend uses,
 so semantic memory takes no registry setting. The namespace's tombstones
 are those of failed or canceled creations, since its one partition is not
@@ -913,8 +915,8 @@ differs where a store is remote:
   range of the primary key, and `list_partitions` returns wrong results.
   Measured on PostgreSQL 18 with the column in the database's collation,
   `en_US.utf8`, one call returned none of the names with its prefix, and
-  another returned a name without its prefix. `prepare` leaves a table that
-  exists as it is.
+  another returned a name without its prefix. The registry's first revision
+  creates the column with that collation.
 - **A `ListedPartition` is data, not a handle.** It reports whether the
   partition was live at the moment of the read that listed it, and it has no
   operations. Acting on a listed partition starts from its UUID, which the
@@ -928,9 +930,9 @@ differs where a store is remote:
   the confirmation and live after it. Unregistering a partition is one
   transaction, so no read sees a partition partway through its deletion,
   and no third value is needed for one.
-- **`prepare` creates the registry's tables when missing**, as a store's
-  `prepare` creates its own durable resources idempotently; `startup`
-  creates nothing.
+- **`prepare` upgrades the registry's lineage**, which creates its tables or
+  brings them up to date (see [Storage preparation](storage_preparation.md));
+  `startup` validates that they are and creates nothing.
 
 ## Alternatives considered
 
