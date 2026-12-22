@@ -46,8 +46,9 @@ registry](partition_registry.md),
   the encoding qdrant-client does inside its generated API code. gRPC has no
   such limit, because Qdrant's server and qdrant-client set none; an upsert of
   144 MB as REST JSON, a 52 MB gRPC message, went through. Any other error
-  raises at once, because a timed-out request may still be applied, and
-  sending it again adds load to a server already too slow.
+  raises at once. A timed-out request is not sent again, because it may still
+  be applied, and sending it again would add load to a server that may already
+  be too slow.
 
 ## Point ids
 
@@ -220,14 +221,14 @@ s, except 2 of 115,200 that failed when the server closed the connection.
 Beside waiting writers, the 4 searchers completed 5-46% fewer searches than
 beside writers that did not wait. In a separate run over REST, in the one
 round at 2,400 points/s without waiting, a write took 4.4 s. The store waits
-so that a write is visible once it returns, which lets a test read right after
-it writes, since Qdrant has no read that waits for earlier writes, while a
-Strong read on Milvus waits for them. For one writer that sends 1 or 10 points
-at a time back to back, the wait costs little. It also keeps writes from
-building up unseen, because those Qdrant has accepted but not applied are at
-most the store's writes in flight, whose callers see the wait as latency, and
-those whose callers stopped waiting. And a failure to apply reaches the
-caller.
+so that, on one node, a write is visible once it returns, which lets a test
+read right after it writes, since Qdrant has no read that waits for earlier
+writes, while a Strong read on Milvus waits for them. For one writer that
+sends 1 or 10 points at a time back to back, the wait costs little. It also
+keeps writes from building up unseen, because those Qdrant has accepted but
+not applied are at most the store's writes in flight, whose callers see the
+wait as latency, and those whose callers stopped waiting. And a failure to
+apply reaches the caller.
 
 **Replicated.** Qdrant's consistency documentation: a write succeeds once
 `write_consistency_factor` replicas (1 by default) apply it; a query reads one

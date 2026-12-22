@@ -461,8 +461,8 @@ That data is therefore deleted after the two retentions, one after the other.
   that cite the deleted partition's episodes instead of the two default sets'
   features. It changes what a deletion removes: a feature that a caller adds
   through the API without citations cites no episode, and a feature in the
-  organization's default set can cite several projects' episodes. It would be
-  redesign work, because semantic storage has no operation for it.
+  organization's default set can cite several projects' episodes. Semantic
+  storage has no single operation for it.
 
 ## What this design leaves open
 
