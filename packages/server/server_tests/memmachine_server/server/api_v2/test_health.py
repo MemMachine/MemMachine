@@ -829,19 +829,29 @@ async def test_a_check_cancelled_outside_the_round_is_unreachable():
     }
 
 
-@pytest.mark.asyncio
-async def test_a_milvus_ping_outlasts_the_deadline():
+async def _milvus_ping_timeout(deadline_seconds: float) -> float:
     manager = _empty_manager()
     milvus_client = AsyncMock()
     milvus_client.list_collections = AsyncMock(return_value=[])
     manager.milvus_clients = {"db_milvus": milvus_client}
 
-    await _checker(manager).check()
+    await _checker(manager, deadline_seconds=deadline_seconds).check()
 
     (ping,) = milvus_client.list_collections.await_args_list
     assert ping.args == ()
     assert set(ping.kwargs) == {"timeout"}
-    assert ping.kwargs["timeout"] > STORE_CHECK_DEADLINE_SECONDS
+    return ping.kwargs["timeout"]
+
+
+@pytest.mark.asyncio
+async def test_a_milvus_ping_outlasts_the_deadline():
+    # Two deadlines, so a timeout that ignores the checker's own deadline fails.
+    short = await _milvus_ping_timeout(10.0)
+    long = await _milvus_ping_timeout(20.0)
+
+    assert short > 10.0
+    assert long > 20.0
+    assert long - short == pytest.approx(10.0)
 
 
 @pytest.mark.asyncio
