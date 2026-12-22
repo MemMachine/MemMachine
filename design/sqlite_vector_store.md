@@ -71,27 +71,36 @@ wrong score. It was not chosen because an `upsert` or a `delete` would wait
 while a `query` reads its rows, and a `query` would wait while an `upsert` or
 a `delete` commits.
 
-## Engine concurrency
+## The engine lock
 
-A search engine is not safe for concurrent use: its owner serializes the
-calls. The store keeps one read-write lock per partition beside the
-partition's engine. Searches take the read side, so they run together;
-`add`, `remove`, `load`, and `save` take the write side and run alone. The
-lock is shared by every handle on the partition and is dropped with the
-engine when the partition is dropped.
+A vector search engine is not safe for concurrent use. The store therefore
+calls it under a read-write lock, with one lock for each partition:
 
-The store holds the lock, rather than each engine holding its own, for two
-reasons. The store is the engine's only caller and already knows which calls
-exclude which, so every exclusion lives in the one place that reads the
-engine. And the store can make one step of what an engine's lock could not:
-a rewrite's `remove` and `add` run under one hold, so a search never sees a
-record's old vector gone and its new one not yet added.
+- Searches take the read side, so they run together.
+- `add`, `remove`, `load`, and `save` take the write side, so each of them
+  runs alone.
 
-A save holds the write side for the file write only. The trim of the pending
-operations log, which [vector index publication](vector_index_publication.md)
-describes, runs after the lock is released, so searches wait for the file
-write but never for SQL.
+Every handle on a partition uses the same lock.
 
-Moving the lock into the store moved throughput and latency by a few percent
-in either direction, measured on one partition of 20,000 64-dimensional
-records with four readers and two writers (medians of three 8-second runs).
+### Why the store holds it
+
+The lock could also be inside each engine. It is in the store for two reasons:
+
+- The store can hold it across two calls. An `upsert` that replaces a record
+  removes the old vector and adds the new one under one hold, so no search
+  runs while the record has no vector. A lock inside the engine would be
+  released between the two calls.
+- The store is the only caller of its engines, so one lock in the store covers
+  every call.
+
+Compared with a lock inside each engine, throughput and latency differed by a
+few percent in either direction, measured on one partition of 20,000
+64-dimensional records with four readers and two writers (medians of three
+8-second runs).
+
+### What a save holds it for
+
+A save holds the lock while the engine writes the index file, so searches wait
+for the file. The store then trims the pending operations log, which [vector
+index publication](vector_index_publication.md) describes. It releases the
+lock before the trim, so searches do not wait for that transaction.

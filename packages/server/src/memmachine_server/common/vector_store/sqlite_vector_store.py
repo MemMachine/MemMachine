@@ -182,8 +182,8 @@ async def _save_partition_index(
         await search_engine.save(path)
 
     async with write_session(create_session) as session:
-        # The write lock holds off a drop until this transaction commits, and
-        # the drop then unlinks the file; no matching row means a drop
+        # SQLite's write lock holds off a drop until this transaction commits,
+        # and the drop then unlinks the file; no matching row means a drop
         # committed first, so the save unlinks the file it wrote.
         saved = await (await session.connection()).execute(
             update(_PartitionRow)
