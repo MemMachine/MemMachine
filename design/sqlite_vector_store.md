@@ -61,6 +61,45 @@ holds while it commits. It was not chosen because an `upsert` or a `delete`
 would wait while a `query` reads its rows, and a `query` would wait while an
 `upsert` or a `delete` commits.
 
+## A key names one version of a record
+
+An `upsert` that replaces a record gives it a new key. It deletes the record's
+row and inserts a new one in the same transaction, and never updates a row.
+The engine then removes the old key and adds the new one.
+
+### What a kept key would break
+
+A `query` with a filter reads the engine and the records table at different
+times. If the record kept its key, the `query` could combine two versions of
+it:
+
+1. Record A has key 7. Its vector is close to the query vector, but its
+   properties do not pass the filter.
+2. A `query` scores A's vector in the engine.
+3. An `upsert` replaces A. The new properties pass the filter, but the new
+   vector is far from the query vector.
+4. The `query` reads the row of key 7 to check the filter, finds the new
+   properties, and returns A with the score of the old vector.
+
+Neither version of A should have been returned with that score. With a new key
+for each version, key 7 has no row in step 4, and the `query` leaves the match
+out.
+
+### What it costs
+
+- A `query` that overlaps an `upsert` can leave out the record that the
+  `upsert` replaces, even if both versions match. It scored the old key, which
+  has no row any more.
+- Replacing a record adds two operations to the pending operations log, a
+  `delete` of the old key and an `upsert` of the new one, so replacing records
+  reaches the save threshold after half as many records.
+- Replacing records lost 13 to 22 percent of its throughput, and lost the most
+  where the extra operations doubled the number of saves. Inserting records
+  did not measurably change. Both were measured with 64-dimensional vectors, a
+  file-backed store, and batches of 500 and of 1 (medians of three runs).
+
+If one `upsert` call has a record twice, only the last one is stored.
+
 ## The engine lock
 
 A vector search engine can run several searches at the same time, but any
@@ -122,8 +161,7 @@ its commit, so one that commits later can take it first.
 The engine now holds a vector under a key that has no row. The vector can take
 one of the `limit` places in a search, and the `query` then leaves it out and
 returns fewer matches. The next save writes it to the index file. Two
-`upsert`s of one record can be swapped in the same way, which leaves the older
-vector in the engine.
+`upsert`s of one record can be swapped in the same way, with the same result.
 
 **A save could lose a vector.** A save writes the index file, then trims the
 pending operations log. The trim deletes every operation that is marked as
