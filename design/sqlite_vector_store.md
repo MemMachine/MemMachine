@@ -24,9 +24,9 @@ the key.
 
 ### What a reused key would break
 
-**A record could be returned with another record's score.** `query` holds no
-lock between its search and its read of the rows, so a `delete` and an
-`upsert` can run in between:
+A record could be returned with another record's score. `query` holds no lock
+between its search and its read of the rows, so a `delete` and an `upsert` can
+run in between:
 
 1. Record A has key 7. A `query` searches the engine, which scores A's vector
    1.0 and returns key 7.
@@ -37,16 +37,6 @@ lock between its search and its read of the rows, so a `delete` and an
 B's vector was never compared with the query vector. Nothing in the result
 shows that, because B exists and the score is in range.
 
-**A record could lose its vector.** A `delete` holds no lock between its
-commit and its change to the engine, so an `upsert` can run in between:
-
-1. A `delete` of A commits. The engine still holds A's vector under key 7.
-2. An `upsert` inserts B, which gets key 7, and replaces A's vector in the
-   engine with B's.
-3. The `delete` removes key 7 from the engine, and B's vector with it.
-
-B is then in the records table, but no search finds it.
-
 ### How reuse is prevented
 
 SQLite reuses keys by default. An `INTEGER PRIMARY KEY` column, such as
@@ -56,9 +46,8 @@ value is deleted, the next row gets that value again.
 
 The records table is therefore declared with `AUTOINCREMENT`, which makes
 SQLite give each new row a higher value than any row of the table has ever
-had. In the first case above, the `query` finds no row for key 7 and leaves
-the match out, so it can return fewer than `limit` matches. In the second, the
-`delete` removes a key that only A has had.
+had. In the case above, the `query` finds no row for key 7 and leaves the
+match out, so it can return fewer than `limit` matches.
 
 The cost is one more write for an insert, because SQLite records the highest
 value in its `sqlite_sequence` table. Dropping a partition's records table
@@ -75,7 +64,7 @@ a `delete` commits.
 
 MemMachine does not support migrating an existing schema, so the store changes
 no records table that already exists. A table created without `AUTOINCREMENT`
-still reuses its highest key, so both cases above can happen in its partition.
+still reuses its highest key, so the case above can happen in its partition.
 
 ## Engine concurrency
 
@@ -114,9 +103,9 @@ one they committed in:
 - Two upserts of one record that invert leave the engine serving the older
   vector.
 
-Row ids do not prevent either, because an upsert of an existing record keeps
-its row id. The engine lock does not either: a write takes it after its
-commit, so a write that committed later can take it first.
+Never reusing a key does not prevent either, because an upsert of an existing
+record keeps its key. The engine lock does not either: a write takes it after
+its commit, so a write that committed later can take it first.
 
 A save in that window loses a write outright. A save writes the index and
 then trims every applied operation from the log. A write that applied after
