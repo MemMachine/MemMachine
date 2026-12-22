@@ -277,7 +277,7 @@ A caller chooses a partition's name, and the registry maps the name to the
 partition's UUID, so a caller can address its partitions by names of its own
 choosing without keeping that mapping itself. The registry mints the UUID, so
 a caller never has to choose one that no other partition holds or held, nor
-handle a refusal: the stores key a partition's records by its UUID alone, so
+handle a refusal. The stores key a partition's records by its UUID alone, so
 it must be unique across every namespace and every partition's lifetime.
 Callers address partitions by name or by UUID; a store addresses its
 partitions by UUID.
@@ -978,8 +978,8 @@ differs where a store is remote:
   Kubernetes owner reference keeps an owner's name and UID, and the garbage
   collector reads the owner by name and compares UIDs. Every store would then
   hold names, and every caller would have to compare the UUIDs after the
-  lookup: one that did not would act on a later partition registered under the
-  same name.
+  lookup, and one that did not would act on a later partition registered under
+  the same name.
 - **The UUID as the only identifier**, with names resolved elsewhere. Every
   caller would then keep a mapping of its own from names to UUIDs and keep
   its names unique, or a layer above would keep the mapping and need pending
@@ -1201,20 +1201,19 @@ differs where a store is remote:
   caller. An empty result would look like a prefix with no partitions, and
   the mistake would go unnoticed. Raising reports it.
 - **A delimiter argument that collapses names into groups**, so that a call
-  returns each group once in place of each of the group's members. It is
-  left until an owner needs it, since it can be added without a change to
-  the tables: every member of a group sorts before the string made from the
+  returns each group once in place of each of the group's members. It is left
+  until an owner needs it, since it can be added without a change to the
+  tables. Every member of a group sorts before the string made from the
   group's prefix by replacing its final delimiter with the character whose
-  code point is one higher, so one read on the primary key that begins at
-  that string returns the first name of the next group.
+  code point is one higher, so one read on the primary key that begins at that
+  string returns the first name of the next group.
 - **Returning each listed partition's registration time, or how long it has
-  been pending.** It is left until a caller needs it; the error for a
-  pending partition already gives the time it has been pending since. A
-  listing that returned the duration would compute it in its own read, from
-  the database's clock: the tables hold the time, `registered_at`, set when
-  the name is reserved, and a caller that subtracts `registered_at` from its
-  own clock's time gets a duration that includes the difference between the
-  two clocks.
+  been pending.** It is left until a caller needs it; the error for a pending
+  partition already gives the time it has been pending since. A listing that
+  returned the duration would compute it in its own read, from the database's
+  clock, which also sets `registered_at` when the name is reserved, because a
+  caller that subtracts `registered_at` from its own clock's time gets a
+  duration that includes the difference between the two clocks.
 
 ## Consequences
 

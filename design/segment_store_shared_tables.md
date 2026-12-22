@@ -374,13 +374,13 @@ requirement excludes.
 - No schema migration is provided; existing databases recreate their
   schema.
 - Datetime convention: filter nodes normalize datetime values to UTC-aware
-  instants at construction (`FilterExpr`'s contract), so every consumer
-  sees instants. The filter compiler of semantic memory's Neo4j storage
-  parses an ISO string that a filter compares with a creation or update
-  time, and applies the naive-means-UTC rule the rest of the codebase
-  uses. The in-memory short-term evaluator tags a naive stored metadata
-  datetime the same way at comparison time. Storage write paths store a
-  datetime's UTC instant, and spell `ensure_tz_aware(...).astimezone(UTC)`
-  as two explicit steps at each site. A composed `to_utc` helper was
-  rejected: its name pins only the conversion, not the naive-means-UTC
-  decision. The per-site repetition is deliberate.
+  instants at construction (`FilterExpr`'s contract), so every consumer sees
+  instants. The filter compiler of semantic memory's Neo4j storage parses an
+  ISO string that a filter compares with a creation or update time, and
+  applies the naive-means-UTC rule the rest of the codebase uses. The
+  in-memory short-term evaluator tags a naive stored metadata datetime the
+  same way at comparison time. Storage write paths store a datetime's UTC
+  instant, and spell `ensure_tz_aware(...).astimezone(UTC)` as two explicit
+  steps at each site. A composed `to_utc` helper was rejected, because its
+  name pins only the conversion, not the naive-means-UTC decision. The
+  per-site repetition is deliberate.

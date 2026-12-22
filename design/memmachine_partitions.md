@@ -23,14 +23,14 @@ name, and makes it unreachable to every request that resolves the name
 afterward, in one transaction.
 
 The components are the session data manager, the episode store, the episodic
-memory manager with its instance cache, short-term memory, long-term memory, and
-semantic memory. They keep their schemas: the design meets this aim with the
-fewest changes, and does not settle how a component should store its data. The
-design relies on one property of a component: it stores a partition's data under
-a single string, and treats that string as opaque. Semantic memory lacks that
-property, and [Semantic memory](#semantic-memory) describes what follows. [What
-this design leaves open](#what-this-design-leaves-open) lists what this design
-does not decide.
+memory manager with its instance cache, short-term memory, long-term memory,
+and semantic memory. They keep their schemas, since the design meets this aim
+with the fewest changes. It does not settle how a component should store its
+data. The design relies on one property of a component: it stores a
+partition's data under a single string, and treats that string as opaque.
+Semantic memory lacks that property, and [Semantic memory](#semantic-memory)
+describes what follows. [What this design leaves
+open](#what-this-design-leaves-open) lists what this design does not decide.
 
 ## Problem
 
@@ -467,7 +467,7 @@ That data is therefore deleted after the two retentions, one after the other.
   features. It changes what a deletion removes: a feature that a caller adds
   through the API without citations cites no episode, and a feature in the
   organization's default set can cite several projects' episodes. It would be
-  redesign work: semantic storage has no operation for it.
+  redesign work, because semantic storage has no operation for it.
 
 ## What this design leaves open
 
