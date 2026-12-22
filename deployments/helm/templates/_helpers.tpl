@@ -1,14 +1,13 @@
 {{/*
 memmachine.ltmBackend
 Returns episodicMemory.longTermMemory.backend, failing the render when it is
-anything other than "declarative" or "event". Every template that branches on
-the backend goes through this, so a typo stops the install instead of silently
-falling through to one of the branches.
+anything other than "event". Upgrading a release that sets it to
+"declarative" therefore stops before Helm deletes the Neo4j volume.
 */}}
 {{- define "memmachine.ltmBackend" -}}
 {{- $backend := .Values.episodicMemory.longTermMemory.backend | toString -}}
-{{- if not (has $backend (list "declarative" "event")) -}}
-{{- fail (printf "episodicMemory.longTermMemory.backend must be \"declarative\" or \"event\", got %q" $backend) -}}
+{{- if ne $backend "event" -}}
+{{- fail (printf "episodicMemory.longTermMemory.backend must be \"event\", got %q" $backend) -}}
 {{- end -}}
 {{- $backend -}}
 {{- end -}}
@@ -43,16 +42,6 @@ container, so both read the same configuration.
     secretKeyRef:
       name: postgres-secret
       key: POSTGRES_PASSWORD
-- name: NEO4J_USER
-  valueFrom:
-    secretKeyRef:
-      name: neo4j-secret
-      key: NEO4J_USER
-- name: NEO4J_PASSWORD
-  valueFrom:
-    secretKeyRef:
-      name: neo4j-secret
-      key: NEO4J_PASSWORD
 {{- with include "memmachine.qdrantApiKeySecret" . }}
 - name: QDRANT_API_KEY
   valueFrom:
