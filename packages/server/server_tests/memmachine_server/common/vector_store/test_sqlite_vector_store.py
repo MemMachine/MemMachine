@@ -1268,7 +1268,7 @@ class _GatedSearchEngine(VectorSearchEngine):
 class TestRowIdReuse:
     """Regression tests for row_id reuse (issue #1468).
 
-    Without AUTOINCREMENT, SQLite assigns max(rowid) + 1, so a deleted record's
+    Without AUTOINCREMENT, SQLite assigns max(row_id) + 1, so a deleted record's
     id can go to the next insert. The read path resolves scored keys to rows
     without a lock, so these tests pin the id policy itself.
     """

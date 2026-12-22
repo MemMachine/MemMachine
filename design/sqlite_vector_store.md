@@ -1,34 +1,78 @@
 # SQLite vector store
 
-The engine-backed SQLite vector store keeps each partition's records in a
-records table of their own, and their vectors in a vector search engine that
-keys each vector by its record's row id. A write commits to SQLite first and
-then applies to the engine. A pending operations log carries the latest write
-to each row id until a saved index holds it. This document records how the
-store keeps what a reader sees of the engine and the records table consistent.
+`SQLiteVectorStore` divides its records into partitions. It keeps each
+partition in two places:
 
-## Row ids
+- **The records table**, a SQLite table with one row for each record: the
+  record's UUID and its indexed properties.
+- **The engine**, a vector search engine that holds the records' vectors in
+  memory. It knows each vector only by an integer key.
 
-`query` scores keys in the engine, then resolves the scored keys to rows in a
-separate read. Nothing is held between the two, so a write can commit and
-reach the engine between them. A row id therefore has to name one record for
-as long as a query can hold it.
+The key joins the two. It is the record's `row_id`, the integer primary key of
+the records table, so a key that the engine returns leads to a row.
+[Vector index publication](vector_index_publication.md) describes how the
+engine's vectors are saved.
 
-SQLite's plain `INTEGER PRIMARY KEY` is the table's rowid, which SQLite assigns
-as the largest rowid plus one. Deleting the highest row frees its id for the
-next insert. A query that scored the deleted record would then resolve its key
-to the new record and return it with the deleted record's score. Nothing in
-that result looks wrong: the record exists and the score is in range.
+An `upsert` or a `delete` commits its change to the records table, then
+changes the engine. A `query` goes the other way: it searches the engine, then
+reads the rows of the keys it got.
 
-Records tables are declared with `AUTOINCREMENT`, under which SQLite never
-issues an id twice in one table. A key whose row is gone resolves to no row,
-and the match is dropped. Dropping a partition's table also removes its row
-from `sqlite_sequence`, where SQLite keeps the table's highest issued id.
+## Keys are never reused
 
-Holding a lock from scoring through resolution would also close the gap, but
-a query would then hold off writes while it reads its rows, and a write would
-hold off queries while it commits.
+A key belongs to one record. Once that record is deleted, no other record gets
+the key.
 
-The store migrates no table: MemMachine does not support migrating an existing
-schema. A records table created without `AUTOINCREMENT` keeps plain rowids and
-still reuses its highest id after a deletion.
+### What a reused key would break
+
+**A record could be returned with another record's score.** `query` holds no
+lock between its search and its read of the rows, so a `delete` and an
+`upsert` can run in between:
+
+1. Record A has key 7. A `query` searches the engine, which scores A's vector
+   1.0 and returns key 7.
+2. A `delete` removes A. An `upsert` inserts record B, which gets key 7.
+3. The `query` reads the row of key 7, finds B, and returns B with the score
+   1.0.
+
+B's vector was never compared with the query vector. Nothing in the result
+shows that, because B exists and the score is in range.
+
+**A record could lose its vector.** A `delete` holds no lock between its
+commit and its change to the engine, so an `upsert` can run in between:
+
+1. A `delete` of A commits. The engine still holds A's vector under key 7.
+2. An `upsert` inserts B, which gets key 7, and replaces A's vector in the
+   engine with B's.
+3. The `delete` removes key 7 from the engine, and B's vector with it.
+
+B is then in the records table, but no search finds it.
+
+### How reuse is prevented
+
+SQLite reuses keys by default. An `INTEGER PRIMARY KEY` column, such as
+`row_id`, is another name for the table's built-in `rowid`, and a new row gets
+one more than the highest value in the table. If the row with the highest
+value is deleted, the next row gets that value again.
+
+The records table is therefore declared with `AUTOINCREMENT`, which makes
+SQLite give each new row a higher value than any row of the table has ever
+had. In the first case above, the `query` finds no row for key 7 and leaves
+the match out, so it can return fewer than `limit` matches. In the second, the
+`delete` removes a key that only A has had.
+
+The cost is one more write for an insert, because SQLite records the highest
+value in its `sqlite_sequence` table. Dropping a partition's records table
+removes that entry.
+
+### Alternative: a lock
+
+A lock held from the search until the rows are read would also prevent the
+wrong score. It was not chosen because an `upsert` or a `delete` would wait
+while a `query` reads its rows, and a `query` would wait while an `upsert` or
+a `delete` commits.
+
+### Existing tables
+
+MemMachine does not support migrating an existing schema, so the store changes
+no records table that already exists. A table created without `AUTOINCREMENT`
+still reuses its highest key, so both cases above can happen in its partition.
