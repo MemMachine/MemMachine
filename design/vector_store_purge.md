@@ -15,8 +15,7 @@ issued when the partition is deleted, has three defects:
   deletes a large partition this way cannot promise to return in reasonable
   time.
 - Nothing records the intent to delete, so a deletion that fails or stops part
-  way leaves records that nothing deletes unless a caller asks for the
-  deletion again.
+  way leaves records that nothing deletes.
 
 However it runs, the deletion of a large partition must not affect the
 performance of the backend's other operations; each store's way of deleting is
