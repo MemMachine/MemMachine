@@ -3,6 +3,7 @@
 import logging
 
 import cohere
+import httpx
 from pydantic import BaseModel, Field, InstanceOf, JsonValue
 
 from memmachine_server.common.data_types import ExternalServiceAPIError
@@ -10,6 +11,14 @@ from memmachine_server.common.data_types import ExternalServiceAPIError
 from .reranker import Reranker
 
 logger = logging.getLogger(__name__)
+
+# The errors a request gets when its connection breaks before the whole
+# response is read, as when the rerank API closes an idle pooled connection
+# just as a request is sent on it: httpx raises ReadError if the API resets
+# the connection, and RemoteProtocolError if it closes it cleanly. httpx also
+# raises RemoteProtocolError for a response it can't parse, so that request
+# is sent again too.
+_CONNECTION_DROPPED_ERRORS = (httpx.ReadError, httpx.RemoteProtocolError)
 
 
 class CohereRerankerParams(BaseModel):
@@ -81,16 +90,18 @@ class CohereReranker(Reranker):
         )
 
         try:
-            response = await self._client.rerank(
-                model=self._model,
-                query=query,
-                documents=documents,
-                request_options=(
-                    {"additional_body_parameters": self._additional_body_parameters}
-                    if self._additional_body_parameters
-                    else None
-                ),
-            )
+            try:
+                response = await self._send_rerank_request(query, documents)
+            except _CONNECTION_DROPPED_ERRORS as e:
+                # Reranking changes nothing on the server, so sending the
+                # request again is safe, and the pool has dropped the broken
+                # connection.
+                logger.info(
+                    "Retrying rerank with Cohere model %s once after %s",
+                    self._model,
+                    type(e).__name__,
+                )
+                response = await self._send_rerank_request(query, documents)
         except Exception as e:
             error_message = (
                 f"Failed to score candidates with Cohere model {self._model} "
@@ -105,3 +116,18 @@ class CohereReranker(Reranker):
             scores[result.index] = float(result.relevance_score)
 
         return scores
+
+    async def _send_rerank_request(
+        self, query: str, documents: list[str]
+    ) -> cohere.V2RerankResponse:
+        """Call the rerank API once for the query and documents as given."""
+        return await self._client.rerank(
+            model=self._model,
+            query=query,
+            documents=documents,
+            request_options=(
+                {"additional_body_parameters": self._additional_body_parameters}
+                if self._additional_body_parameters
+                else None
+            ),
+        )

@@ -17,6 +17,7 @@ from pydantic import (
 
 from memmachine_server.common.configuration.mixin_confs import (
     MetricsFactoryIdMixin,
+    WithValueFromEnv,
     YamlSerializableMixin,
 )
 
@@ -80,7 +81,9 @@ class BM25RerankerConf(YamlSerializableMixin):
     )
 
 
-class AmazonBedrockRerankerConf(MetricsFactoryIdMixin, YamlSerializableMixin):
+class AmazonBedrockRerankerConf(
+    MetricsFactoryIdMixin, YamlSerializableMixin, WithValueFromEnv
+):
     """Parameters for AmazonBedrockReranker."""
 
     model_id: str = Field(..., description="The Bedrock model ID to use for reranking")
@@ -90,28 +93,53 @@ class AmazonBedrockRerankerConf(MetricsFactoryIdMixin, YamlSerializableMixin):
     )
     aws_access_key_id: SecretStr | None = Field(
         ...,
-        description="AWS access key ID for authentication.",
+        description=(
+            "AWS access key ID for authentication. Can reference an "
+            "environment variable using $ENV_NAME syntax."
+        ),
     )
     aws_secret_access_key: SecretStr | None = Field(
         ...,
-        description="AWS secret access key for authentication.",
+        description=(
+            "AWS secret access key for authentication. Can reference an "
+            "environment variable using $ENV_NAME syntax."
+        ),
     )
     aws_session_token: SecretStr | None = Field(
         default=None,
-        description="AWS session token for authentication.",
+        description=(
+            "AWS session token for authentication. Can reference an "
+            "environment variable using $ENV_NAME syntax."
+        ),
     )
     additional_model_request_fields: dict = Field(
         default_factory=dict,
         description="Additional fields to include in the Bedrock model request",
     )
 
+    @field_validator(
+        "aws_access_key_id",
+        "aws_secret_access_key",
+        "aws_session_token",
+        mode="before",
+    )
+    @classmethod
+    def resolve_aws_credentials(
+        cls, v: SecretStr | str | None
+    ) -> SecretStr | str | None:
+        """Resolve environment variable references in the AWS credentials."""
+        return cls._resolve_env_secret(v)
 
-class CohereRerankerConf(YamlSerializableMixin):
+
+class CohereRerankerConf(YamlSerializableMixin, WithValueFromEnv):
     """Parameters for CohereReranker."""
 
     cohere_key: SecretStr | None = Field(
         ...,
-        description="Cohere API key for authentication.",
+        description=(
+            "Cohere API key for authentication. Can reference an "
+            "environment variable using $ENV_NAME syntax."
+        ),
     )
     model: str = Field(
         default="rerank-english-v3.0",
@@ -145,6 +173,12 @@ class CohereRerankerConf(YamlSerializableMixin):
             "and a literal brace is written {{ or }}"
         ),
     )
+
+    @field_validator("cohere_key", mode="before")
+    @classmethod
+    def resolve_cohere_key(cls, v: SecretStr | str | None) -> SecretStr | str | None:
+        """Resolve environment variable references in the Cohere API key."""
+        return cls._resolve_env_secret(v)
 
     @field_validator("base_url")
     @classmethod
