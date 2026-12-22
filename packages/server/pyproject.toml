@@ -88,7 +88,8 @@ bedrock = [
     "langchain-aws>=0.2.33",
 ]
 cohere = [
-    "cohere>=5.20.0",
+    "cohere>=7.3.1",
+    "httpx>=0.25.1",
 ]
 sqlite-vec = [
     "sqlite-vec>=0.1.9",
