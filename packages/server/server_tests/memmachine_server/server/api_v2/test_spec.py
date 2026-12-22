@@ -357,7 +357,7 @@ def test_rest_error():
     assert err.payload is not None
     assert err.payload.exception == "RuntimeError"
     assert err.payload.internal_error == "for test"
-    assert err.payload.trace == "RuntimeError: for test"
+    assert err.payload.trace == ""
 
 
 def test_rest_error_without_exception():

@@ -415,6 +415,13 @@ class ServerConf(YamlSerializableMixin):
         gt=0,
         lt=65536,
     )
+    include_traceback_in_errors: bool = Field(
+        default=False,
+        description=(
+            "Whether the REST API's error responses carry the server's "
+            "traceback, which shows its file paths and source lines"
+        ),
+    )
 
     @model_validator(mode="before")
     @classmethod
