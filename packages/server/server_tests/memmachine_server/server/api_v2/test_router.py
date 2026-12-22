@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
@@ -9,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from memmachine_common.api.spec import ContentType, Episode, SearchResult
 
+import memmachine_server
 from memmachine_server.common.configuration import Configuration
 from memmachine_server.common.configuration.database_conf import (
     DatabasesConf,
@@ -1306,6 +1308,11 @@ def test_rest_error_logs_the_traceback_it_leaves_out(caplog, code, error_type):
     assert record.exc_info[1] is cause
 
 
+def _shows_server_source_path(detail: dict[str, object]) -> bool:
+    source = str(Path(memmachine_server.__file__).parent)
+    return any(source in str(value) for value in detail.values())
+
+
 @pytest.mark.parametrize("include_traceback", [False, True])
 @pytest.mark.parametrize(
     ("error", "status_code"),
@@ -1331,6 +1338,7 @@ def test_error_response_has_a_traceback_only_if_the_app_includes_it(
     assert detail["exception"] == type(error).__name__
     assert ("Traceback (most recent call last)" in detail["trace"]) is include_traceback
     assert (detail["trace"] == "") is not include_traceback
+    assert _shows_server_source_path(detail) is include_traceback
 
 
 @pytest.mark.parametrize("include_traceback", [False, True])
@@ -1345,8 +1353,11 @@ def test_invalid_request_has_a_traceback_only_if_the_app_includes_it(
     detail = response.json()["detail"]
     assert detail["exception"] == "RequestValidationError"
     assert detail["message"].startswith("Invalid request payload")
+    assert "org_id" in detail["internal_error"]
+    assert "project_id" in detail["internal_error"]
     assert ("Traceback (most recent call last)" in detail["trace"]) is include_traceback
     assert (detail["trace"] == "") is not include_traceback
+    assert _shows_server_source_path(detail) is include_traceback
 
 
 def test_rest_error_without_exception():

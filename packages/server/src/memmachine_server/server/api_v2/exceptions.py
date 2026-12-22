@@ -38,14 +38,17 @@ class RestError(HTTPException):
         self.payload: RestErrorModel | None = None
         self._ex = ex
         if ex is not None:
+            internal_error = str(ex)
             if isinstance(ex, RequestValidationError):
                 message = self.format_validation_error_message(ex)
+                # The exception's own text also gives the route's file and line.
+                internal_error = "\n".join(str(error) for error in ex.errors())
 
             self.payload = RestErrorModel(
                 code=code,
                 message=message,
                 exception=type(ex).__name__,
-                internal_error=str(ex),
+                internal_error=internal_error,
                 trace="",
             )
 
