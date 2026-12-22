@@ -658,6 +658,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
               # cohere_key: $COHERE_API_KEY # Or read the key from an environment variable
               model: "rerank-english-v3.0" # Rerank model
               # base_url: "http://localhost:8000" # Base URL of a Cohere-compatible rerank API
+              # rerank_path: "/v2/rerank" # Path of the rerank endpoint under base_url
     ```
     </Tab>
     </Tabs>
@@ -677,14 +678,19 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
     | `config.aws_access_key_id` | AWS access key ID for Bedrock.                              | *Required for Bedrock*   |
     | `config.aws_secret_access_key` | AWS secret access key for Bedrock.                      | *Required for Bedrock*   |
     | `config.model_id` | Bedrock model ID.                                                    | *Required for Bedrock*.   |
-    | `config.cohere_key` | API key for `cohere`: a Cohere API key, or the key of the server at `config.base_url`. | *Required for cohere* |
+    | `config.cohere_key` | API key for `cohere`, sent as a Bearer token: a Cohere API key, or the key of the server at `config.base_url`. Leave it out for a server that needs no key. | *Required for Cohere's API* |
     | `config.model` | Rerank model for `cohere`. | `rerank-english-v3.0` |
-    | `config.base_url` | Base URL of a Cohere-compatible rerank API for `cohere`, such as a vLLM server. | Cohere's API |
+    | `config.base_url` | Base URL of a Cohere-compatible rerank API for `cohere`, such as a vLLM server. | Cohere's API, `https://api.cohere.com` |
+    | `config.rerank_path` | Path of the rerank endpoint for `cohere`, joined to `config.base_url`, such as `/v1/rerank`. It starts with `/` and has no spaces or query. | `/v2/rerank` |
+    | `config.request_timeout_seconds` | Whole seconds a rerank request of `cohere` may take; must be positive. | `30` |
+    | `config.max_retry_interval_seconds` | Maximal wait in whole seconds before `cohere` sends a request again; must be positive. | `60` |
     | `config.additional_body_parameters` | Fields merged into the body of every `cohere` rerank request, such as the `instruction` that vLLM accepts. It can't contain `model`, `query`, `documents`, or `top_n`. | Empty |
     | `config.query_template` | Template for the query text that `cohere` sends. It must contain `{query}` and no other field. It's filled with Python's `str.format`, so a literal brace is written `{{` or `}}`. | The query as is |
     | `config.document_template` | Template for the text of each document that `cohere` sends. It must contain `{document}` and no other field. It's filled with Python's `str.format`, so a literal brace is written `{{` or `}}`. | The document as is |
 
-    The `amazon-bedrock` provider needs the `bedrock` extra of `memmachine-server`, `cohere` needs the `cohere` extra, and `cross-encoder` needs the `gpu` extra.
+    The `amazon-bedrock` provider needs the `bedrock` extra of `memmachine-server`, and `cross-encoder` needs the `gpu` extra.
+
+    A `cohere` reranker sends a request again, at most twice, after a 408, 409, 429, or 5xx answer or a failed connection. It waits as the answer's `retry-after-ms`, `Retry-After`, or `X-RateLimit-Reset` header asks, or about 1 and then about 2 seconds, and never longer than `config.max_retry_interval_seconds`. It also sends a request once more, at once, when its connection drops. A request that times out isn't sent again.
 
     **Reranker prompts:** some rerankers, such as Qwen3-Reranker, also read an instruction that says what kind of search they rank for. A `cohere` reranker sends one through `config.additional_body_parameters` to a server that reads it, such as vLLM, or puts it in the query text with `config.query_template`. vLLM's rerank API accepts `instruction` and `chat_template_kwargs` from version 0.22.0, and passes them to the score template the server is started with through `--chat-template`, such as vLLM's `examples/pooling/score/template/qwen3_reranker.jinja` for Qwen3-Reranker. A vLLM server started without `--chat-template` ignores them; for that case, see the Qwen3-Reranker templates below. Cohere's own rerank API has no instruction field. A reranker's prompt is fixed by its configuration, so to rank with different prompts, configure a reranker for each and select it by ID. This example runs two rerankers on one vLLM server:
 

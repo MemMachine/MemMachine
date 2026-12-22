@@ -1,9 +1,14 @@
+import asyncio
 import copy
 import importlib
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
+import pytest_asyncio
+from memmachine_common.api.config_spec import ResourceStatus
 from pydantic import SecretStr
 
 from memmachine_server.common.configuration.reranker_conf import (
@@ -15,7 +20,10 @@ from memmachine_server.common.configuration.reranker_conf import (
     RerankersConf,
     RRFHybridRerankerConf,
 )
-from memmachine_server.common.data_types import SimilarityMetric
+from memmachine_server.common.data_types import (
+    ExternalServiceAPIError,
+    SimilarityMetric,
+)
 from memmachine_server.common.embedder import Embedder
 from memmachine_server.common.errors import InvalidRerankerError
 from memmachine_server.common.resource_manager.reranker_manager import RerankerManager
@@ -89,12 +97,14 @@ class FakeEmbedderFactory:
         return FakeEmbedder()
 
 
-@pytest.fixture
-def reranker_manager(mock_conf):
-    return RerankerManager(
+@pytest_asyncio.fixture
+async def reranker_manager(mock_conf):
+    reranker_manager = RerankerManager(
         conf=mock_conf,
         embedder_factory=FakeEmbedderFactory(),
     )
+    yield reranker_manager
+    await reranker_manager.close()
 
 
 @pytest.mark.asyncio
@@ -126,155 +136,442 @@ async def test_reranker_not_found(reranker_manager):
 
 @pytest.mark.asyncio
 async def test_build_cohere_rerankers(reranker_manager):
-    pytest.importorskip("cohere", reason="needs the cohere extra")
     await reranker_manager.build_all()
 
     assert reranker_manager.has_reranker("cohere_reranker_id")
-    reranker = reranker_manager.get_reranker("cohere_reranker_id")
+    reranker = await reranker_manager.get_reranker("cohere_reranker_id")
     assert reranker is not None
 
 
-@pytest.mark.asyncio
-async def test_build_cohere_reranker_passes_base_url(monkeypatch):
-    cohere = pytest.importorskip("cohere", reason="needs the cohere extra")
-    from memmachine_server.common.reranker.cohere_reranker import CohereReranker
+class RecordedHttpClients:
+    """Make the reranker manager's HTTP clients answer like a rerank API.
 
-    captured_kwargs = {}
-    fake_client = AsyncMock(spec=cohere.AsyncClientV2)
+    Each request gets the next of answers, an httpx.Response to send or an
+    exception to raise, and then an answer that scores every document 0.5.
+    """
 
-    def fake_client_v2(**kwargs):
-        captured_kwargs.update(kwargs)
-        return fake_client
+    def __init__(self, monkeypatch) -> None:
+        self.requests: list[httpx.Request] = []
+        self.answers: list[httpx.Response | Exception] = []
+        self.clients: list[tuple[dict, httpx.AsyncClient]] = []
+        recorder = self
 
-    monkeypatch.setattr("cohere.AsyncClientV2", fake_client_v2)
+        class RecordedAsyncClient(httpx.AsyncClient):
+            def __init__(self, **kwargs) -> None:
+                super().__init__(
+                    transport=httpx.MockTransport(recorder.answer), **kwargs
+                )
+                recorder.clients.append((kwargs, self))
 
-    conf = RerankersConf(
-        cohere={
-            "cohere_reranker_id": CohereRerankerConf(
-                cohere_key=SecretStr("test-cohere-key"),
-                model="rerank-english-v3.0",
-                base_url="http://localhost:8000",
-            ),
-        },
-    )
-    reranker_manager = RerankerManager(
-        conf=conf,
+        # Import the reranker module before the patch, so that the class it
+        # checks clients against is the real AsyncClient, which the fake
+        # subclasses.
+        importlib.import_module("memmachine_server.common.reranker.cohere_reranker")
+        monkeypatch.setattr(httpx, "AsyncClient", RecordedAsyncClient)
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if self.answers:
+            answer = self.answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        documents = json.loads(request.content)["documents"]
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {"index": index, "relevance_score": 0.5}
+                    for index in range(len(documents))
+                ]
+            },
+        )
+
+
+@pytest.fixture
+def http_clients(monkeypatch) -> RecordedHttpClients:
+    return RecordedHttpClients(monkeypatch)
+
+
+def cohere_reranker_manager(**config) -> RerankerManager:
+    return RerankerManager(
+        conf=RerankersConf(
+            cohere={"cohere_reranker_id": CohereRerankerConf(**config)},
+            bm25={"bm_ranker_id": BM25RerankerConf(tokenizer="simple")},
+        ),
         embedder_factory=FakeEmbedderFactory(),
     )
 
-    reranker = await reranker_manager.get_reranker("cohere_reranker_id")
 
-    assert isinstance(reranker, CohereReranker)
-    assert captured_kwargs == {
-        "api_key": "test-cohere-key",
-        "base_url": "http://localhost:8000",
-    }
+@pytest.fixture
+def without_cohere_environment(monkeypatch):
+    for variable in ("CO_API_URL", "CO_API_KEY", "COHERE_API_KEY"):
+        monkeypatch.delenv(variable, raising=False)
 
 
 @pytest.mark.asyncio
-async def test_build_cohere_reranker_omits_base_url_when_not_configured(monkeypatch):
-    cohere = pytest.importorskip("cohere", reason="needs the cohere extra")
-    from memmachine_server.common.reranker.cohere_reranker import CohereReranker
-
-    captured_kwargs = {}
-    fake_client = AsyncMock(spec=cohere.AsyncClientV2)
-
-    def fake_client_v2(**kwargs):
-        captured_kwargs.update(kwargs)
-        return fake_client
-
-    monkeypatch.setattr("cohere.AsyncClientV2", fake_client_v2)
-
-    conf = RerankersConf(
-        cohere={
-            "cohere_reranker_id": CohereRerankerConf(
-                cohere_key=SecretStr("test-cohere-key"),
-                model="rerank-english-v3.0",
-            ),
-        },
-    )
-    reranker_manager = RerankerManager(
-        conf=conf,
-        embedder_factory=FakeEmbedderFactory(),
+@pytest.mark.parametrize(
+    ("base_url", "rerank_path", "expected_url"),
+    [
+        ("http://localhost:8000", "/v2/rerank", "http://localhost:8000/v2/rerank"),
+        (
+            "https://api.assetfeed.com/",
+            "/api/v1/models/rerank",
+            "https://api.assetfeed.com/api/v1/models/rerank",
+        ),
+        (
+            "http://localhost:8000/prefix",
+            "/rerank",
+            "http://localhost:8000/prefix/rerank",
+        ),
+        (None, "/v2/rerank", "https://api.cohere.com/v2/rerank"),
+    ],
+)
+async def test_build_cohere_reranker_sends_to_base_url_and_rerank_path(
+    http_clients, without_cohere_environment, base_url, rerank_path, expected_url
+):
+    reranker_manager = cohere_reranker_manager(
+        cohere_key=SecretStr("test-cohere-key"),
+        base_url=base_url,
+        rerank_path=rerank_path,
     )
 
     reranker = await reranker_manager.get_reranker("cohere_reranker_id")
+    assert await reranker.score("query", ["a"]) == [0.5]
 
-    assert isinstance(reranker, CohereReranker)
-    assert captured_kwargs == {"api_key": "test-cohere-key"}
+    (request,) = http_clients.requests
+    assert request.url == expected_url
+    assert request.headers["authorization"] == "Bearer test-cohere-key"
+    ((client_kwargs, _),) = http_clients.clients
+    assert client_kwargs == {"timeout": 30, "follow_redirects": True}
+    await reranker_manager.close()
 
 
 @pytest.mark.asyncio
-async def test_build_cohere_reranker_passes_key_from_environment(monkeypatch):
-    cohere = pytest.importorskip("cohere", reason="needs the cohere extra")
-    from memmachine_server.common.reranker.cohere_reranker import CohereReranker
-
-    captured_kwargs = {}
-    fake_client = AsyncMock(spec=cohere.AsyncClientV2)
-
-    def fake_client_v2(**kwargs):
-        captured_kwargs.update(kwargs)
-        return fake_client
-
-    monkeypatch.setattr("cohere.AsyncClientV2", fake_client_v2)
+async def test_build_cohere_reranker_passes_key_from_environment(
+    http_clients, monkeypatch
+):
     monkeypatch.setenv("MEMMACHINE_RERANKER_MANAGER_TEST_KEY", "key-from-env")
-
-    conf = RerankersConf(
-        cohere={
-            "cohere_reranker_id": CohereRerankerConf(
-                cohere_key=SecretStr("${MEMMACHINE_RERANKER_MANAGER_TEST_KEY}"),
-            ),
-        },
-    )
-    reranker_manager = RerankerManager(
-        conf=conf,
-        embedder_factory=FakeEmbedderFactory(),
+    reranker_manager = cohere_reranker_manager(
+        cohere_key=SecretStr("${MEMMACHINE_RERANKER_MANAGER_TEST_KEY}"),
+        base_url="http://localhost:8000",
     )
 
     reranker = await reranker_manager.get_reranker("cohere_reranker_id")
+    await reranker.score("query", ["a"])
 
-    assert isinstance(reranker, CohereReranker)
-    assert captured_kwargs == {"api_key": "key-from-env"}
+    (request,) = http_clients.requests
+    assert request.headers["authorization"] == "Bearer key-from-env"
+    await reranker_manager.close()
 
 
 @pytest.mark.asyncio
-async def test_build_cohere_reranker_passes_prompt(monkeypatch):
-    cohere = pytest.importorskip("cohere", reason="needs the cohere extra")
+async def test_build_cohere_reranker_sends_no_key_to_a_server_that_needs_none(
+    http_clients, monkeypatch
+):
+    # Neither variable is read for an unset cohere_key.
+    monkeypatch.setenv("CO_API_KEY", "key-from-co-api-key")
+    monkeypatch.setenv("COHERE_API_KEY", "key-from-cohere-api-key")
+    reranker_manager = cohere_reranker_manager(base_url="http://localhost:8000")
 
-    fake_client = AsyncMock(spec=cohere.AsyncClientV2)
-    fake_client.rerank.return_value = SimpleNamespace(
-        results=[SimpleNamespace(index=0, relevance_score=0.5)]
-    )
-    monkeypatch.setattr("cohere.AsyncClientV2", lambda **kwargs: fake_client)
+    reranker = await reranker_manager.get_reranker("cohere_reranker_id")
+    await reranker.score("query", ["a"])
 
-    conf = RerankersConf(
-        cohere={
-            "cohere_reranker_id": CohereRerankerConf(
-                cohere_key=SecretStr("test-cohere-key"),
-                model="Qwen/Qwen3-Reranker-8B",
-                base_url="http://localhost:8000",
-                additional_body_parameters={"instruction": "Find memories."},
-                query_template="Question: {query}",
-                document_template="Memory: {document}",
-            ),
-        },
+    (request,) = http_clients.requests
+    assert "authorization" not in request.headers
+    await reranker_manager.close()
+
+
+@pytest.mark.asyncio
+async def test_build_cohere_reranker_with_base_url_does_not_read_co_api_url(
+    http_clients, monkeypatch
+):
+    monkeypatch.setenv("CO_API_URL", "http://co-api-url.test")
+    reranker_manager = cohere_reranker_manager(
+        cohere_key=SecretStr("test-cohere-key"), base_url="http://localhost:8000"
     )
-    reranker_manager = RerankerManager(
-        conf=conf,
-        embedder_factory=FakeEmbedderFactory(),
+
+    reranker = await reranker_manager.get_reranker("cohere_reranker_id")
+    await reranker.score("query", ["a"])
+
+    (request,) = http_clients.requests
+    assert request.url == "http://localhost:8000/v2/rerank"
+    await reranker_manager.close()
+
+
+@pytest.mark.asyncio
+async def test_build_cohere_reranker_fails_alone_when_its_client_cannot_be_made(
+    tmp_path, monkeypatch
+):
+    # The HTTP client reads SSL_CERT_FILE, as it reads the proxy variables.
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "missing-ca.pem"))
+    reranker_manager = cohere_reranker_manager(
+        cohere_key=SecretStr("test-cohere-key"), base_url="https://localhost:8000"
+    )
+
+    await reranker_manager.build_all()
+
+    assert reranker_manager.get_resource_status("cohere_reranker_id") == (
+        ResourceStatus.FAILED
+    )
+    assert isinstance(
+        reranker_manager.get_resource_error("cohere_reranker_id"), OSError
+    )
+    assert reranker_manager.has_reranker("bm_ranker_id")
+
+
+@pytest.mark.asyncio
+async def test_build_cohere_reranker_passes_timeouts(http_clients, monkeypatch):
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    http_clients.answers += [
+        httpx.Response(429, headers={"retry-after": "120"}),
+        TimeoutError(),
+    ]
+    reranker_manager = cohere_reranker_manager(
+        cohere_key=SecretStr("test-cohere-key"),
+        base_url="http://localhost:8000",
+        request_timeout_seconds=7,
+        max_retry_interval_seconds=3,
+    )
+
+    reranker = await reranker_manager.get_reranker("cohere_reranker_id")
+    with pytest.raises(ExternalServiceAPIError, match="didn't answer within 7 seconds"):
+        await reranker.score("query", ["a"])
+
+    # The 120 seconds that the answer asks for are capped.
+    sleep.assert_awaited_once_with(3)
+    ((client_kwargs, _),) = http_clients.clients
+    assert client_kwargs == {"timeout": 7, "follow_redirects": True}
+    await reranker_manager.close()
+
+
+@pytest.mark.asyncio
+async def test_build_cohere_reranker_passes_model_and_prompt(http_clients):
+    reranker_manager = cohere_reranker_manager(
+        cohere_key=SecretStr("test-cohere-key"),
+        model="Qwen/Qwen3-Reranker-8B",
+        base_url="http://localhost:8000",
+        additional_body_parameters={"instruction": "Find memories."},
+        query_template="Question: {query}",
+        document_template="Memory: {document}",
     )
 
     reranker = await reranker_manager.get_reranker("cohere_reranker_id")
     await reranker.score("Where does Alice live?", ["Alice lives in Paris."])
 
-    fake_client.rerank.assert_awaited_once_with(
-        model="Qwen/Qwen3-Reranker-8B",
-        query="Question: Where does Alice live?",
-        documents=["Memory: Alice lives in Paris."],
-        request_options={
-            "additional_body_parameters": {"instruction": "Find memories."}
-        },
+    (request,) = http_clients.requests
+    assert json.loads(request.content) == {
+        "model": "Qwen/Qwen3-Reranker-8B",
+        "query": "Question: Where does Alice live?",
+        "documents": ["Memory: Alice lives in Paris."],
+        "instruction": "Find memories.",
+    }
+    await reranker_manager.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [307, 308])
+async def test_cohere_reranker_sends_no_key_to_another_host_it_is_redirected_to(
+    http_clients, status
+):
+    http_clients.answers.append(
+        httpx.Response(status, headers={"location": "http://other.test/v2/rerank"})
     )
+    reranker_manager = cohere_reranker_manager(
+        cohere_key=SecretStr("test-cohere-key"), base_url="http://localhost:8000"
+    )
+
+    reranker = await reranker_manager.get_reranker("cohere_reranker_id")
+    assert await reranker.score("query", ["a"]) == [0.5]
+
+    first_request, redirected_request = http_clients.requests
+    assert first_request.headers["authorization"] == "Bearer test-cohere-key"
+    assert redirected_request.url == "http://other.test/v2/rerank"
+    assert "authorization" not in redirected_request.headers
+    assert redirected_request.content == first_request.content
+    await reranker_manager.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("environment", "cohere_key", "error"),
+    [
+        ({}, None, "has no cohere_key, which Cohere's API needs"),
+        ({}, SecretStr(""), "has no cohere_key, which Cohere's API needs"),
+        # Neither variable is read for an unset cohere_key.
+        (
+            {"CO_API_KEY": "key", "COHERE_API_KEY": "key"},
+            None,
+            "has no cohere_key, which Cohere's API needs",
+        ),
+        (
+            {"CO_API_URL": "http://localhost:8000"},
+            SecretStr("test-cohere-key"),
+            "the CO_API_URL environment variable is set",
+        ),
+    ],
+)
+async def test_build_cohere_reranker_without_base_url_fails_in_place_of_a_silent_mistake(
+    http_clients,
+    without_cohere_environment,
+    monkeypatch,
+    environment,
+    cohere_key,
+    error,
+):
+    for variable, value in environment.items():
+        monkeypatch.setenv(variable, value)
+    reranker_manager = cohere_reranker_manager(cohere_key=cohere_key)
+
+    await reranker_manager.build_all()
+
+    # The reranker fails, and the rest are built.
+    assert reranker_manager.get_resource_status("cohere_reranker_id") == (
+        ResourceStatus.FAILED
+    )
+    assert error in str(reranker_manager.get_resource_error("cohere_reranker_id"))
+    assert reranker_manager.has_reranker("bm_ranker_id")
+    assert http_clients.clients == []
+
+
+@pytest.mark.asyncio
+async def test_build_cohere_reranker_without_base_url_ignores_an_empty_co_api_url(
+    http_clients, without_cohere_environment, monkeypatch
+):
+    # An empty variable names no URL.
+    monkeypatch.setenv("CO_API_URL", "")
+    reranker_manager = cohere_reranker_manager(cohere_key=SecretStr("test-cohere-key"))
+
+    reranker = await reranker_manager.get_reranker("cohere_reranker_id")
+    await reranker.score("query", ["a"])
+
+    (request,) = http_clients.requests
+    assert request.url == "https://api.cohere.com/v2/rerank"
+    await reranker_manager.close()
+
+
+@pytest.mark.asyncio
+async def test_cohere_reranker_redirect_loop_fails_and_is_not_sent_again(
+    http_clients,
+):
+    http_clients.answers += [
+        httpx.Response(307, headers={"location": "http://localhost:8000/v2/rerank"})
+        for _ in range(30)
+    ]
+    reranker_manager = cohere_reranker_manager(
+        cohere_key=SecretStr("test-cohere-key"), base_url="http://localhost:8000"
+    )
+
+    reranker = await reranker_manager.get_reranker("cohere_reranker_id")
+    with pytest.raises(ExternalServiceAPIError, match="due to TooManyRedirects"):
+        await reranker.score("query", ["a"])
+
+    # The request and the 20 redirects that httpx follows, with no retry.
+    assert len(http_clients.requests) == 21
+    await reranker_manager.close()
+
+
+@pytest.mark.asyncio
+async def test_cohere_reranker_kept_after_close_fails_without_sending(http_clients):
+    reranker_manager = cohere_reranker_manager(
+        cohere_key=SecretStr("test-cohere-key"), base_url="http://localhost:8000"
+    )
+    reranker = await reranker_manager.get_reranker("cohere_reranker_id")
+
+    await reranker_manager.close()
+
+    with pytest.raises(ExternalServiceAPIError):
+        await reranker.score("query", ["a"])
+    assert http_clients.requests == []
+
+
+@pytest.mark.asyncio
+async def test_build_cohere_reranker_closes_its_client_when_the_build_fails(
+    http_clients, monkeypatch
+):
+    from memmachine_server.common.reranker import cohere_reranker
+
+    def fail(self, params):
+        raise RuntimeError("build failed")
+
+    monkeypatch.setattr(cohere_reranker.CohereReranker, "__init__", fail)
+    reranker_manager = cohere_reranker_manager(
+        cohere_key=SecretStr("test-cohere-key"), base_url="http://localhost:8000"
+    )
+
+    with pytest.raises(RuntimeError, match="build failed"):
+        await reranker_manager.get_reranker("cohere_reranker_id")
+
+    ((_, client),) = http_clients.clients
+    assert client.is_closed
+    assert reranker_manager._http_clients == {}
+
+
+@pytest.mark.asyncio
+async def test_close_closes_the_http_clients_and_forgets_the_rerankers(http_clients):
+    reranker_manager = cohere_reranker_manager(
+        cohere_key=SecretStr("test-cohere-key"), base_url="http://localhost:8000"
+    )
+    await reranker_manager.build_all()
+    ((_, first_client),) = http_clients.clients
+
+    await reranker_manager.close()
+
+    assert first_client.is_closed
+    assert reranker_manager.num_of_rerankers == 0
+    # A reranker asked for again is built again, with a new client.
+    reranker = await reranker_manager.get_reranker("cohere_reranker_id")
+    assert await reranker.score("query", ["a"]) == [0.5]
+    (_, (_, second_client)) = http_clients.clients
+    assert not second_client.is_closed
+    await reranker_manager.close()
+    assert second_client.is_closed
+
+
+@pytest.mark.asyncio
+async def test_close_forgets_build_errors(without_cohere_environment):
+    # With neither base_url nor cohere_key, the build fails.
+    reranker_manager = cohere_reranker_manager()
+    await reranker_manager.build_all()
+    assert reranker_manager.get_resource_status("cohere_reranker_id") == (
+        ResourceStatus.FAILED
+    )
+
+    await reranker_manager.close()
+
+    assert reranker_manager.get_resource_status("cohere_reranker_id") == (
+        ResourceStatus.PENDING
+    )
+    assert reranker_manager.get_resource_error("cohere_reranker_id") is None
+
+
+@pytest.mark.asyncio
+async def test_close_closes_every_client_when_one_fails_to_close(
+    http_clients, caplog, monkeypatch
+):
+    reranker_manager = RerankerManager(
+        conf=RerankersConf(
+            cohere={
+                name: CohereRerankerConf(
+                    cohere_key=SecretStr("test-cohere-key"),
+                    base_url="http://localhost:8000",
+                )
+                for name in ("first", "second")
+            },
+        ),
+        embedder_factory=FakeEmbedderFactory(),
+    )
+    await reranker_manager.build_all()
+    clients = dict(reranker_manager._http_clients)
+    monkeypatch.setattr(
+        clients["first"], "aclose", AsyncMock(side_effect=RuntimeError("stuck"))
+    )
+
+    await reranker_manager.close()
+
+    assert clients["second"].is_closed
+    assert "Error closing HTTP client of reranker 'first': stuck" in caplog.text
 
 
 @requires_sentence_transformers

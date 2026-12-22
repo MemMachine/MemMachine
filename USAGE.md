@@ -55,7 +55,7 @@ pip install "memmachine-server[gpu]"
 pip install "memmachine-server[postgres,milvus,bedrock]"
 ```
 
-The extras are `postgres`, `bedrock`, `cohere`, `sqlite-vec`, `qdrant`, `milvus`, `nebula`, `litellm`, `hnswlib` and `gpu`; the install guide lists the provider each one serves. A provider whose extra is missing fails with an error naming the extra to install. The Docker image already includes `postgres`, `bedrock`, `cohere`, `qdrant` and `milvus`.
+The extras are `postgres`, `bedrock`, `sqlite-vec`, `qdrant`, `milvus`, `nebula`, `litellm`, `hnswlib` and `gpu`; the install guide lists the provider each one serves. A provider whose extra is missing fails with an error naming the extra to install. The Docker image already includes `postgres`, `bedrock`, `qdrant`, `milvus`, `nebula` and `litellm`.
 
 ### Running the Server
 
