@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, field_validator
 from memmachine_server.common.configuration.mixin_confs import (
     ApiKeyMixin,
     AWSCredentialsMixin,
+    AzureOpenAIMixin,
     MetricsFactoryIdMixin,
     YamlSerializableMixin,
 )
@@ -105,6 +106,39 @@ class OpenAIEmbedderConf(MetricsFactoryIdMixin, YamlSerializableMixin, ApiKeyMix
         return v
 
 
+class AzureOpenAIEmbedderConf(
+    MetricsFactoryIdMixin, YamlSerializableMixin, AzureOpenAIMixin
+):
+    """Configuration for embedding models deployed on Azure OpenAI."""
+
+    model: str = Field(
+        ...,
+        min_length=1,
+        description="Name of the deployment of the embedding model "
+        "(e.g. 'text-embedding-3-small')",
+    )
+    dimensions: int | None = Field(
+        default=1536,
+        description="Dimensionality of the embeddings; must be provided if different from the default (1536)",
+        gt=0,
+    )
+    max_input_length: int | None = Field(
+        default=None,
+        description="Maximum input length for the model (in Unicode code points).",
+        gt=0,
+    )
+    max_retry_interval_seconds: int = Field(
+        default=120,
+        description="Maximal retry interval in seconds when retrying API calls",
+        gt=0,
+    )
+    batch_size: int | None = Field(
+        default=None,
+        description="Batch size for embedding requests.",
+        gt=0,
+    )
+
+
 class SentenceTransformerEmbedderConf(MetricsFactoryIdMixin, YamlSerializableMixin):
     """Configuration for sentence-transformer based embedders."""
 
@@ -129,6 +163,7 @@ class EmbeddersConf(BaseModel):
 
     amazon_bedrock: dict[str, AmazonBedrockEmbedderConf] = {}
     openai: dict[str, OpenAIEmbedderConf] = {}
+    azure_openai: dict[str, AzureOpenAIEmbedderConf] = {}
     sentence_transformer: dict[str, SentenceTransformerEmbedderConf] = {}
 
     def get_amazon_bedrock_embedder_name(self) -> str | None:
@@ -162,10 +197,12 @@ class EmbeddersConf(BaseModel):
         return (
             embedder_id in self.amazon_bedrock
             or embedder_id in self.openai
+            or embedder_id in self.azure_openai
             or embedder_id in self.sentence_transformer
         )
 
     OPENAI_KEY: ClassVar[str] = "openai"
+    AZURE_OPENAI_KEY: ClassVar[str] = "azure-openai"
     BEDROCK_KEY: ClassVar[str] = "amazon-bedrock"
     SENTENCE_TRANSFORMER_KEY: ClassVar[str] = "sentence-transformer"
     PROVIDER_KEY: ClassVar[str] = "provider"
@@ -183,6 +220,9 @@ class EmbeddersConf(BaseModel):
 
         for embedder_id, cfg in self.openai.items():
             add_embedder(embedder_id, self.OPENAI_KEY, cfg.to_yaml_dict())
+
+        for embedder_id, cfg in self.azure_openai.items():
+            add_embedder(embedder_id, self.AZURE_OPENAI_KEY, cfg.to_yaml_dict())
 
         for embedder_id, cfg in self.amazon_bedrock.items():
             add_embedder(embedder_id, self.BEDROCK_KEY, cfg.to_yaml_dict())
@@ -209,6 +249,7 @@ class EmbeddersConf(BaseModel):
 
         amazon_bedrock_dict = {}
         openai_dict = {}
+        azure_openai_dict = {}
         sentence_transformer_dict = {}
 
         for embedder_id, resource_definition in embedder.items():
@@ -218,6 +259,8 @@ class EmbeddersConf(BaseModel):
             )
             if provider == cls.OPENAI_KEY:
                 openai_dict[embedder_id] = OpenAIEmbedderConf(**conf)
+            elif provider == cls.AZURE_OPENAI_KEY:
+                azure_openai_dict[embedder_id] = AzureOpenAIEmbedderConf(**conf)
             elif provider == cls.BEDROCK_KEY:
                 amazon_bedrock_dict[embedder_id] = AmazonBedrockEmbedderConf(**conf)
             elif provider == cls.SENTENCE_TRANSFORMER_KEY:
@@ -231,6 +274,7 @@ class EmbeddersConf(BaseModel):
         ret = cls(
             amazon_bedrock=amazon_bedrock_dict,
             openai=openai_dict,
+            azure_openai=azure_openai_dict,
             sentence_transformer=sentence_transformer_dict,
         )
         return ret

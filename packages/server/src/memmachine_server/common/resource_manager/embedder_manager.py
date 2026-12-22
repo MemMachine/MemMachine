@@ -45,6 +45,7 @@ class EmbedderManager(BaseResourceManager[Embedder]):
         names = set()
         names.update(self.conf.amazon_bedrock)
         names.update(self.conf.openai)
+        names.update(self.conf.azure_openai)
         names.update(self.conf.sentence_transformer)
         return names
 
@@ -70,6 +71,9 @@ class EmbedderManager(BaseResourceManager[Embedder]):
         # Also remove from config
         if name in self.conf.openai:
             del self.conf.openai[name]
+            removed = True
+        if name in self.conf.azure_openai:
+            del self.conf.azure_openai[name]
             removed = True
         if name in self.conf.amazon_bedrock:
             del self.conf.amazon_bedrock[name]
@@ -137,6 +141,8 @@ class EmbedderManager(BaseResourceManager[Embedder]):
             ret = self._build_amazon_bedrock_embedders(name)
         if name in self.conf.openai:
             ret = self._build_openai_embedders(name)
+        if name in self.conf.azure_openai:
+            ret = self._build_azure_openai_embedders(name)
         if name in self.conf.sentence_transformer:
             ret = self._build_sentence_transformer_embedders(name)
         if ret is None:
@@ -202,6 +208,28 @@ class EmbedderManager(BaseResourceManager[Embedder]):
             ),
             model=conf.model,
             dimensions=dimensions,
+            max_input_length=conf.max_input_length,
+            max_retry_interval_seconds=conf.max_retry_interval_seconds,
+            metrics_factory=conf.get_metrics_factory(),
+            batch_size=conf.batch_size,
+        )
+        return OpenAIEmbedder(params)
+
+    def _build_azure_openai_embedders(self, name: str) -> Embedder:
+        conf = self.conf.azure_openai[name]
+
+        from memmachine_server.common.azure_openai_client import (
+            build_azure_openai_client,
+        )
+        from memmachine_server.common.embedder.openai_embedder import (
+            OpenAIEmbedder,
+            OpenAIEmbedderParams,
+        )
+
+        params = OpenAIEmbedderParams(
+            client=build_azure_openai_client(conf, f"Azure OpenAI embedder '{name}'"),
+            model=conf.model,
+            dimensions=conf.dimensions or 1536,
             max_input_length=conf.max_input_length,
             max_retry_interval_seconds=conf.max_retry_interval_seconds,
             metrics_factory=conf.get_metrics_factory(),

@@ -30,6 +30,7 @@ dependencies = [
 # Mirrors the extras of memmachine-server, so `pip install "memmachine[postgres]"`
 # installs the same libraries as `pip install "memmachine-server[postgres]"`.
 [project.optional-dependencies]
+azure = ["memmachine-server[azure]"]
 bedrock = ["memmachine-server[bedrock]"]
 cohere = ["memmachine-server[cohere]"]
 gpu = ["memmachine-server[gpu]"]
