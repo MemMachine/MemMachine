@@ -701,9 +701,10 @@ class DatabaseManager:
                 "timeout": conf.request_timeout_seconds,
             }
             if conf.host not in ("localhost", "127.0.0.1"):
-                # Qdrant closes idle keep-alive connections after ~5 s by
-                # default, the same as httpx's default expiry, so a pooled
-                # connection can already be dead when reused
+                # Qdrant closes idle keep-alive connections about 4.5-5 s
+                # after a response by default (its 5 s timer starts from a
+                # clock it refreshes every 0.5 s), while httpx keeps them for
+                # 5 s, so a pooled connection can already be dead when reused
                 # (httpx.ReadError -> HTTP 500). Expire pooled connections
                 # earlier, keeping qdrant-client's default pool caps (a bare
                 # Limits(keepalive_expiry=...) would make them unlimited) or
