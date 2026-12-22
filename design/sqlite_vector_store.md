@@ -70,9 +70,3 @@ A lock held from the search until the rows are read would also prevent the
 wrong score. It was not chosen because an `upsert` or a `delete` would wait
 while a `query` reads its rows, and a `query` would wait while an `upsert` or
 a `delete` commits.
-
-### Existing tables
-
-MemMachine does not support migrating an existing schema, so the store changes
-no records table that already exists. A table created without `AUTOINCREMENT`
-still reuses its highest key, so both cases above can happen in its partition.
