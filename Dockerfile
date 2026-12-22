@@ -26,17 +26,17 @@ ENV SETUPTOOLS_SCM_PRETEND_VERSION=${SCM_VERSION}
 
 # Install dependencies into a virtual environment, but NOT the project itself.
 # Every extra is installed except those for single-user setups: gpu (local
-# models), and sqlite-vec and hnswlib (vector search for the SQLite vector
-# stores).
+# models), and sqlite-vec, hnswlib, and turbovec (vector search for the SQLite
+# vector stores).
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --package memmachine-server --no-install-workspace --no-editable --no-dev --all-extras --no-extra gpu --no-extra sqlite-vec --no-extra hnswlib
+    uv sync --frozen --package memmachine-server --no-install-workspace --no-editable --no-dev --all-extras --no-extra gpu --no-extra sqlite-vec --no-extra hnswlib --no-extra turbovec
 
 # Copy the application source code
 COPY . /app
 
 # Install the project itself from the local source
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --package memmachine-server --no-editable --no-dev --all-extras --no-extra gpu --no-extra sqlite-vec --no-extra hnswlib
+    uv sync --frozen --package memmachine-server --no-editable --no-dev --all-extras --no-extra gpu --no-extra sqlite-vec --no-extra hnswlib --no-extra turbovec
 
 #
 # Stage 2: Final
