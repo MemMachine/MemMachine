@@ -401,6 +401,8 @@ That data is therefore deleted after the two retentions, one after the other.
   table being created with the status `CREATING`. A successful get therefore
   does not mean the project is usable, so a caller reads `live`.
 - **The stores work on every configured memory, whether or not it is enabled.**
+  A disabled memory can have data that was written while it was enabled, and the
+  purge rounds delete that data.
 
 ## Alternatives considered
 
