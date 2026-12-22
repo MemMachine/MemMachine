@@ -295,19 +295,28 @@ function resolveMemoryHandle(api: OpenClawPluginApi, ctx: { sessionKey?: string 
     user_id: cfg.userId,
     session_id: ctx.sessionKey,
   });
-  // The server answers 404 until the project exists: create it, and try again.
+  // The server answers 404 if the project is missing, and 409 while it is being created.
   const creatingProject =
     <A extends unknown[], R>(request: (...args: A) => Promise<R>) =>
     async (...args: A): Promise<R> => {
-      try {
-        return await request(...args);
-      } catch (err) {
-        if (!String(err).includes("status code 404")) {
-          throw err;
+      for (const waitMs of [100, 1000, 10000]) {
+        try {
+          return await request(...args);
+        } catch (err) {
+          if (!/status code 40[49]/.test(String(err))) {
+            throw err;
+          }
         }
-        await project.create();
-        return await request(...args);
+        try {
+          await project.create();
+        } catch (err) {
+          if (!String(err).includes("status code 409")) {
+            throw err;
+          }
+          await new Promise((resolve) => setTimeout(resolve, waitMs));
+        }
       }
+      return await request(...args);
     };
   memory.add = creatingProject(memory.add.bind(memory));
   memory.search = creatingProject(memory.search.bind(memory));

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -34,20 +35,23 @@ class MemMachineClient:
 
     def post(self, path: str, json_body: dict[str, Any]) -> dict[str, Any]:
         url = self.base_url.rstrip("/") + "/" + path.lstrip("/")
-        resp = requests.post(
-            url, headers=self._headers(), json=json_body, timeout=self.timeout
-        )
-        if resp.status_code == 404:
-            # The project does not exist yet: create it, and try again.
-            requests.post(
+        for wait in (0.1, 1, 10, 0):
+            resp = requests.post(
+                url, headers=self._headers(), json=json_body, timeout=self.timeout
+            )
+            if resp.status_code not in (404, 409):
+                break
+            # The project is missing (404) or being created (409).
+            created = requests.post(
                 self.base_url.rstrip("/") + "/projects",
                 headers=self._headers(),
                 json={key: json_body[key] for key in ("org_id", "project_id")},
                 timeout=self.timeout,
             )
-            resp = requests.post(
-                url, headers=self._headers(), json=json_body, timeout=self.timeout
-            )
+            if created.status_code == 409:
+                time.sleep(wait)
+            elif not created.ok:
+                break
 
         # If API returns non-JSON on error, keep a safe fallback.
         try:

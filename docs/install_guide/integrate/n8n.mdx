@@ -69,6 +69,14 @@ To use the node you'll need to configure a connection. In case you are running M
 
 [http://host.docker.internal:8080/v2/api](http://host.docker.internal:8080/v2/api)
 
+### Create the project
+
+On a self-hosted server, create the project that `orgId` and `projectId` name before you run a workflow:
+
+```bash
+uvx --from memmachine-client mem-cli --base-url http://localhost:8080 projects get-or-create --org-id my-org --project-id my-project
+```
+
 ### Action: Store a message
 
 Saves a specific content string to long-term memory.
