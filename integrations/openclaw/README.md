@@ -92,6 +92,15 @@ Here is a sample `openclaw.json` entry:
 }
 ```
 
+On a self-hosted server, create the project that `orgId` and `projectId` name
+before you enable the plugin. The plugin does not create it:
+
+```bash
+curl -X POST http://host:port/api/v2/projects \
+  -H "Content-Type: application/json" \
+  -d '{"org_id": "openclaw", "project_id": "openclaw"}'
+```
+
 ### Configuration entries
 
 Here are the required configuration entries:

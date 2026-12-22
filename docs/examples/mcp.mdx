@@ -22,6 +22,24 @@ MEMORY_CONFIG=config.yml uv run memmachine-mcp-http --host localhost --port 8080
 In which `config.yml` is your MemMachine configuration file.  `localhost` and `8080` are the host and port
 where the MCP server will listen for requests.
 
+The MCP tools do not create projects, and until the project exists, adds and searches return status `422`.
+Projects are created through the REST API, which `memmachine-server` serves and the stand alone MCP servers do not.
+Before you start a stand alone MCP server, start `memmachine-server` with the same configuration file, create the
+project, and stop it again:
+
+```bash
+MEMORY_CONFIG=config.yml uv run memmachine-server
+```
+
+```bash
+curl -X POST http://localhost:8080/api/v2/projects \
+  -H "Content-Type: application/json" \
+  -d '{"org_id": "mcp-universal", "project_id": "mcp-user"}'
+```
+
+`mcp-universal` and `mcp-user` are the organization and the project of a client that sets the user ID `user` and
+no other ID. The Docker Compose setup already runs `memmachine-server`, so it needs only the `curl` command.
+
 
 If you want to check that the server is running correctly, you can use following steps to query the tools
 available on the server with `curl`.
