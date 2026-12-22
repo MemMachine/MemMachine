@@ -357,10 +357,6 @@ async def search_memories(
         raise RestError(
             code=409, message="Project creation has not completed", ex=e
         ) from e
-    except RuntimeError as e:
-        if "No session info found for session" in str(e):
-            raise RestError(code=404, message="Project does not exist", ex=e) from e
-        raise
 
 
 @router.post(

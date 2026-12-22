@@ -678,13 +678,6 @@ def test_search_memories(client, mock_memmachine):
         assert response.status_code == 422
         assert "invalid argument" in response.json()["detail"]["message"]
 
-        # Not found
-        mock_search.reset_mock()
-        mock_search.side_effect = RuntimeError("No session info found for session")
-        response = client.post("/api/v2/memories/search", json=payload)
-        assert response.status_code == 404
-        assert response.json()["detail"]["message"] == "Project does not exist"
-
         # The project does not exist
         mock_search.reset_mock()
         mock_search.side_effect = SessionNotFoundError("org/project")

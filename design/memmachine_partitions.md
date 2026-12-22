@@ -360,8 +360,8 @@ That data is therefore deleted after the two retentions, one after the other.
   the project it names, the project would have the deployment's default
   configuration, which the caller did not choose. A request with a mistyped
   name would be answered from a new, empty project, and a request sent after a
-  deletion would bring the project back. `SessionNotFoundError` tells the caller
-  that the project does not exist.
+  deletion would create a new project under the deleted project's name.
+  `SessionNotFoundError` tells the caller that the project does not exist.
 - **Readiness counts event memory's stores as required whenever the deployment
   configures event memory.** Creating a project creates its event memory
   partition whatever the project's backend and whether its long-term memory is
