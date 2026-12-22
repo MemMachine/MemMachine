@@ -86,11 +86,12 @@ the previous index stays at `path`. If the fourth fails, the new index stays
 at `path` and the save fails, so the store trims nothing.
 
 A temp file that an interrupted save left behind is removed by the partition's
-next save or by its drop. A drop can delete it, because it runs once no write
-to the partition can be in flight. A load leaves the file, because a save of
-the partition can be running. The drop has to remove it, because the file can
-be as large as the index, it holds vectors of a partition that was deleted,
-and no later partition uses the path.
+next save or by its drop. A save in progress writes its temp file at the same
+path, so removing the file can make that save fail. A load leaves the file,
+because a save of the partition can be running. A drop can remove it, because
+the partition is dropped, so a failed save of it loses nothing. The drop has
+to remove it, because the file can be as large as the index, it holds vectors
+of a partition that was deleted, and no later partition uses the path.
 
 The previous index stays at `path` until the rename, so a save needs free
 space for a second copy of the index.
