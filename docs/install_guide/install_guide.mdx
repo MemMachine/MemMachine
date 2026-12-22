@@ -17,9 +17,6 @@ Before you install the MemMachine software itself, you'll need to set up a few t
 
 - **Python 3.12+**: MemMachine requires Python version 3.12 or newer.
 - **PostgreSQL**: You will need a local PostgreSQL instance with the `pgvector` extension. You can find installation instructions on the official [PostgreSQL Downloads page](https://www.postgresql.org/download/). Once installed, create a new database and a user with full privileges for that database.
-- **Graph Database** (choose one):
-  - **Neo4j**: You can find installation instructions on the official [Neo4j Documentation page](https://neo4j.com/docs/). After installation, start the Neo4j server and set a password for the default `neo4j` user.
-  - **NebulaGraph Enterprise**: An alternative to Neo4j with native vector support. See the [NebulaGraph Integration Guide](./integrate/nebula_graph_integration_guide) for setup instructions.
 
 ### B. Accounts and Keys
 
@@ -63,7 +60,6 @@ pip install memmachine-server[gpu]
 | sqlite-vec vector store | `sqlite-vec` |
 | Qdrant vector store | `qdrant` |
 | Milvus vector store or Zilliz Cloud | `milvus` |
-| NebulaGraph | `nebula` |
 | LiteLLM language models | `litellm` |
 | hnswlib search engine for SQLiteVectorStore | `hnswlib` |
 | sentence-transformers embedders and cross-encoder rerankers | `gpu` |
@@ -126,7 +122,9 @@ episodic_memory:
   long_term_memory:
     embedder: openai_embedder
     reranker: my_reranker_id
-    vector_graph_store: my_storage_id
+    vector_store: event_vector_store
+    segment_store: profile_storage
+    partition_registry: profile_storage
 
 semantic_memory:
   llm_model: openai_model
@@ -150,12 +148,10 @@ resources:
         user: postgres
         password: <YOUR_PASSWORD_HERE>
         db_name: postgres
-    my_storage_id:
-      provider: neo4j
+    event_vector_store:
+      provider: sqlite_vector_store
       config:
-        uri: 'bolt://localhost:7687'
-        username: neo4j
-        password: <YOUR_PASSWORD_HERE>
+        path: event_vectors.db
     sqlite_test:
       provider: sqlite
       config:
@@ -240,7 +236,9 @@ episodic_memory:
   long_term_memory:
     embedder: openai_embedder
     reranker: my_reranker_id
-    vector_graph_store: my_storage_id
+    vector_store: event_vector_store
+    segment_store: profile_storage
+    partition_registry: profile_storage
 
 semantic_memory:
   llm_model: openai_model
@@ -264,12 +262,10 @@ resources:
         user: postgres
         db_name: postgres
         password: <YOUR_PASSWORD_HERE>
-    my_storage_id:
-      provider: neo4j
+    event_vector_store:
+      provider: sqlite_vector_store
       config:
-        uri: 'bolt://localhost:7687'
-        username: neo4j
-        password: <YOUR_PASSWORD_HERE>
+        path: event_vectors.db
     sqlite_test:
       provider: sqlite
       config:

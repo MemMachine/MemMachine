@@ -4,7 +4,7 @@ icon: "anchor"
 description: "Deploy MemMachine to a Kubernetes cluster using the official Helm chart."
 ---
 
-The MemMachine Helm chart provides a production-ready deployment including the core API, PostgreSQL (with `pgvector`), and Neo4j. This guide covers standard installation, external database integration, and resource optimization.
+The MemMachine Helm chart provides a production-ready deployment including the core API, PostgreSQL (with `pgvector`), and Qdrant. This guide covers standard installation, external database integration, and resource optimization.
 
 <Note>
   **Prerequisites**: You will need a Kubernetes cluster (v1.19+), Helm 3 installed, and a `StorageClass` that supports **ReadWriteMany (RWX)** (e.g., NFS-client).
@@ -60,14 +60,14 @@ By default, the chart requests **5Gi** per volume using the `nfs-client` storage
 
 ### External Databases
 
-If you prefer to use managed services (like RDS or Neo4j Aura), disable the in-cluster components:
+If you prefer to use managed services (like RDS or Qdrant Cloud), disable the in-cluster components:
 
 Bash
 
 ```
 helm upgrade --install memmachine . \
   --set postgres.enabled=false --set postgres.host=pg.example.com \
-  --set neo4j.enabled=false --set neo4j.host=neo4j.example.com
+  --set qdrant.enabled=false --set qdrant.host=qdrant.example.com
 ```
 
 ### Resource Limits
@@ -78,7 +78,6 @@ Our QA team has verified these baseline limits for small-to-medium workloads:
 | -------------- | --------------- | ---------------- | --------------------------------------------- |
 | **MemMachine** | `200m`          | `2Gi`            | No CPU limit to prevent inference throttling. |
 | **PostgreSQL** | `250m`          | `2Gi`            | Headroom for `pgvector` index builds.         |
-| **Neo4j**      | `500m`          | `2Gi`            | Covers JVM heap + Page Cache.                 |
 
 ------
 
@@ -103,9 +102,7 @@ memmachine:
   resources:
     limits:
       memory: 4Gi
-neo4j:
-  heap:
-    max: 4G
+qdrant:
   resources:
     limits:
       memory: 8Gi

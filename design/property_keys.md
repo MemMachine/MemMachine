@@ -11,7 +11,7 @@ between them.
 A key that begins with `memmachine_` belongs to MemMachine. A component
 builds each of its keys as `memmachine_<component>_<field>`, where the
 component token names the code that writes the key: `em` for the event
-memory, and `ltm` for the long-term memory's event backend. Every other
+memory, and `ltm` for the long-term memory. Every other
 key belongs to the user: an identifier under the vector stores' naming
 rule, stored and filtered exactly as written, so any user key can be
 declared to a vector store as written. The reservation covers property
@@ -23,7 +23,7 @@ is written, so a request with an illegal key fails whole and no store
 keeps part of it. The event memory refuses a key under its own token,
 since it writes those keys itself; a key under another component's token
 belongs to the component that embeds the memory and is kept as given. In
-the long-term memory's event backend, a filter names a component's field
+the long-term memory, a filter names a component's field
 by its plain name, and a filter that names a reserved key is refused.
 
 ## Why one reserved prefix

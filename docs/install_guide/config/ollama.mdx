@@ -119,7 +119,9 @@ Now, reference these resource IDs in your `episodic_memory` and `semantic_memory
 episodic_memory:
   enabled: true
   long_term_memory:
-    vector_graph_store: my-neo4j-db # Assumes you defined this in resources.databases
+    vector_store: my-vector-store # Assumes you defined this in resources.databases
+    segment_store: my-postgres-db # Assumes you defined this in resources.databases
+    partition_registry: my-postgres-db # Assumes you defined this in resources.databases
     embedder: my-ollama-embedder
     reranker: my-bm25-reranker
 

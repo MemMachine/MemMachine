@@ -37,7 +37,7 @@ A partition's data is spread over several components. The session data manager
 stores the partition's record, which has the partition's description and
 configuration. The episode store
 stores the partition's episodes. Long-term memory stores its data in event
-memory or in declarative memory.
+memory.
 
 When each component stores that data under the partition's name, deleting a
 partition takes one step for each component, and the steps cannot be hidden from
@@ -90,11 +90,10 @@ purge](#deletion-and-purge)).
 - The session data manager stores the partition's record, which has the
   partition's description and configuration.
 - The episode store stores the partition's episodes.
-- Long-term memory stores its data in event memory or in declarative memory.
+- Long-term memory stores its data in event memory.
   Event memory has its own partition namespace, and it stores a MemMachine
   partition's data in one event memory partition whose name is derived from the
-  key. Declarative memory stores the data in collections whose names are derived
-  from the key.
+  key.
 - Each server process has two caches by key: the episodic memory manager's cache
   of episodic memory instances and, when `episode_store.with_count_cache` is on,
   a cache of episode counts. A partition created again under the same name has a
@@ -116,15 +115,14 @@ two components by calling their operations.
 |---|---|---|---|
 | Session data | Writes the partition's record. | Deletes nothing, so the purge is finished at once. | Deletes the record. |
 | Episodes | Does nothing. | Deletes one batch of the episodes stored under the key; the purge is finished once none remain. When the deployment configures semantic storage, it first deletes the history and citations that semantic memory has for those episodes. | Does nothing. |
-| Long-term memory | When the deployment configures event memory, creates the event memory partition for the key. | When the deployment configures event memory, deletes the event memory partition for the key, by name. When the partition's record selects declarative memory, deletes all of the partition's episodes in declarative memory. The purge is finished after that one call. | Does nothing. |
+| Long-term memory | When the deployment configures event memory, creates the event memory partition for the key. | When the deployment configures event memory, deletes the event memory partition for the key, by name. The purge is finished after that one call. | Does nothing. |
 
 A purge round claims the tombstone of one deleted partition and calls every
 store's purge once. While the purge is not finished in every store, the round
 records progress, and a later round continues, in the same server process or
 another. Once the purge is finished in every store, the round calls every
 store's drop, and the partition's purge rounds are complete. The long-term
-memory store's purge runs in every round, and reads the partition's record to
-learn whether the partition uses declarative memory. The record is deleted in
+memory store's purge runs in every round. The record is deleted in
 the drop, which runs after every store's purge of the last round.
 
 Event memory has its own partition namespace and registry. Deleting an event
@@ -358,7 +356,7 @@ That data is therefore deleted after the two retentions, one after the other.
   purge rounds then delete that partition's data.
 - **Readiness counts event memory's stores as required whenever the deployment
   configures event memory.** Creating a project creates its event memory
-  partition whatever the project's backend and whether its long-term memory is
+  partition whether or not its long-term memory is
   on, and a default add on a new project creates the project, even when it then
   refuses the request. Readiness counts as required the stores that a default
   request on a new project reaches (see [Required and optional
@@ -492,8 +490,6 @@ That data is therefore deleted after the two retentions, one after the other.
 - **Paging the API's list of partitions, or limiting how many one request
   returns.** A request returns all of an organization's partitions.
 - **Creating all of a partition's storage before the partition is confirmed.**
-  Declarative memory creates a partition's collections at the partition's first
-  write, and their indexes once a collection grows past a size threshold.
   Semantic memory creates a set at the set's first write.
 - **Which word the server's code, configuration, and documentation use for a
   project** ([#1812](https://github.com/MemMachine/MemMachine/issues/1812)).
