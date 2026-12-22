@@ -333,8 +333,8 @@ The resource manager's sweepers each run at most one round a second.
 
 ## Consequences
 
-- Deleted records stay in the backend at least the retention: their purge
-  starts a day after the partition's deletion by default.
+- A deleted partition's purge starts once its tombstone's retention has
+  passed, a day after the deletion by default.
 - On replicated Qdrant, a purge can complete while a replica its last round did
   not read keeps records of the partition, and nothing reclaims them.
 - An operator watches for repeated retry warnings and failed rounds' errors.
