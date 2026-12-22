@@ -845,12 +845,14 @@ async def _milvus_ping_timeout(deadline_seconds: float) -> float:
 
 @pytest.mark.asyncio
 async def test_a_milvus_ping_outlasts_the_deadline():
-    # Two deadlines, so a timeout that ignores the checker's own deadline fails.
-    short = await _milvus_ping_timeout(10.0)
-    long = await _milvus_ping_timeout(20.0)
+    # The default deadline and a longer one, so a timeout that ignores the
+    # checker's own deadline fails.
+    deadline = STORE_CHECK_DEADLINE_SECONDS
+    short = await _milvus_ping_timeout(deadline)
+    long = await _milvus_ping_timeout(deadline + 10.0)
 
-    assert short > 10.0
-    assert long > 20.0
+    assert short > deadline
+    assert long > deadline + 10.0
     assert long - short == pytest.approx(10.0)
 
 

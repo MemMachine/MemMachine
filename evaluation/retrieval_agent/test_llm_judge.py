@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from evaluation.retrieval_agent.llm_judge import MAX_JUDGE_ATTEMPTS, evaluate_llm_judge
+from evaluation.retrieval_agent.llm_judge import evaluate_llm_judge
 
 
 def _call_fn_returning(*responses: str):
@@ -30,7 +30,7 @@ def test_unknown_label_retries_then_returns_0():
         json.dumps({"label": "MAYBE"}),
     )
     assert evaluate_llm_judge("q", "gold", "gen", call_fn) == 0
-    assert call_fn.call_count == MAX_JUDGE_ATTEMPTS
+    assert call_fn.call_count == 2
 
 
 def test_call_fn_called_once_on_success():
@@ -54,7 +54,7 @@ def test_missing_label_both_attempts_returns_0():
         json.dumps({}),
     )
     assert evaluate_llm_judge("q", "gold", "gen", call_fn) == 0
-    assert call_fn.call_count == MAX_JUDGE_ATTEMPTS
+    assert call_fn.call_count == 2
 
 
 def test_non_dict_response_retries_then_succeeds():
@@ -78,7 +78,7 @@ def test_call_fn_called_twice_on_retry():
 def test_non_dict_both_attempts_returns_0():
     call_fn = _call_fn_returning("text", "also text")
     assert evaluate_llm_judge("q", "gold", "gen", call_fn) == 0
-    assert call_fn.call_count == MAX_JUDGE_ATTEMPTS
+    assert call_fn.call_count == 2
 
 
 @pytest.mark.parametrize(

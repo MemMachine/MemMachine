@@ -12,7 +12,7 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
-MAX_JUDGE_ATTEMPTS = 2
+_MAX_JUDGE_ATTEMPTS = 2
 
 ACCURACY_PROMPT = """
 Your task is to label an answer to a question as 'CORRECT' or 'WRONG'. You will be given the following data:
@@ -163,7 +163,7 @@ def evaluate_llm_judge(
         gold_answer=gold_answer,
         generated_answer=generated_answer,
     )
-    for attempt in range(1, MAX_JUDGE_ATTEMPTS + 1):
+    for attempt in range(1, _MAX_JUDGE_ATTEMPTS + 1):
         raw = call_fn(prompt)
         label: str | None = None
         try:
@@ -177,15 +177,15 @@ def evaluate_llm_judge(
             label = None
         if label is not None:
             return 1 if label == "CORRECT" else 0
-        if attempt < MAX_JUDGE_ATTEMPTS:
+        if attempt < _MAX_JUDGE_ATTEMPTS:
             logger.warning(
                 "LLM judge missing or invalid 'label' on attempt %d/%d, retrying",
                 attempt,
-                MAX_JUDGE_ATTEMPTS,
+                _MAX_JUDGE_ATTEMPTS,
             )
     logger.error(
         "LLM judge failed to return a valid 'label' after %d attempts; defaulting to WRONG",
-        MAX_JUDGE_ATTEMPTS,
+        _MAX_JUDGE_ATTEMPTS,
     )
     return 0
 
