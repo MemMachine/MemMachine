@@ -338,8 +338,8 @@ with a 500k-pair tenant among 50 small tenants; pgvector:pg16, 2 CPUs):
 
 | layout | ingest | seed read | tenant create | tenant delete |
 |---|---|---|---|---|
-| `PARTITION OF` children | 8.7-9.2k pairs/s | 0.43-0.46 ms | ~12 ms DDL, deletion included | O(1) + detach |
-| standalone child tables | 8.0-8.4k pairs/s | 0.38-0.41 ms | ~6 ms DDL, deletion included | O(1) |
+| `PARTITION OF` children | 8.7-9.2k pairs/s | 0.43-0.46 ms | ~12 ms of DDL to create and drop | O(1) + detach |
+| standalone child tables | 8.0-8.4k pairs/s | 0.38-0.41 ms | ~6 ms of DDL to create and drop | O(1) |
 | shared tables | 15k pairs/s | 0.21 ms | 0.006 ms a partition row, 2,000 partition rows in one transaction | O(1) logical |
 
 At scale (1M pairs, big-tenant reads): shared 0.41 ms seed / 0.23 ms window

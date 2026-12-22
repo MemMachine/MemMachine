@@ -32,7 +32,7 @@ registry](partition_registry.md),
   these settings, knowhere walks the graph on the 4-bit codes keeping `max(ef,
   limit x refine_k)` candidates, and rescores `limit x refine_k` of them
   against the FP16 vectors. Neither the index's type and parameters nor the
-  search parameters are configurable.
+  search parameters are configurable until something needs them.
 - **Declared properties:** each has a scalar AUTOINDEX, which Milvus resolves
   by type (on 2.6.24, BITMAP for BOOL, STL_SORT for TIMESTAMPTZ, HYBRID
   otherwise: BITMAP under 100 distinct values, STL_SORT above). A datetime is

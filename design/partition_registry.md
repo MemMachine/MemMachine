@@ -692,16 +692,16 @@ store's `purge_partition`. While the purge is not finished in every store, it
 records the claim's `progress`, and the tombstone stays due and is claimable
 at once. Once the purge is finished in every store, it runs every store's
 `drop_partition` and records the claim `complete`, and the registry deletes
-the tombstone, freeing the UUID. When a store raises, the round records the
-claim's `fail`, so the registry's backoff applies, and raises the store's
-error. The SQL registry retries without end a tombstone whose rounds keep
-failing, at most the longest backoff after each failure, and `reserve` rejects
-the tombstone's UUID until a round completes it. When a round's task is
-canceled, or its process dies, before the round ends its claim, the claim
-stays as it is: its attempt counts, and the tombstone is claimable again once
-the lease and then the backoff have passed. A store keeps whatever progress
-its purge needs between calls in storage that its drop removes, such as the
-segment store's cursor in the partition's row of `segment_store_pt`.
+the tombstone. When a store raises, the round records the claim's `fail`, so
+the registry's backoff applies, and raises the store's error. The SQL registry
+retries without end a tombstone whose rounds keep failing, at most the longest
+backoff after each failure, and `reserve` rejects the tombstone's UUID until a
+round completes it. When a round's task is canceled, or its process dies,
+before the round ends its claim, the claim stays as it is: its attempt counts,
+and the tombstone is claimable again once the lease and then the backoff have
+passed. A store keeps whatever progress its purge needs between calls in
+storage that its drop removes, such as the segment store's cursor in the
+partition's row of `segment_store_pt`.
 
 A tombstone's lease and backoff are stored as one `claimable_at`, the
 earliest time a claim may take it again: a claim sets it to the claim's
