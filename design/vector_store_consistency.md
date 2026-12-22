@@ -69,13 +69,14 @@ read can miss a write another replica has (see
 **The contract has no `get`.** An `upsert` replaces a whole record, so a
 caller that changes part of a record needs the rest of it. A vector store is
 usually an index derived from records that its callers hold, so a caller takes
-the rest from its own store. Semantic memory's `update_feature`, for example,
-changes part of a feature and needs nothing from the vector store. A feature's
-vector record holds the embedding alone, and the feature's row in semantic
-memory's SQL database is the authority for everything else. An update that is
-given a new embedding writes the row and the whole vector record, and any
-other update writes the row alone. The alternative, an update that reads the
-stored embedding back with a `get` and writes it again with the feature's
+the rest from its own store, or embeds again. Semantic memory's
+`update_feature`, for example, changes part of a feature and needs nothing
+from the vector store. A feature's vector record holds the embedding alone,
+and semantic memory's SQL database is the authority for everything else. An
+update that is given a new embedding writes the feature's row and the whole
+vector record, and any other update writes the row alone. The alternative, a
+vector record that also holds the feature's properties and an update that
+reads the stored embedding back with a `get` and writes it again with the
 changed properties, was rejected:
 
 - A read that feeds a write turns a stale read into a lasting wrong write.
@@ -89,10 +90,10 @@ changed properties, was rejected:
   [Milvus](milvus_vector_store.md) document.
 
 **A query returns UUIDs and scores.** Returned properties would usually be
-copies of what the callers' own stores hold, only as fresh as the store's
-reads, and an invitation to treat them as the record. Each caller resolves a
-hit through the store that owns the mapping: event memory through the
-derivative link rows of the [segment
+copies of what the callers' own stores hold, only as fresh as the vector
+store's reads, and an invitation to treat them as authoritative. Each caller
+resolves a hit through the store that maps the hit's UUID to the caller's own
+data: event memory through the derivative link rows of the [segment
 store](segment_store_shared_tables.md#design), semantic memory through the
 feature row's `vector_uuid` column. Properties are still stored and filtered
 on.
@@ -143,7 +144,7 @@ but makes writes unavailable while a shard's permanent leader is down.
   per upsert) or as session tokens returned to API clients (an API change),
   for read-your-writes.
 - **Per-handle guarantee timestamps on Milvus**, so a tenant waits only for
-  its own writes: pymilvus's `MilvusClient` and `AsyncMilvusClient`, which
-  the store uses, return no write's timestamp, pymilvus documents a caller's
-  guarantee timestamp as valid only at the `Customized` level, and the
-  timestamp lives in one process.
+  its own writes. However, pymilvus's `AsyncMilvusClient`, which the store
+  uses, returns no write's timestamp, pymilvus documents a caller's guarantee
+  timestamp as valid only at the `Customized` level, and the timestamp lives
+  in one process.

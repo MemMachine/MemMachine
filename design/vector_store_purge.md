@@ -10,10 +10,10 @@ issued when the partition is deleted, has three defects:
 
 - A write in flight during the deletion, from a handle in another process,
   lands after it and outlives it.
-- The time one filter-delete takes grows with the partition's size
-  (measured in the [Qdrant](qdrant_vector_store.md#purge) document), so a
-  deletion of a large partition in one request cannot promise to return in
-  reasonable time.
+- The time one filter-delete takes grows with the partition's size (measured
+  in the [Qdrant](qdrant_vector_store.md#purge) document), so a request that
+  deletes a large partition this way cannot promise to return in reasonable
+  time.
 - Nothing records the intent to delete, so a deletion that fails or stops
   part way leaves records that nothing deletes.
 
@@ -37,25 +37,28 @@ reclaim them.
 A tombstone becomes *due* once the partition namespace's
 `tombstone_retention_seconds` has passed since the partition's deletion.
 
-- **Why wait.** A write that passed its liveness check before the deletion
-  committed can land after it, and the backend cannot refuse it. The longest
-  time a write can be in flight after that check has three parts (see
+- **Why wait.** A write that passed its [liveness
+  check](partition_registry.md#fencing) before the deletion committed can land
+  after it, and the backend cannot refuse it. The longest time a write can be
+  in flight after that check has three parts (see
   [fencing](partition_registry.md#fencing)), and one of them is the time the
-  client allows the write: on Qdrant and Milvus, `request_timeout_seconds`
-  (30 by default) for each of its requests. Every such write has landed once
+  client allows the write: `request_timeout_seconds` (30 by default) for each
+  of its requests on Milvus and on Qdrant over gRPC, and for each wait within
+  a request on Qdrant over REST, the default. Every such write has landed once
   that longest time has passed since the deletion.
-- **What a round sees.** A round lists the partition's records with the store's
-  own reads, which may lag writes by a delay the store states (see
-  [consistency](vector_store_consistency.md)): at most `common.gracefulTime` (5
-  s by default) on Milvus at Bounded. The retention has to exceed the two
+- **What a round sees.** A round lists the partition's records with the
+  store's own reads, which may lag writes by a delay the store states (see
+  [consistency](vector_store_consistency.md)): at most `common.gracefulTime`
+  (5 s by default) on Milvus at Bounded. The retention has to exceed the two
   together: the longest time a write can be in flight, and then this delay. A
-  round runs after the retention, so where it does, a round that finds nothing
-  proves the partition empty. Qdrant documents no limit on the delay for a
-  replicated collection, so no retention is known to exceed it there: a round
-  can find nothing on the replica it reads while another replica still holds
-  records, which then stay in a deleted partition that no search reads. A round
-  that lists records an earlier round deleted, before the deletion is
-  reflected, deletes them again: a repeated round, never a wrong result.
+  round runs after the retention, so where the retention exceeds the two, a
+  round that finds nothing proves the partition empty. Qdrant documents no
+  limit on the delay for a replicated collection, so no retention is known to
+  exceed it there: a round can find nothing on the replica it reads while
+  another replica still holds records, which then stay in a deleted partition
+  that no search reads. A round that lists records an earlier round deleted,
+  before the deletion is reflected, deletes them again: a repeated round,
+  never a wrong result.
 - **The retention decides nothing about validity.** A stale write is
   reported by its owner's check after it; the retention only has to outlast the
   longest write in flight and then the read delay. A write that lands after its
@@ -140,28 +143,29 @@ no session sits idle in a transaction, holding back vacuum or meeting
   Neither writes anything after its claim, which already counted the
   attempt; its tombstone is claimed again once the lease, and then the
   backoff, have passed.
-- **The lease should exceed a round.** A round runs its stores at once, and
-  each store's remote calls one after another, each bounded by its client's
-  timeouts. A round that outlasts its lease and backoff may run beside a later
-  round on the same tombstone, which is harmless but repeats work. When the
-  earlier round ends, its end raises `TombstoneClaimStaleError`, which the
-  partition manager logs as a warning naming the partition. The measured rounds
-  take a median of about 100 to 200 ms per Milvus batch and, on Qdrant 1.19.1,
-  whose single filter-delete makes the longest round, 1.3 to 2.7 s per million
+- **The lease should exceed a round.** A round calls its stores concurrently,
+  and each store makes its remote calls one after another, each subject to its
+  client's timeouts. A round that outlasts its lease and backoff may run
+  beside a later round on the same tombstone, which is harmless but repeats
+  work. When the earlier round ends, its end raises
+  `TombstoneClaimStaleError`, which the partition manager logs as a warning
+  naming the partition. The measured rounds take a median of about 100 to 200
+  ms on Milvus, where a round deletes one batch, and, on Qdrant 1.19.1, where
+  one filter-delete deletes the whole partition, 1.3 to 2.7 s per million
   points at 3 segments per shard (see the per-backend documents).
-- **The generation fences the claim's own writes.** A round ends its claim with
-  one write, which completes the purge, records progress, or records a failure.
-  If the tombstone's `claim_generation` is still the claim's, the write takes
-  effect and advances the generation or deletes the tombstone, so a claim ends
-  once. Otherwise the write changes nothing and raises
+- **The generation fences the claim's own writes.** A round ends its claim
+  with one write, which completes the purge, records progress, or records a
+  failure. If the tombstone's `claim_generation` is still the claim's, the
+  write takes effect and advances the generation or deletes the tombstone, so
+  a claim ends once. Otherwise the write changes nothing and raises
   `TombstoneClaimStaleError`. A round that outlasted its lease therefore
   neither ends the claim taken after it, which would let a third purger in
   during that claim's round, nor records an outcome against it; when its purge
   was finished in every store, the current claim's round finds it finished too
-  and completes it. The fence covers the registry's writes only: the backend
-  cannot condition a delete on a value held in the registry's database, so a
-  round that outlasted its lease still sends its deletes, which reach only its
-  own deleted partition.
+  and completes it. The fence covers the registry's writes only, because the
+  backend cannot condition a delete on a value held in the registry's
+  database. A round that outlasted its lease therefore still sends its
+  deletes, which reach only its own deleted partition.
 - **The lease runs on the database's clock.** The registry takes every time
   it schedules or compares from the database's `now()`: a claim's
   `claimable_at` and retention cutoff, and a failure's backoff. The generation
@@ -255,9 +259,9 @@ The resource manager's sweepers each run at most one round a second.
 
 - **Delete immediately, by filter.** Rejected for the
   three defects above.
-- **Order the claim by failures first**, sinking a failing tombstone behind
-  untried ones. Rejected: the backoff gives the
-  tombstones behind it their turn without reordering the queue.
+- **Order the claim by failures first**, so that a failing tombstone is
+  claimed after untried ones. Rejected: the backoff gives the tombstones
+  behind it their turn without reordering the queue.
 - **Compute the lease and the backoff when a claim is decided**, from a
   recorded `claimed_at` and `last_failed_at`, so a changed lease or backoff
   reaches claims already held and tombstones already failing. Rejected: the
@@ -296,10 +300,10 @@ The resource manager's sweepers each run at most one round a second.
   busy timeout (5 s by default in Python's `sqlite3`) with a locked-database
   error. On PostgreSQL the session would sit idle in a transaction for the
   round, holding back vacuum.
-- **Renew the lease while a round runs.** A round is bounded by its requests'
-  timeouts, and overlapping rounds are harmless, so renewal would add a task
-  to every round and would save work only in a round that outlasts a lease set
-  above that bound.
+- **Renew the lease while a round runs.** A round's requests are each subject
+  to their clients' timeouts, and overlapping rounds are harmless, so renewal
+  would add a task to every round and would save work only in a round that
+  outlasts its lease.
 - **A token the purger mints for each claim**, in place of the generation.
   Either fences the claim's writes; the generation needs nothing from the
   purger, since the database assigns it.
@@ -322,11 +326,11 @@ The resource manager's sweepers each run at most one round a second.
   separate steps that race, and a round's writes could not check the fence in
   the tombstone's own row.
 - **A stronger read level for the purge than for the store's other reads**
-  (Strong on Milvus). It would let a round see the round before it, sparing a
-  repeated listing. The purge works at the store's own level, since the
-  retention exceeds its read delay, and a repeated listing is harmless; at
-  Strong every round would also wait until the query node had applied every
-  tenant's writes.
+  (Strong on Milvus). Each round's listing would reflect the deletions of the
+  round before it, sparing a repeated listing. The purge works at the store's
+  own level, since on Milvus the retention exceeds the read delay, and a
+  repeated listing is harmless; at Strong every round would also wait until
+  the query node had applied every tenant's writes.
 
 ## Consequences
 
@@ -340,6 +344,6 @@ The resource manager's sweepers each run at most one round a second.
 - The purge loads the backend in rounds from every process's sweeper, and
   the rounds of different tombstones proceed in parallel.
 - A tombstone whose round died waits out the lease and the backoff, its
-  attempt counted by its claim: a tombstone whose rounds keep killing their
+  attempt counted by its claim, so a tombstone whose rounds keep killing their
   purger is retried like one whose rounds keep raising, each retry logged by
   its claim.

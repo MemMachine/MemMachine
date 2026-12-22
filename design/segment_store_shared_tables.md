@@ -36,8 +36,8 @@ may also hold tens of thousands to tens of millions of rows.
 
 The store supports PostgreSQL and SQLite, and refuses an engine of any other
 dialect. It has the same tables, columns, keys, and indexes on both, since a
-layout that differs between dialects is harder to maintain; the ORM models are
-the tables.
+layout that differs between dialects is harder to maintain; the ORM models
+define the tables.
 
 Event memory divides each event into *segments*, and its *deriver* derives
 from each segment the *derivatives*, texts whose vectors a search compares
@@ -59,10 +59,10 @@ created again; the store addresses everything by partition UUID.
 - `segment_store_sg` and `segment_store_dv_ln`, the segment and
   derivative-link tables, shared by all tenants and not partitioned. Rows
   carry no tenant name; they are keyed by the partition's UUID alone, so a
-  query cannot name the wrong tenant. Random UUIDs are unique across nodes
-  without coordination, so a tenant's rows move between databases verbatim,
-  and on PostgreSQL a 16-byte UUID also keeps index entries narrower than a
-  composite string key of more than 15 bytes.
+  query cannot reach the wrong tenant by name. Random UUIDs are unique across
+  nodes without coordination, so a tenant's rows move between databases
+  verbatim, and on PostgreSQL a 16-byte UUID also keeps index entries narrower
+  than a composite string key of more than 15 bytes.
 
 The link table keeps its foreign key to the segment table (`ON DELETE
 CASCADE`), both sides keyed by partition UUID. The segment table has no
@@ -161,17 +161,17 @@ partition takes the database's write lock at BEGIN (`BEGIN IMMEDIATE`, through
 the `enable_sqlite_explicit_begin` setup the store requires of its engine),
 which stands in for the row locks.
 
-A deletion and a purge of one partition can lock its segments in different
-orders: the purge deletes a key range in one statement, and PostgreSQL locks
-that statement's rows in the order its plan reads them. Run at once, each can
-hold a segment the other waits for. Their locks on the partition's row
-conflict, so whichever of the two asks for its lock on that row second waits
-for the other to finish before it locks any segment, and neither depends on
-the other's order. Measured on PostgreSQL 18 for #1995 (merged as 1113dd617),
-in a forced race, a purge of a 2,000-segment partition against deletions of
-its segments 100 at a time: without the deletion's lock on the partition's
-row, a purge or a deletion failed with a deadlock in 14 of 20 rounds; with it,
-in none of 20.
+A `delete_segments` call and a purge of one partition can lock its segments in
+different orders, because the purge deletes a key range in one statement, and
+PostgreSQL locks that statement's rows in the order its plan reads them. Run
+at once, each could hold a segment the other waits for. Their locks on the
+partition's row conflict, so whichever of the two asks for its lock on that
+row second waits for the other to finish before it locks any segment, and
+neither depends on the other's order. Measured on PostgreSQL 18 for #1995
+(merged as 1113dd617), in a forced race, a purge of a 2,000-segment partition
+against deletions of its segments 100 at a time: without the deletion's lock
+on the partition's row, a purge or a deletion failed with a deadlock in 14 of
+20 trials; with it, in none of 20.
 
 A dropped partition has no row to lock. It holds no segments if every write to
 it landed within the retention: the purge rounds drop it only after the
@@ -186,28 +186,27 @@ that case is outside this design.
 
 The order of `delete_segments`'s row locks is the order in which its
 statements reach PostgreSQL. PostgreSQL documents its part: it runs a
-session's statements in the order received, each to completion, and a
-`DELETE` locks the row it deletes. The client's part has no documented
-guarantee. The store hands SQLAlchemy the statement once with the
+session's statements in the order received, each of these `DELETE`s to
+completion, and a `DELETE` locks the row it deletes. The client's part has no
+documented guarantee. The store hands SQLAlchemy the statement once with the
 parameter sets in key order, SQLAlchemy hands them to the driver, and both
-keep the list's order, which neither documents. A client that sent them in
-another order would let two deletions of overlapping segments deadlock,
-which PostgreSQL ends by failing one of them, and the store's
-test of concurrent overlapping deletions is there to catch such a client.
-Sending each statement in its own round trip would rest on documented
-behavior alone, and was not chosen for its cost.
+keep that order, which neither documents. A client that sent them in another
+order would let two deletions of overlapping segments deadlock, which
+PostgreSQL ends by failing one of them, and the store's test of concurrent
+overlapping deletions is there to catch such a client. Sending each statement
+in its own round trip would rest on documented behavior alone, and was
+rejected because of its cost.
 
 ### SQLite connections
 
 On SQLite, the store requires two pieces of per-connection state, which the
 engine's owner registers when it creates the engine: the foreign-key pragma,
-and transactions begun explicitly, a write transaction with `BEGIN
-IMMEDIATE`. A listener the store added later would miss connections already
-in the pool. The store does not verify the pragma, which is the reference
-practice for SQLite foreign keys (SQLAlchemy's dialect docs, and Django's and
-Rails' adapters). An engine without the pragma leaves link rows that outlive
-their segments, and nothing reclaims them: the purge relies on the same
-cascade.
+and transactions begun explicitly, a write transaction with `BEGIN IMMEDIATE`.
+A listener the store added later would miss connections already in the pool.
+The store does not verify the pragma, as is the reference practice for SQLite
+foreign keys (SQLAlchemy's dialect docs, and Django's and Rails' adapters). An
+engine without the pragma leaves link rows that outlive their segments, and
+nothing reclaims them: the purge relies on the same cascade.
 
 ### Lookups by key
 
@@ -226,16 +225,17 @@ segment on every dialect.
 Given the keys as one `IN` list, PostgreSQL chooses between an index lookup
 per key and one scan of the partition's whole range of an index led by the
 partition UUID, filtered by the list. It prices that scan by the number of
-rows it estimates the partition to hold. In a plan built for the
-statement's parameter values, it has that number for the partitions among
-the column's most common values (at most 100 at the default statistics
-target), and for a partition outside those values it uses the average over
-all the partitions outside them. In the generic plan a prepared statement
-can switch to after five executions, it uses the average over all
-partitions. Where most tenants are small, it prices the scan below the
-lookups once the list holds enough keys (for a large tenant, first seen at 5
-to 500, of the counts 1, 2, 5, 20, 100, and 500), and on a large tenant the
-scan reads every row the tenant has.
+rows it estimates the partition to hold. In a plan built for the statement's
+parameter values, it has that number for the partitions among the partition
+UUID column's most common values (at most 100 at the default statistics
+target), and for a partition outside those values it uses the average over all
+the partitions outside them. In the generic plan a prepared statement can
+switch to after five executions, it uses the average over all partitions.
+Where most tenants are small, it prices the scan below the lookups once the
+list holds enough keys (of the counts tested, 1, 2, 5, 20, 100, and 500, the
+fewest at which a large tenant's generic plan chose the scan was 5 to 500, by
+lookup and distribution), and on a large tenant the scan reads every row the
+tenant has.
 
 Measured on PostgreSQL 18.6 (0.6 to 6 million rows, statistics from
 `ANALYZE`, data in memory; times are the server's mean execution time over
@@ -340,7 +340,7 @@ with a 500k-pair tenant among 50 small tenants; pgvector:pg16, 2 CPUs):
 |---|---|---|---|---|
 | `PARTITION OF` children | 8.7-9.2k pairs/s | 0.43-0.46 ms | ~12 ms DDL, deletion included | O(1) + detach |
 | standalone child tables | 8.0-8.4k pairs/s | 0.38-0.41 ms | ~6 ms DDL, deletion included | O(1) |
-| shared tables | 15k pairs/s | 0.21 ms | 0.006 ms a row, 2,000 rows in one transaction | O(1) logical |
+| shared tables | 15k pairs/s | 0.21 ms | 0.006 ms a partition row, 2,000 partition rows in one transaction | O(1) logical |
 
 At scale (1M pairs, big-tenant reads): shared 0.41 ms seed / 0.23 ms window
 vs per-tenant 0.46 / 0.36. The serving path is point lookups and short
@@ -382,5 +382,5 @@ requirement excludes.
   same way at comparison time. Storage write paths store a datetime's UTC
   instant, and spell `ensure_tz_aware(...).astimezone(UTC)` as two explicit
   steps at each site. A composed `to_utc` helper was rejected, because its
-  name pins only the conversion, not the naive-means-UTC decision. The
+  name states only the conversion, not the naive-means-UTC decision. The
   per-site repetition is deliberate.

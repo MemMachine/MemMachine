@@ -45,10 +45,10 @@ of prefixes that may change, where `memmachine_` is one prefix. Shared
 spaces are divided by a qualified prefix instead, the way a database
 reserves its catalog's names.
 
-Reserving characters outside the user alphabet was rejected: MemMachine's
-own keys go to the same stores as user keys, whose naming rule admits
-only the user alphabet. Widening it would take a review of every backend
-for a character each one accepts within its length and other limits.
+Reserving characters outside the user alphabet was rejected, because
+MemMachine's own keys go to the same stores as user keys, whose naming rule
+admits only the user alphabet. Widening it would take a review of every
+backend for a character each one accepts within its length and other limits.
 
 The prefix is the product's name, so it takes no common word from users, and
 a reader of stored data can tell at once who owns a key without knowing the

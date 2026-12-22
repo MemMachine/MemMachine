@@ -40,14 +40,14 @@ registry](partition_registry.md),
   `service.max_request_size_mb` (32 by default) with a 400 (measured on
   1.19.1; the status is not documented), and a proxy in front of it may refuse
   one with a 413. An upsert refused with either is halved until its halves fit
-  or a single point is refused. A malformed batch is halved too, since only
-  the message, which the store does not parse, tells the two 400s apart.
-  Sizing requests beforehand would mean repeating the encoding qdrant-client
-  does inside its generated API code. gRPC has no such limit: Qdrant's server
-  and qdrant-client set none, and an upsert of 144 MB as REST JSON, a 52 MB
-  gRPC message, went through. Any other error raises at once, because a
-  timed-out request may still be applied, and sending it again adds load to a
-  server already too slow.
+  or a single point is refused. A malformed batch that Qdrant refuses with a
+  400 is halved too, since only the message, which the store does not parse,
+  tells the two 400s apart. Sizing requests beforehand would mean repeating
+  the encoding qdrant-client does inside its generated API code. gRPC has no
+  such limit, because Qdrant's server and qdrant-client set none; an upsert of
+  144 MB as REST JSON, a 52 MB gRPC message, went through. Any other error
+  raises at once, because a timed-out request may still be applied, and
+  sending it again adds load to a server already too slow.
 
 ## Point ids
 
@@ -110,21 +110,21 @@ either of them.
 record UUID XOR the partition UUID, would let a search recover the record UUID
 from the point id and return no payload. But if the partition UUID is all the
 store needs to invert the mapping, anyone holding the partition UUIDs can aim
-it: an attacker who knows the target's partition UUID, their own, and the
-target's record UUID computes the colliding UUID directly
-(`record ^ partition_uuid_A ^ partition_uuid_B`), and a write of it through
-an ingestion path that passes a caller's UUID through replaces the target's
-point, which then disappears from its partition.
-Partition UUIDs are not guarded as secrets: the registry logs them in its
-warnings and in the errors of failed rounds, and they are in its tables and
-any backup, as record UUIDs are in any Qdrant snapshot. So a read-level leak
-plus an ordinary tenant account would become targeted deletion of other
-tenants' records, where UUIDv5 needs write access to a database. Any mapping
-that the partition UUID alone can reverse, encryption included, has the same
-property. A reversible id is also not a proper UUID, because an XOR of
-two version-4 UUIDs has version 0 and variant 0, and a UUIDv8 fixes 6 of its
-128 bits, leaving 122 free, too few to hold an arbitrary record UUID's 122
-random bits and 4 version bits reversibly.
+a collision: an attacker who knows the target's partition UUID, their own, and
+the target's record UUID computes the colliding UUID directly (`record ^
+partition_uuid_A ^ partition_uuid_B`), and a write of it through an ingestion
+path that passes a caller's UUID through replaces the target's point, which
+then disappears from its partition. Partition UUIDs are not guarded as
+secrets, since the registry logs them in its warnings and in the errors of
+failed purge rounds, and they are in its tables and any backup, as record
+UUIDs are in any Qdrant snapshot. So a read-level leak plus an ordinary tenant
+account would become targeted deletion of other tenants' records, where under
+UUIDv5 the same deletion needs write access to Qdrant or the registry. Any
+mapping that the partition UUID alone can reverse, encryption included, is
+open to the same attack. An XOR of the whole UUIDs is also not a proper UUID,
+because an XOR of two version-4 UUIDs has version 0 and variant 0, and a
+UUIDv8 fixes 6 of its 128 bits, leaving 122 free, too few to hold an arbitrary
+record UUID's 122 random bits and 4 version bits reversibly.
 
 **Why not a conditional upsert.** Qdrant documents `update_filter` from 1.16.0
 (qdrant/qdrant#7006): an upsert filtered on the writer's partition UUID leaves
@@ -167,28 +167,28 @@ correctly: it has no graphless layout or exact-search workaround.
 
 ## Purge
 
-One filter-delete of the whole partition per round: the round scrolls for
-one point of the partition and, when it finds one, deletes by filter.
-Measured (Qdrant 1.18.3, 1.19.0, and 1.19.1; 2.11M points with this layout's
-graphs and tenant index, and random point ids; dead partitions of 10k to 1M
-among live tenants under search, upsert, and scroll traffic; 2 CPUs / 4 GB):
-the delete stalls writes and scrolls on the shard, never searches, for its
-duration, 1.3 to 2.7 s per 1M points on 1.19.1 at 3 segments per shard (7.3 to
-7.5 s at 101), with no errors. Deleting in batches instead collapsed once a
-vacuum rebuilt the partition's segments mid-purge: every batched 1M purge at 2
-CPUs (7 of 7 runs, on all three versions) slowed to purge requests of 1 to 10
-minutes and 60-120 s stalls for every tenant; at 4 CPUs, one run had no delete
-longer than 25 s and a 32 s stall.
+One filter-delete of the whole partition per round: the round scrolls for one
+point of the partition and, when it finds one, deletes by filter. Measured
+(Qdrant 1.18.3, 1.19.0, and 1.19.1; 2.11M points with this layout's graphs and
+tenant index, and random point ids; deleted partitions of 10k to 1M among live
+tenants under search, upsert, and scroll traffic; 2 CPUs / 4 GB): the delete
+stalls writes and scrolls on the shard, never searches, for its duration, 1.3
+to 2.7 s per 1M points on 1.19.1 at 3 segments per shard (7.3 to 7.5 s at
+101), with no errors. Deleting in batches instead collapsed once a vacuum
+rebuilt the partition's segments mid-purge: every batched 1M purge at 2 CPUs
+(7 of 7 runs, on all three versions) slowed to purge requests of 1 to 10
+minutes and 60-120 s stalls for every tenant; at 4 CPUs, one run had a 32 s
+stall and no delete longer than 25 s.
 
 ## Consistency
 
 **One node.** Upserts and deletes pass `wait=True` and return once Qdrant has
 applied them, so a later query reflects them; writes to a point apply in one
-order. The store does not state this, because Milvus does not give it at the
-level its store reads at, and the two stores are to give similar guarantees by
-default. The write is durable once it returns, as the contract promises,
-because Qdrant syncs its write-ahead log before it applies a write whose
-caller waits.
+order. The store does not state that a later query reflects a write, because
+Milvus does not give that at Bounded, the consistency level the Milvus store
+reads at, and the two stores are to give similar guarantees by default. The
+write is durable once it returns, as the contract promises, because Qdrant
+syncs its write-ahead log before it applies a write whose caller waits.
 
 **Why the writes wait.** Without `wait`, Qdrant replies once it has appended a
 write to its write-ahead log, which it syncs to disk every 5 s by default
@@ -218,14 +218,16 @@ to 13.6 s, and waiting writers sent as little as 1,957 of the 2,400 points/s.
 Writers that did not wait kept the rate, and their writes returned within 1.3
 s, except 2 of 115,200 that failed when the server closed the connection.
 Beside waiting writers, the 4 searchers completed 5-46% fewer searches than
-beside writers that did not wait. In a separate run, one round without waiting
-stalled for 4.4 s as well. The store waits so that a write is visible once it
-returns, which lets a test read right after it writes, since Qdrant has no
-read that waits for earlier writes, as a Strong read on Milvus does. For a few
-small batches at a time, the wait costs little. It also keeps writes from
+beside writers that did not wait. In a separate run over REST, in the one
+round at 2,400 points/s without waiting, a write took 4.4 s. The store waits
+so that a write is visible once it returns, which lets a test read right after
+it writes, since Qdrant has no read that waits for earlier writes, while a
+Strong read on Milvus waits for them. For one writer that sends 1 or 10 points
+at a time back to back, the wait costs little. It also keeps writes from
 building up unseen, because those Qdrant has accepted but not applied are at
 most the store's writes in flight, whose callers see the wait as latency, and
-those whose callers timed out. And a failure to apply reaches the caller.
+those whose callers stopped waiting. And a failure to apply reaches the
+caller.
 
 **Replicated.** Qdrant's consistency documentation: a write succeeds once
 `write_consistency_factor` replicas (1 by default) apply it; a query reads one

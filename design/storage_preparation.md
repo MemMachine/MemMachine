@@ -30,11 +30,12 @@ The setup step relies on assumptions a serving process cannot make:
 The operator runs it before servers start on any store that it has not
 prepared: before they first start, and after a configuration change that names
 another store. A new embedder needs a vector store that holds nothing yet. The
-store's collection has a fixed name, so that means another server or database,
-or dropping the collection, and not only a new id for the same one. A change
-of store or embedder is made in the configuration file with servers stopped,
-never through a running server's configuration API, and an embedder's model
-never changes under an existing name.
+store's collection has a fixed name, so that means another database server or
+another database, or dropping the collection, and not only a new id in the
+configuration for the same server or database. The operator changes a store or
+embedder in the configuration file with servers stopped, never through a
+running server's configuration API, and never changes an embedder's model
+under an existing name.
 
 ## The store contract
 

@@ -24,26 +24,28 @@ registry](partition_registry.md),
   efConstruction=240: what AUTOINDEX builds on CPU from Milvus 2.6.10
   (`autoIndex.params.build`, `autoindex_param_nocuda.go`). Naming it keeps the
   index from depending on the server's version (2.6.8 and 2.6.9 build float32
-  HNSW) or its `autoIndex.params.build`, while the server's `autoIndex.enable`
-  is off, its default; a server that turns it on, which Milvus marks as for
-  cloud instances, builds `autoIndex.params.build` in place of the named
-  index's type and parameters (`internal/proxy/task_index.go`). A search sets
-  only `refine_k = 8` and leaves `ef` at knowhere's default, `max(limit, 16)`:
-  knowhere walks the graph on the 4-bit codes keeping `max(ef, limit x
-  refine_k)` candidates, and rescores `limit x refine_k` of them against the
-  FP16 vectors. Neither the index nor the search is configurable.
-- **Declared properties:** each has a scalar AUTOINDEX, which Milvus
-  resolves by type (on 2.6.24, BITMAP for BOOL, STL_SORT for TIMESTAMPTZ,
-  HYBRID otherwise: BITMAP under 100 distinct values, STL_SORT above). A
-  datetime is a TIMESTAMPTZ field holding its instant, written in UTC: a
-  filter compares only instants, a search returns only record UUIDs and
-  scores, and the SQL store that is the source of truth keeps the offset.
-  Milvus caps a collection at `proxy.maxFieldNum` fields (64 on 2.6, 256 on
-  3.0), so a store declares at most 60 properties on 2.6. A condition whose
-  value is of another type than its key declares matches nothing. Negation is
-  the complement, as on Qdrant: a negated condition holds where the property
-  has no value, which Milvus's SQL-style null evaluation does not give on its
-  own.
+  HNSW) or its `autoIndex.params.build` if the server's `autoIndex.enable` is
+  off, its default. A server that turns it on, which Milvus marks as for cloud
+  instances, builds `autoIndex.params.build` in place of the named index's
+  type and parameters (`internal/proxy/task_index.go`). A search sets only
+  `refine_k = 8` and leaves `ef` at knowhere's default, `max(limit, 16)`. With
+  these settings, knowhere walks the graph on the 4-bit codes keeping `max(ef,
+  limit x refine_k)` candidates, and rescores `limit x refine_k` of them
+  against the FP16 vectors. Neither the index's type and parameters nor the
+  search parameters are configurable.
+- **Declared properties:** each has a scalar AUTOINDEX, which Milvus resolves
+  by type (on 2.6.24, BITMAP for BOOL, STL_SORT for TIMESTAMPTZ, HYBRID
+  otherwise: BITMAP under 100 distinct values, STL_SORT above). A datetime is
+  a TIMESTAMPTZ field holding its instant, written in UTC, because a filter
+  compares only instants, a search returns only record UUIDs and scores, and
+  the SQL store that is the source of truth keeps the offset. Milvus caps a
+  collection at `proxy.maxFieldNum` fields (by default 64 on 2.6 and 256 on
+  3.0), so with the default a store declares at most 60 properties on 2.6. A
+  condition other than `!=` whose value is of another type than its key
+  declares matches nothing; its negation, and `!=` with such a value, match
+  every record. Negation is the complement, as on Qdrant: a negated comparison
+  or membership test holds where the property has no value, which Milvus's
+  SQL-style null evaluation does not give on its own.
 - **Scores** are the server's (cosine similarity, inner product, and the
   square root of Milvus's squared Euclidean distance).
 - **Server-configured limits stay the server's.** A search `limit` reaches the
@@ -108,11 +110,11 @@ Milvus also caps a deployment's collection count.
 
 ### Why this index
 
-The request that made HNSW_SQ AUTOINDEX's default names lower memory, faster
-search, and accuracy kept by FP16 refinement, and says to raise `ef` and
-`refine_k` if recall is insufficient (milvus-io/milvus#47386); with no search
-parameters, knowhere rescores only the results the 4-bit codes picked
-(`refine_k = 1`). The store keeps every default but `refine_k`.
+The Milvus issue that asked for HNSW_SQ as AUTOINDEX's default names lower
+memory, faster search, and accuracy kept by FP16 refinement, and says to raise
+`ef` and `refine_k` if recall is insufficient (milvus-io/milvus#47386); with
+no search parameters, knowhere rescores only the results the 4-bit codes
+picked (`refine_k = 1`). The store keeps every default but `refine_k`.
 
 Measured on Milvus 2.6.24 (180k vectors of 384 dimensions from a mixture of
 64 clusters; tenants of 100k, 10k, 1k, and 100 rows; 100 queries per tenant
@@ -135,17 +137,18 @@ Smaller tenants recall 0.99 or more in every HNSW_SQ row with `refine_k` of
 0.998 at recall@10 in two runs, so a difference of 0.01 is noise.
 
 Recall is lost mainly to the 4-bit codes and to keeping too few candidates
-during the walk; how the graph is built changed it by at most 0.03. Across 96
-comparisons in two runs, MemMachine's own HNSW engines' parameters (hnswlib
-and usearch: M=16, efConstruction=128) recalled up to 0.03 less than
-AUTOINDEX's and at most 0.002 more, and building took 1.3 to 1.7 times as long
-with AUTOINDEX's. Raising `ef` changed little once enough candidates were
-rescored; `refine_k` decided the recall (with `ef = max(k, 128)`: 0.80, 0.94,
-and 0.99 at recall@10 for `refine_k` of 1, 2, and 4, one run). With the
-default `ef`, `refine_k = 8` is the smallest value measured that comes within
-about 0.01 of float32 HNSW searched with `ef = max(k, 128)` at k=10 and beats
-it at k=100, at a latency within noise of `refine_k = 4`; 16 recalls within
-noise of 8 and adds 1 ms at k=100.
+during the walk; the two graph builds compared differed in recall by at most
+0.03. Across 96 comparisons in two runs, an index built with MemMachine's own
+HNSW engines' parameters (hnswlib and usearch: M=16, efConstruction=128)
+recalled up to 0.03 less than one built with AUTOINDEX's and at most 0.002
+more, and building took 1.3 to 1.7 times as long with AUTOINDEX's. Raising
+`ef` to `max(k, 128)` added 0.034-0.045 to recall@10 at `refine_k = 4` and at
+most 0.007 at `refine_k` of 8 or 16; with `ef = max(k, 128)`, recall@10 was
+0.80, 0.94, and 0.99 for `refine_k` of 1, 2, and 4 (one run). With the default
+`ef`, `refine_k = 8` is the smallest value measured that comes within about
+0.01 of float32 HNSW searched with `ef = max(k, 128)` at k=10 and at least
+matches it at k=100, at a latency within noise of `refine_k = 4`; 16 recalls
+within noise of 8 and adds 1 ms at k=100.
 
 Memory, measured on Milvus 3.0.2 at 600k vectors of 768 dimensions (tenants
 of 200k, 50k, 5k, and 2,000 of 100; M=16, efConstruction=200, `ef = 64`,
@@ -174,33 +177,35 @@ against bare keys (Milvus 2.6.24, 4 CPUs / 5 GB; 1.3M rows: 1,000 tenants of
 | Upsert 5 | 1.72 ms | 1.46 ms | |
 | Search | 1.48 ms | 1.69 ms | |
 
-A separate sweep (300 tenants x 1,000 rows, read at Session) found
-overwrites slower with the composite key: 3-12% fewer points per second at 1
-point per request, 7-10% at 100, and 26-31% at 1,000, where each key also
-varied by 38-47% between rounds. New points, overwrites of 10, deletes, 8
-concurrent writers, and searches alone showed no cost in throughput or
-median latency above 6% that held in every round.
+A separate sweep (Milvus 2.6.24, 300 tenants x 1,000 rows, read at Session)
+found overwrites slower with the composite key in both of two rounds: 3-12%
+fewer points per second at 1 point per request, 7-10% at 100, and 26-31% at
+1,000, where the throughput with each key also varied by 38-47% between
+rounds. For new points, overwrites of 10, deletes, 8 concurrent writers, and
+searches alone, single rounds showed costs of up to 21.5% in throughput or
+median latency, but the cost that every round showed was at most 6%.
 
 ## Purge
 
 Bounded batches. A round lists up to `purge_batch_size` of the partition's
-primary keys, by a query on the partition UUID field at the store's read level,
-and deletes them by key. Measured (Milvus 3.0.2; 2.11M points indexed with
-AUTOINDEX, without isolation, and read at Session; deleted partitions of 10k to
-1M among live tenants under search, upsert, and scroll traffic, with a
+primary keys, by a query on the partition UUID field at the store's read
+level, and deletes them by key. Measured (Milvus 3.0.2; 2.11M points indexed
+with AUTOINDEX, without isolation, and read at Session; deleted partitions of
+10k to 1M among live tenants under search, upsert, and scroll traffic, with a
 one-second pause after each round; 2 CPUs / 4 GB): rounds stayed flat to the
-end of a 1M purge, at a median of about 100 ms in one run and 200 ms in two,
-and no other tenant's request took more than 0.7 s; one filter-delete of 1M
-points instead stalled every tenant's reads for 3-4 s and writes for 2.5-9 s;
-it was not measured in the store's layout. In that layout, at Bounded, beside
-searches only, with a one-second pause after each round (one run each), a 1M
-purge took 100 rounds and 123 s at 6 GB. At 4 GB, Milvus ran into its memory
-quota and refused deletes: one early on, and after 960,000 entities every one,
-until the run gave up after five minutes. In a separate measurement (Milvus
-2.6.24, 4 CPUs / 5 GB, 1.4M rows, rounds 1 s apart), a round that listed and
-deleted 10,000 keys took a median of 88-106 ms when it listed by the partition
-UUID field and 91 ms when it listed by primary-key range, and listing by the
-field used 16-26% less server CPU.
+end of a 1M purge, at a median of about 100 ms in one run and 200 ms in two
+others, and no other tenant's request took more than 0.7 s; one filter-delete
+of 1M points instead stalled every tenant's reads for 3-4 s and writes for
+2.5-9 s; that filter-delete was not measured in the store's layout. In that
+layout, at Bounded, beside searches only, with a one-second pause after each
+round (one run at each memory size), a 1M purge took 100 rounds and 123 s at 6
+GB. At 4 GB, Milvus ran short of memory and refused deletes: one early on,
+and, once 960,000 entities had been deleted, every one until the run gave up
+after five minutes. In a separate measurement (Milvus 2.6.24, 4 CPUs / 5 GB,
+1.4M rows, rounds 1 s apart), a round that listed and deleted 10,000 keys took
+a median of 88-106 ms when it listed by the partition UUID field and 91 ms
+when it listed by primary-key range, and listing by the field used 16-26% less
+server CPU.
 
 The listing reads at Bounded, like every other read, and is correct there: a
 Bounded read is at most `common.gracefulTime` (5 s by default) behind, far
@@ -229,13 +234,14 @@ tenants; two runs each):
 | Session | none | 20 | 0 | 4.2-4.5 s | 7.1-9.1 ms |
 | Strong | none | 20 | 0 | 2.1-2.5 s | 7.8-8.1 ms |
 
-At 1M (Milvus 3.0.2, the collection and traffic of the first measurement
-above, with the listing and the other tenants' reads at the level named; one
-deleted partition of 1M, rounds of 10,000): at the one-second pause Bounded
-took 114.4 and 114.9 s over 101-102 rounds and Session 111.4 to 121.2 s over
-101 (three runs), every entity purged each time. With no pause, Bounded took
-118.9 s over 379 rounds, and other tenants' requests took up to 52 s; Session
-took 12.7 and 25.0 s over 101 rounds, and no request took more than 0.8 s.
+At 1M (Milvus 3.0.2, the collection and traffic of the first measurement in
+this section, with the listing and the other tenants' reads at the level
+named; one deleted partition of 1M, rounds of 10,000): at the one-second pause
+Bounded took 114.4 and 114.9 s over 101-102 rounds and Session, in three runs,
+111.4 to 121.2 s over 101, every entity purged each time. With no pause,
+Bounded took 118.9 s over 379 rounds, and other tenants' requests took up to
+52 s; Session took 12.7 and 25.0 s over 101 rounds, and no request took more
+than 0.8 s.
 
 ## Consistency
 
@@ -265,10 +271,11 @@ behind, the read waits rather than reads staler, and fails over to another
 replica if the node's tsafe stalls for 3 s (`queryNode.waitTsafeStallTimeout`,
 from 2.6.16).
 
-**The store reads at Bounded**: it creates its native collection at Bounded
-by name, rather than at whatever level pymilvus defaults to, and names no
-level on a read, so every read runs at the collection's level. The level is
-not configurable, like the index and the search parameters.
+**The store reads at Bounded**: it creates its native collection at Bounded by
+name, rather than at whatever level pymilvus defaults to, and names no level
+on a read, so every read runs at the collection's level. The level is not
+configurable until something needs it, like the index and the search
+parameters.
 
 Measured on Milvus 2.6.24 (4 CPUs / 5 GB; one native collection in this
 layout, 300 tenants x 1,000 rows of 128 dimensions; 8 tasks searching tenants

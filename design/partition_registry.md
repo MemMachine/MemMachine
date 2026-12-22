@@ -141,13 +141,12 @@ starts empty in every store.
 - **`Reservation`, `Registration`, and `TombstoneClaim`** are the registry's
   handles on one partition (see [Handles](#handles)).
 - **The registry's builder** owns the registry's lifecycle. It calls the
-  registry's `prepare` when it prepares storage, and the registry's
-  `startup` before the registry serves; a registry built to prepare storage
-  is not started. It hands the registry to the owner, or to whoever builds
-  the owner. In the server, the builder is the resource manager, and it also
-  runs the namespace's purge rounds on a partition manager of its own over
-  the owner's stores. The owner does not start the registry it is
-  given.
+  registry's `prepare` when it prepares storage, and the registry's `startup`
+  before the registry serves; a registry built to prepare storage is not
+  started. It hands the registry to the owner, or to whoever builds the owner.
+  In the server, the builder is the server's resource manager, and it also
+  runs the namespace's purge rounds on a partition manager of its own over the
+  owner's stores. The owner does not start the registry it is given.
 
 A registry is given its namespace when it is built, and an owner takes a
 registry that is already built, so a library user may give several owners
@@ -158,15 +157,16 @@ objects under one namespace on one database are one registry.
 
 Any partition manager of a namespace, in any process, may run the namespace's
 purge rounds, and a round purges only the stores its manager was given, so a
-round leaves the records in any store its manager lacks. The design therefore
-gives every manager of a namespace the same stores. Processes that share
-partitions use the same namespace: the same name in two namespaces is two
-separate partitions. The registry checks neither the managers' stores nor the
-processes' namespaces: a namespace kept apart on purpose looks the same as a
-misconfigured one, and checking the stores would mean keeping their
-configured ids in the registry, where an id from the configuration is not a
-stable id. A store that names a native resource, such as a vector store's
-collection, names it with a store name of its own, apart from the namespace.
+round leaves the records in any store its manager lacks, and once it completes
+the tombstone, no later round removes them. Every manager of a namespace must
+therefore be given the same stores. Processes that share partitions use the
+same namespace, because the same name in two namespaces is two separate
+partitions. The registry checks neither the managers' stores nor the
+processes' namespaces, because a namespace kept apart on purpose looks the
+same as a misconfigured one, and checking the stores would mean keeping in the
+registry the ids that the configuration gives them, which are not stable. A
+store that names a native resource, such as a vector store's collection, names
+it with a store name of its own, independent of the namespace.
 
 ### Interface
 
@@ -277,8 +277,8 @@ A caller chooses a partition's name, and the registry maps the name to the
 partition's UUID, so a caller can address its partitions by names of its own
 choosing without keeping that mapping itself. The registry mints the UUID, so
 a caller never has to choose one that no other partition holds or held, nor
-handle a refusal. The stores key a partition's records by its UUID alone, so
-it must be unique across every namespace and every partition's lifetime.
+handle a refused one. The stores key a partition's records by its UUID alone,
+so it must be unique across every namespace and every partition's lifetime.
 Callers address partitions by name or by UUID; a store addresses its
 partitions by UUID.
 
@@ -303,11 +303,11 @@ partition it found deletes it with `unregister_uuid`, by the UUID it found:
 `ListedPartition.partition_uuid` from a listing, or
 `PartitionPendingError.partition_uuid` from a lookup of a pending partition.
 
-No operation renames a partition; one may be added when an owner wants it.
-A reservation or a registration holds the partition's name as of the call
-that returned it, and `confirm` and `require_current` match on the name as
-well as the UUID, so adding a rename would mean matching them on the UUID
-alone.
+No operation renames a partition; one may be added when an owner wants it. A
+reservation or a registration holds the partition's name as of the call that
+returned it, and `confirm` and `require_current` match on the name as well as
+the UUID, so adding a rename that leaves existing handles valid would mean
+matching them on the UUID alone.
 
 Names are compared and sorted by their UTF-8 bytes, so the names that start
 with the same string are adjacent in that order. An owner can therefore
@@ -689,19 +689,19 @@ database clock from the tombstone's `enqueued_at`. The manager's
 `run_purge_round()` claims the claimable tombstone that came due first
 (`claim_tombstone`) and works through its stores in two steps. It runs every
 store's `purge_partition`. While the purge is not finished in every store, it
-records the claim's `progress`, and the tombstone stays due and is claimable at
-once. Once the purge is finished in every store, it runs every store's
-`drop_partition` and records the claim `complete`, and the registry deletes the
-tombstone, freeing the UUID. When a store raises, the round records the claim's
-`fail`, so the registry's backoff applies, and raises the store's error. The SQL
-registry retries a tombstone whose rounds keep failing without end, at most the
-longest backoff after each failure, and `reserve` rejects the tombstone's UUID
-until a round completes it. When a round's task is canceled, or its process
-dies, before the round ends its claim, the claim stays as it is: its attempt
-counts, and the tombstone is claimable again once the lease and then the backoff
-have passed. A store keeps whatever progress its purge needs between calls in
-storage that its drop removes, such as the segment store's cursor in the
-partition's row of `segment_store_pt`.
+records the claim's `progress`, and the tombstone stays due and is claimable
+at once. Once the purge is finished in every store, it runs every store's
+`drop_partition` and records the claim `complete`, and the registry deletes
+the tombstone, freeing the UUID. When a store raises, the round records the
+claim's `fail`, so the registry's backoff applies, and raises the store's
+error. The SQL registry retries without end a tombstone whose rounds keep
+failing, at most the longest backoff after each failure, and `reserve` rejects
+the tombstone's UUID until a round completes it. When a round's task is
+canceled, or its process dies, before the round ends its claim, the claim
+stays as it is: its attempt counts, and the tombstone is claimable again once
+the lease and then the backoff have passed. A store keeps whatever progress
+its purge needs between calls in storage that its drop removes, such as the
+segment store's cursor in the partition's row of `segment_store_pt`.
 
 A tombstone's lease and backoff are stored as one `claimable_at`, the
 earliest time a claim may take it again: a claim sets it to the claim's
@@ -741,12 +741,12 @@ let an earlier claim's end take effect after it.
   handle on the partition pairs the two stores' handles with the
   registration that fences it.
 - The server's resource manager builds a registry object on each call of its
-  `get_partition_registry`. On the first call for a namespace in a database,
-  it starts that object and runs the namespace's purge rounds
-  (`_run_purge_rounds_forever`) on a separate `PartitionManager` over that
-  call's stores, in a background task, until the resource manager closes.
-  Later calls return objects that are not started; each is the same registry
-  as the first, and the SQL registry's `startup` does nothing.
+  `get_partition_registry`. On the first such call for a namespace in a
+  database, it starts that object and runs the namespace's purge rounds
+  (`_run_purge_rounds_forever`) on a separate `PartitionManager` over the
+  stores passed to that call, in a background task, until the resource manager
+  closes. Later calls return objects that are not started; each is the same
+  registry as the first, and the SQL registry's `startup` does nothing.
 - The service locator builds event memory over the deployment's two stores,
   gives the resource manager the same two stores for the namespace's purge
   rounds, and gets a session's partition by get-or-create (see
@@ -945,13 +945,13 @@ differs where a store is remote:
   [Handles](#handles)): `resolve_uuid` returns the partition's registration,
   and `unregister_uuid` deletes it and leaves a partition registered under
   the name later alone.
-- **Whether a partition is live is a boolean**, in the table and in a
-  `ListedPartition`. It records one fact: whether the partition's
-  reservation has been confirmed. A registered partition is pending before
-  the confirmation and live after it. Unregistering a partition is one
-  transaction, so no read sees a partition partway through its deletion,
-  and no third value is needed for one. How to represent further states is
-  left until one is needed.
+- **Whether a partition is live is a boolean**, in `partition_registry_pt` and
+  in a `ListedPartition`. It records one fact: whether the partition's
+  reservation has been confirmed. A registered partition is pending before the
+  confirmation and live after it. Unregistering a partition is one
+  transaction, so no read sees a partition partway through its deletion, and
+  no third value is needed for one. How to represent further states is left
+  until one is needed.
 - **`prepare` creates the registry's tables when missing**, as a store's
   `prepare` creates its own durable resources idempotently; `startup`
   creates nothing.
@@ -975,11 +975,11 @@ differs where a store is remote:
   the segment store's single-transaction purge lacks, would be built again
   there; and a memory system without a segment store could not use it.
 - **Keeping a partition's name beside its UUID in each store's records**, as a
-  Kubernetes owner reference keeps an owner's name and UID, and the garbage
-  collector reads the owner by name and compares UIDs. Every store would then
-  hold names, and every caller would have to compare the UUIDs after the
-  lookup, and one that did not would act on a later partition registered under
-  the same name.
+  Kubernetes owner reference keeps an owner's name and UID, and Kubernetes'
+  garbage collector reads the owner by name and compares UIDs. Every store
+  would then hold names, and every caller would have to compare the UUIDs
+  after looking the partition up by name, and one that did not would act on a
+  later partition registered under the same name.
 - **The UUID as the only identifier**, with names resolved elsewhere. Every
   caller would then keep a mapping of its own from names to UUIDs and keep
   its names unique, or a layer above would keep the mapping and need pending
@@ -1010,11 +1010,11 @@ differs where a store is remote:
   under a manager of one store. Each owner with several stores writes the
   fan-out again, and each of its methods can leave a store out, where the
   manager runs every step on every store it was given.
-- **Stores register handlers that the registry tracks per store.** The
-  registry would have to know the stores, and record each one's progress for
-  each partition. A purge is safe to repeat, so a round can ask every store
-  again, and the record would save only the calls to stores that have
-  finished.
+- **Stores register their creation and purge handlers with the registry, which
+  tracks each store's progress.** The registry would have to know the stores,
+  and record each one's progress for each partition. A purge is safe to
+  repeat, so a round can ask every store again, and the record would save only
+  the calls to stores that have finished.
 - **One purge step that also removes the partition's own storage.** Each
   store's purge would delete its records and then, once none remain, its
   own storage. One call then does two kinds of work, and one store's own
@@ -1029,18 +1029,18 @@ differs where a store is remote:
 - **Storage first, registry last**, with no pending state. A creation that
   stops before it registers, or that loses the race for the name and stops
   before it drops what it made, would leave storage that nothing records, so
-  nothing would purge it. The cost of reserving first is the pending row
-  that a crash leaves, whose partition is deleted like any other.
+  nothing would purge it. The costs of reserving first are the confirmation's
+  write to the registry and the pending row that a crash leaves, whose
+  partition is deleted like any other.
 - **An in-transaction fence in the SQL stores.** A SQL store would check
-  liveness in the same statement as each read and hold the partition's
-  catalog row under a shared lock while it writes, so a deletion would wait
-  out its writes and no SQL write would land late. With the registry's
-  tables in the same database, the store would do so through a predicate the
-  registry supplies. It would prevent late SQL writes and, for an owner
-  whose stores are all in that database, save the check after a write, at
-  the cost of placing the registry in that database. It cannot cover a store
-  outside that database, so an owner with a vector store would need both
-  mechanisms (see [Comparison with a catalog in the stores'
+  liveness in the same statement as each read and, while it writes, hold a
+  lock that a deletion of the partition waits for, so no SQL write would land
+  late. With the registry's tables in the same database, the store would do so
+  through a predicate the registry supplies. It would prevent late SQL writes
+  and, for an owner whose stores are all in that database, save the check
+  after a write, at the cost of placing the registry in that database. It
+  cannot cover a store outside that database, so an owner with such a store
+  would need both mechanisms (see [Comparison with a catalog in the stores'
   database](#comparison-with-a-catalog-in-the-stores-database)).
 - **Namespaces fixed by each memory system.** A library user could then run
   no more than one owner of each memory system per registry database.
@@ -1186,11 +1186,10 @@ differs where a store is remote:
   token contains without a change to callers. The registry needs none of
   these, so a token would carry a name alone. A name as the cursor has no
   expiry, and a caller can begin a listing after any name.
-- **A cap on the limit, set where the registry is built.** Every call
-  already passes a limit, so the caller bounds each call. How many
-  partitions a call returns at once depends on what the caller does with
-  them. A cap would be a bound chosen by code that does not know the
-  caller's use.
+- **A cap on the limit, set where the registry is built.** Every call already
+  passes a limit, so the caller bounds each call. How many partitions a call
+  should return at once depends on what the caller does with them. A cap would
+  be a bound chosen by code that does not know the caller's use.
 - **A default limit.** A service that enforces a maximum on its callers can
   use that maximum as the default. The registry enforces no maximum, so a
   default would be an arbitrary number. Passing the limit also tells the
@@ -1206,10 +1205,10 @@ differs where a store is remote:
   tables. Every member of a group sorts before the string made from the
   group's prefix by replacing its final delimiter with the character whose
   code point is one higher, so one read on the primary key that begins at that
-  string returns the first name of the next group.
+  string returns the first name after the group.
 - **Returning each listed partition's registration time, or how long it has
   been pending.** It is left until a caller needs it; the error for a pending
-  partition already gives the time it has been pending since. A listing that
+  partition already gives the time it has been pending since. A call that
   returned the duration would compute it in its own read, from the database's
   clock, which also sets `registered_at` when the name is reserved, because a
   caller that subtracts `registered_at` from its own clock's time gets a

@@ -22,14 +22,14 @@ after all of its creation steps have completed, and unregistering it frees its
 name, and makes it unreachable to every request that resolves the name
 afterward, in one transaction.
 
-The components are the session data manager, the episode store, the episodic
-memory manager with its instance cache, short-term memory, long-term memory,
-and semantic memory. They keep their schemas, since the design meets this aim
-with the fewest changes. It does not settle how a component should store its
-data. The design relies on one property of a component: it stores a
-partition's data under a single string, and treats that string as opaque.
-Semantic memory lacks that property, and [Semantic memory](#semantic-memory)
-describes what follows. [What this design leaves
+The components that this design concerns are the session data manager, the
+episode store, the episodic memory manager with its instance cache, short-term
+memory, long-term memory, and semantic memory. They keep their schemas, since
+the design meets this aim with the fewest changes. It does not settle how a
+component should store its data. The design relies on one property of a
+component: it stores a partition's data under a single string, and treats that
+string as opaque. Semantic memory lacks that property, and [Semantic
+memory](#semantic-memory) describes what follows. [What this design leaves
 open](#what-this-design-leaves-open) lists what this design does not decide.
 
 ## Problem
@@ -138,8 +138,8 @@ own purge rounds then delete the event memory partition's data after event
 memory's own retention. No two MemMachine partitions have the same key, so the
 event memory partition named for a key belongs to one MemMachine partition.
 
-The stores work on every memory that the deployment configures, including a
-memory whose `enabled` setting is off.
+The stores do what the table gives for every memory that the deployment
+configures, including a memory whose `enabled` setting is off.
 
 ### Creation
 
@@ -217,13 +217,13 @@ partition has the name, a request that lists or counts episodes returns no
 episodes or a count of zero, and a request that updates a partition's
 configuration raises `SessionNotFoundError`.
 
-An add, an update of a partition's configuration, and a creation check after
-their writes that the partition is live, and raise `SessionNotFoundError` when
-it was deleted in the meantime. When such a request reports success, the
-partition was therefore live after the writes. What the failed request wrote
-under the key stays there, out of reach of every later request, until the
-partition's purge rounds delete it. A request that only reads makes no second
-check.
+An add, an update of a partition's configuration, and a creation check, after
+the writes they wait for, that the partition is live, and raise
+`SessionNotFoundError` when it was deleted in the meantime. When such a
+request reports success, the partition was therefore live after those writes.
+What the failed request wrote under the key stays there, out of reach of every
+later request, until purge rounds delete it. A request that only reads makes
+no second check.
 
 ### Deletion and purge
 
@@ -362,11 +362,12 @@ That data is therefore deleted after the two retentions, one after the other.
   starts with the organization's id. MemMachine therefore keeps no table of its
   own for listing.
 - **The components keep their schemas.** The design meets its aim with the
-  fewest changes. The key is passed in each component's own parameter for it,
-  and each store calls a component's operations. Long-term memory's wiring has
-  two functions that create and delete the event memory partition for a key, and
-  semantic memory's `start` takes the check that ingestion uses to tell whether
-  an episode is live.
+  fewest changes. The key is passed in the parameter that each component other
+  than semantic memory has for it, and each store calls a component's
+  operations. Long-term memory's `service_locator.py` has two functions that
+  create and delete the event memory partition for a key, and semantic
+  memory's `start` takes the check that ingestion uses to tell whether an
+  episode's partition is live.
 - **Event memory manages its own partitions.** When the deployment configures
   event memory, MemMachine creates one event memory partition for each
   MemMachine partition and deletes it by name. Event memory's own registry and
@@ -398,16 +399,16 @@ That data is therefore deleted after the two retentions, one after the other.
 - **A create request, a get request, and a list report a pending partition as
   pending, and the server sets no time limit on a creation.** A create request
   under a pending partition's name raises `PartitionPendingError`, and a get
-  request and the list return the partition marked as not live. Deciding that a
-  creation was abandoned is left to the caller, who deletes the pending
+  request and the list return the partition marked as not live. Deciding that
+  a creation was abandoned is left to the caller, who deletes the pending
   partition. A get request that reported "does not exist" for a partition that
-  the list includes, that a create request refuses as pending, and that a delete
-  request deletes would contradict the list and both of those requests. Google's
-  AIP-151 asks the same of a resource a long-running operation is creating: it
-  is included in List and Get calls and indicates that it is not usable,
-  generally with a state enum; DynamoDB's `DescribeTable` returns a table being
-  created with the status `CREATING`. A successful get therefore does not mean
-  the project is usable: a caller reads `live`.
+  the list includes, that a create request refuses as pending, and that a
+  delete request deletes would contradict the list and both of those requests.
+  Google's AIP-151 asks the same of a resource a long-running operation is
+  creating: it is included in List and Get calls and indicates that it is not
+  usable, generally with a state enum; DynamoDB's `DescribeTable` returns a
+  table being created with the status `CREATING`. A successful get therefore
+  does not mean the project is usable, so a caller reads `live`.
 - **The stores work on every configured memory, whether or not it is enabled.**
 
 ## Alternatives considered
@@ -429,9 +430,11 @@ That data is therefore deleted after the two retentions, one after the other.
   because a UUID never identifies a second partition. The registry's claim on a
   tombstone spreads purge rounds across processes, and a round is safe to repeat
   or to run beside another round on the same tombstone.
-- **Deleting the record in the delete request**, so that the records alone could
-  serve as the list of partitions. The registry decides every request, listing
-  included, so a record that stays until the purge is never visible.
+- **Deleting the record in the delete request**, so that the records alone
+  could serve as the list of partitions. A request reads a partition's record
+  only after the registry has returned the partition's UUID, and listing reads
+  the registry alone, so a record that stays until the purge is out of reach
+  of every request that resolves the name after the unregistration.
 - **Listing from the records and checking each against the registry.** Every
   record would store its partition's name and organization. Listing would read
   the registry once for each record. A partition whose creation stopped before
@@ -443,9 +446,10 @@ That data is therefore deleted after the two retentions, one after the other.
   runs after the name is free, so it would delete the features that a later
   partition under the same name wrote.
 - **Passing the key to semantic memory as the project.** The project's sets
-  would then be named for the key. The API returns set ids, and they would
-  change every time a partition is created again under the same name. A purge
-  round could not find a partition's sets even then, because a set id embeds the
+  would then be named for the key. The API returns set ids, and those of the
+  project's sets would change every time a partition is created again under
+  the same name. Even then, a purge round could find a partition's sets only
+  by reading the set ids of every organization, because a set id embeds the
   organization as well, and a purge round knows only the partition's UUID.
 - **Keeping the name held through a delete request's semantic step**, so that no
   later partition exists while the step deletes features by name. Each way of
@@ -502,11 +506,11 @@ That data is therefore deleted after the two retentions, one after the other.
 
 ## Consequences
 
-- A request that reads or writes a partition's episodic data or configuration
-  resolves its name in the registry before it calls any component with the
-  partition's key. An add, an update of a partition's configuration, and a
-  creation read the registry again after their writes. Semantic ingestion reads
-  the registry once for each episode it loads.
+- A request that reads or writes an existing partition's episodic data or
+  configuration resolves its name in the registry before it calls any
+  component with the partition's key. An add, an update of a partition's
+  configuration, and a creation read the registry again after their writes.
+  Semantic ingestion reads the registry once for each episode it loads.
 - Listing an organization's partitions reads the registry and no component.
 - A list of partitions and a get request include pending partitions, marked as
   not live.

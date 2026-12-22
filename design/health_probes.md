@@ -58,8 +58,8 @@ A *round* checks each of these stores once
   already be struggling.
 - The body carries no error text: for each store, it has the name, the kind,
   the status (`ok`, `unreachable`, `timeout`), and whether the store is
-  required. The log carries the error, and says whether the store is
-  required.
+  required. The log carries an unreachable store's error, and says whether the
+  store is required.
 - A SQLite database, including one behind a SQLite vector store, is checked
   after the server has opened it, and not before, because connecting
   creates its file.
@@ -125,15 +125,17 @@ equal the required set.
 Every replica uses the same required stores, so when one fails, 503 takes
 every replica out of rotation together. It is still the answer:
 
-- The chart as shipped runs one replica with the `Recreate` strategy. What
-  it gets is a pod kept out of the Service until its required stores answer.
-  Its init containers wait only until PostgreSQL and the long-term memory
-  store accept TCP connections, and `prepare` connects to most stores once.
-  Readiness alone catches a store that `prepare` does not connect to, such
-  as the declarative backend's Neo4j, if it accepts connections without
+- The Helm chart in `deployments/helm`, as shipped, runs one replica with the
+  `Recreate` strategy. What it gets is a pod kept out of the Service until its
+  required stores answer. Its first init containers wait only until PostgreSQL
+  and the long-term memory backend's Neo4j or Qdrant accept TCP connections,
+  and its last init container, `prepare`, connects to most stores once.
+  Readiness alone catches a store that `prepare` does not connect to, such as
+  the declarative backend's Neo4j, if it accepts connections without
   answering, and any store that stops answering while the server runs. While
-  a required store fails, the Service has no endpoint, so requests that would
-  have worked are refused as well (see Limits).
+  the pod is not ready because a required store fails, the Service has no
+  endpoint, so requests that would have worked are refused as well (see
+  Limits).
 - Compose healthchecks, `memmachine-compose.sh`, and any load balancer that
   probes `/api/v2/ready` get a true signal instead of a constant 200.
 
