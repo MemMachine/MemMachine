@@ -167,10 +167,11 @@ that statement's rows in the order its plan reads them. Run at once, each can
 hold a segment the other waits for. Their locks on the partition's row
 conflict, so whichever of the two asks for its lock on that row second waits
 for the other to finish before it locks any segment, and neither depends on
-the other's order. Measured on PostgreSQL 18 in a forced race, a purge of a
-2,000-segment partition against deletions of its segments 100 at a time:
-without the deletion's lock on the partition's row, a purge or a deletion
-failed with a deadlock in 14 of 20 rounds; with it, in none of 20.
+the other's order. Measured on PostgreSQL 18 for #1995 (merged as 1113dd617),
+in a forced race, a purge of a 2,000-segment partition against deletions of
+its segments 100 at a time: without the deletion's lock on the partition's
+row, a purge or a deletion failed with a deadlock in 14 of 20 rounds; with it,
+in none of 20.
 
 A dropped partition has no row to lock. It holds no segments if every write to
 it landed within the retention: the purge rounds drop it only after the
@@ -270,13 +271,13 @@ distributions on PostgreSQL 16 as well. The statement's text is also the same
 for any number of keys, so one prepared statement serves them all.
 
 The exception is a partition that the planner estimates at one row. The
-planner counts rows in whole numbers, so an estimate below one and a half
-is one row, and a scan of the partition's range of any index led by the
-partition UUID is then priced about the same as the lookup. The planner may
-choose the scan, which reads the partition's whole range for each key,
-where the `IN` list reads it once. A statement that names one key outright
-is priced the same way, and each `DELETE` of `delete_segments` is such a
-statement. Measured on PostgreSQL 18.6 under generic plans, with one
+planner counts rows in whole numbers, so an estimate below one and a half is
+one row, and a scan of the partition's range of any index led by the partition
+UUID is then priced about the same as the lookup. The planner may choose the
+scan, which reads the partition's whole range for each key, where the `IN`
+list reads it once. A statement that names one key outright is priced the same
+way, and each `DELETE` of `delete_segments` is such a statement. Measured on
+PostgreSQL 18.6 for #1971 (merged as d241669aa), under generic plans, with one
 10,000-segment partition among 1,000,000 partitions of one segment each (an
 estimate of 1.3 to 1.4 rows per partition):
 

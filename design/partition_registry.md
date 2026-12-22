@@ -951,8 +951,7 @@ differs where a store is remote:
   the confirmation and live after it. Unregistering a partition is one
   transaction, so no read sees a partition partway through its deletion,
   and no third value is needed for one. How to represent further states is
-  left until one is needed, since the boolean locks in nothing that would be
-  hard to change.
+  left until one is needed.
 - **`prepare` creates the registry's tables when missing**, as a store's
   `prepare` creates its own durable resources idempotently; `startup`
   creates nothing.
