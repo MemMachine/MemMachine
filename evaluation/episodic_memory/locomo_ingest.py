@@ -80,7 +80,9 @@ async def main() -> None:
                 blip_caption = message.get("blip_caption")
                 message_text = message["text"]
 
-                await memory.add_memory_episodes(
+                await agent_utils.add_episodes(
+                    resource_manager,
+                    memory,
                     episodes=[
                         Episode(
                             uid=str(uuid4()),

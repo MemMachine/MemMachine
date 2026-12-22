@@ -138,7 +138,7 @@ async def beam_ingest(
     # Ingest all episodes at once
     if episodes:
         t = time.perf_counter()
-        await memory.add_memory_episodes(episodes=episodes)
+        await agent_utils.add_episodes(resource_manager, memory, episodes)
         elapsed = time.perf_counter() - t
         print(
             f"Ingested {total_messages} messages from {total_batches} batches in {elapsed:.3f}s"
