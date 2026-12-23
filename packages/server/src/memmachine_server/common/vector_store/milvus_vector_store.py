@@ -87,8 +87,8 @@ _DECLARED_DATA_TYPES: dict[type[PropertyValue], DataType] = {
     datetime: DataType.TIMESTAMPTZ,
 }
 
-# HNSW_SQ with explicit parameters, so every server builds the same index
-# whatever its version or AUTOINDEX configuration; partition-key isolation
+# HNSW_SQ with explicit parameters, so the index does not depend on the
+# server's version or its `autoIndex.params.build`; partition-key isolation
 # needs the HNSW family. refine gives refine_k FP16 vectors to rescore
 # against.
 _VECTOR_INDEX_TYPE = "HNSW_SQ"

@@ -1,16 +1,17 @@
 # Storage preparation
 
 Every store's durable resources (SQL tables, native vector collections and
-their indexes, graph schemas) are created by one setup step,
-`memmachine-server prepare`, run before servers start. A serving process
-creates none of them. This document records how that step is built and what
-it covers.
+their indexes, graph schemas) are created by one setup step, `memmachine-server
+prepare`, run before servers start. A serving process creates no schema. What a
+request creates for a partition, session, or set is data-plane work (see [What
+`prepare` covers](#what-prepare-covers)). This document records how that step
+is built and what it covers.
 
 ## The setup step
 
-`memmachine-server prepare` loads the configuration the way the server does,
-calls `prepare` on every store the configuration names, and exits. It is
-the same executable as the server and runs from the same image, so the setup
+`memmachine-server prepare` loads the configuration as the server loads it,
+prepares every store a server can open under that configuration, and exits. It
+is the same executable as the server and runs from the same image, so the setup
 step and the servers share one code version and one configuration.
 A relative SQLite path resolves against the configuration file's directory,
 so every process loading the file opens the same database wherever it was
@@ -26,10 +27,14 @@ The setup step relies on assumptions a serving process cannot make:
 - **It may hold privileges servers do not need**, such as creating a
   PostgreSQL extension.
 
-The operator runs it before servers first start and after every configuration
-change that names a store or embedder no earlier run covered. Such changes
-are made in the configuration file with servers stopped, never through a
-running server's configuration API, and an embedder's model never changes
+The operator runs it before servers start on any store that it has not
+prepared: before they first start, and after a configuration change that names
+another store. A new embedder needs a vector store that holds nothing yet. The
+store's collection has a fixed name, so that means another database server or
+another database, or dropping the collection, and not only a new id in the
+configuration for the same server or database. The operator changes a store or
+embedder in the configuration file with servers stopped, never through a
+running server's configuration API, and never changes an embedder's model
 under an existing name.
 
 ## The store contract
@@ -47,19 +52,8 @@ collection or replaying a SQLite vector store's pending operations.
 
 ## What `prepare` covers
 
-Every store a server can open under the configuration:
+Every store a server can open under the configuration, whether or not the
+configuration enables the memory that uses it.
 
-- the session data manager and SQL lease lock on the session database, and
-  the episode store;
-- event memory's segment store, vector store, and partition registry, the
-  deployment's, when it configures event memory;
-- every NebulaGraph graph store (a Neo4j graph store creates its indexes as
-  its labels grow);
-- semantic memory's storage and config store, each when configured, whether
-  or not semantic memory is enabled; for the vector store backend, that is
-  its vector store, its partition registry, and its one partition.
-
-Some creation stays on the request path, as data-plane work rather than
-schema: a SQLite vector store's tables for each partition, Neo4j and
-NebulaGraph indexes and types for each session, and Neo4j semantic memory's
-index for each set.
+Structures for a partition, session, or set that a request creates stay on
+the request path, as data-plane work rather than schema.

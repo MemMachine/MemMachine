@@ -501,7 +501,8 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
             )
             .order_by(PurgeQueueRow.enqueued_at)
             .limit(1)
-            # SQLite drops this; there the claim's write serializes claims.
+            # SQLAlchemy omits this on SQLite, where the claim's write serializes
+            # claims.
             .with_for_update(skip_locked=True)
             .scalar_subquery()
         )
