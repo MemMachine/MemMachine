@@ -10,34 +10,34 @@ from uuid import UUID
 
 # The longest partition namespace and partition name a registry holds, in
 # bytes.
-_PARTITION_NAMESPACE_MAX_BYTES = 32
-_PARTITION_NAME_MAX_BYTES = 255
+PARTITION_NAMESPACE_MAX_BYTES = 32
+PARTITION_NAME_MAX_BYTES = 255
 
 
 def validate_partition_namespace(partition_namespace: str) -> None:
-    """Raise ValueError unless the namespace is non-empty, at most `_PARTITION_NAMESPACE_MAX_BYTES` bytes, and free of NUL."""
+    """Raise ValueError unless the namespace is non-empty, at most `PARTITION_NAMESPACE_MAX_BYTES` bytes, and free of NUL."""
     if (
         not partition_namespace
         or "\x00" in partition_namespace
-        or len(partition_namespace.encode()) > _PARTITION_NAMESPACE_MAX_BYTES
+        or len(partition_namespace.encode()) > PARTITION_NAMESPACE_MAX_BYTES
     ):
         raise ValueError(
             f"Partition namespace {partition_namespace!r} must be non-empty, at "
-            f"most {_PARTITION_NAMESPACE_MAX_BYTES} bytes, and free of NUL "
+            f"most {PARTITION_NAMESPACE_MAX_BYTES} bytes, and free of NUL "
             "characters"
         )
 
 
 def validate_partition_name(partition_name: str) -> None:
-    """Raise ValueError unless the partition name is non-empty, at most `_PARTITION_NAME_MAX_BYTES` bytes, and free of NUL."""
+    """Raise ValueError unless the partition name is non-empty, at most `PARTITION_NAME_MAX_BYTES` bytes, and free of NUL."""
     if (
         not partition_name
         or "\x00" in partition_name
-        or len(partition_name.encode()) > _PARTITION_NAME_MAX_BYTES
+        or len(partition_name.encode()) > PARTITION_NAME_MAX_BYTES
     ):
         raise ValueError(
             f"Partition name {partition_name!r} must be non-empty, at most "
-            f"{_PARTITION_NAME_MAX_BYTES} bytes, and free of NUL characters"
+            f"{PARTITION_NAME_MAX_BYTES} bytes, and free of NUL characters"
         )
 
 
