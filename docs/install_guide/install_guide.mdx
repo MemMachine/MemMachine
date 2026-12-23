@@ -356,6 +356,14 @@ memmachine-server prepare
 
 Upgrading databases from a release before `memmachine-server prepare` existed is not supported: start from new databases.
 
+A database that an earlier version of `memmachine-server prepare` set up may have a `short_term_memory_data` table, which MemMachine no longer uses. Stop every server that runs the earlier version, then drop the table from the database that `session_manager.database` names:
+
+```sql
+DROP TABLE IF EXISTS short_term_memory_data;
+```
+
+While the table exists, purging a deleted project that has a row in it fails.
+
 Now you can start the MemMachine server:
 
 ```
