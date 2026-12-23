@@ -1,7 +1,7 @@
 import pytest
+from pydantic import SecretStr
 
-pytest.importorskip("cohere", reason="needs the cohere extra")
-
+from memmachine_server.common.configuration.reranker_conf import CohereRerankerConf
 from memmachine_server.common.reranker.cohere_reranker import (
     CohereReranker,
     CohereRerankerParams,
@@ -11,10 +11,13 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-def reranker(cohere_client):
+def reranker(cohere_client, cohere_integration_config):
+    api_key = SecretStr(cohere_integration_config["api_key"])
     return CohereReranker(
         CohereRerankerParams(
             client=cohere_client,
+            url=CohereRerankerConf(cohere_key=api_key).rerank_url,
+            api_key=api_key,
             model="rerank-english-v3.0",
         )
     )

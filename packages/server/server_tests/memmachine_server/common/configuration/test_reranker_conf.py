@@ -5,6 +5,7 @@ import pytest
 import yaml
 from pydantic import SecretStr, ValidationError
 
+from memmachine_server.common.configuration import ResourcesConf
 from memmachine_server.common.configuration.reranker_conf import (
     AmazonBedrockRerankerConf,
     BM25RerankerConf,
@@ -215,6 +216,12 @@ EMPTY_VARIABLE = "MEMMACHINE_RERANKER_CONF_TEST_EMPTY"
 UNSET_VARIABLE = "MEMMACHINE_RERANKER_CONF_TEST_UNSET"
 
 
+@pytest.fixture(autouse=True)
+def without_co_api_url(monkeypatch):
+    # With it set, a Cohere reranker without a base_url doesn't load.
+    monkeypatch.delenv("CO_API_URL", raising=False)
+
+
 @pytest.fixture
 def key_environment(monkeypatch):
     monkeypatch.setenv(KEY_VARIABLE, "key-from-env")
@@ -236,13 +243,141 @@ def key_environment(monkeypatch):
     ],
 )
 def test_cohere_key_resolves_environment_variables(key_environment, written, expected):
-    conf = CohereRerankerConf(cohere_key=SecretStr(written))
+    conf = CohereRerankerConf(
+        cohere_key=SecretStr(written), base_url="http://localhost:8000"
+    )
     assert conf.cohere_key == SecretStr(expected)
 
 
-def test_cohere_key_accepts_null():
-    conf = CohereRerankerConf(cohere_key=None)
+@pytest.mark.parametrize("config", [{}, {"cohere_key": None}])
+@pytest.mark.parametrize(
+    "base_url", ["http://localhost:8000", "https://api.notcohere.com"]
+)
+def test_cohere_key_can_be_left_out_for_another_server(base_url, config):
+    conf = CohereRerankerConf(base_url=base_url, **config)
     assert conf.cohere_key is None
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {},
+        {"cohere_key": None},
+        {"cohere_key": ""},
+        {"cohere_key": f"${{{EMPTY_VARIABLE}}}"},
+        {"base_url": "https://api.cohere.com"},
+        {"base_url": "https://api.cohere.ai/", "cohere_key": ""},
+    ],
+)
+def test_cohere_key_is_required_for_cohere_api(key_environment, monkeypatch, config):
+    # Neither variable is read for an unset cohere_key.
+    monkeypatch.setenv("CO_API_KEY", "key-from-co-api-key")
+    monkeypatch.setenv("COHERE_API_KEY", "key-from-cohere-api-key")
+
+    # Loaded as the server loads the config file.
+    with pytest.raises(ValidationError, match="cohere_key is needed for Cohere's API"):
+        ResourcesConf.model_validate(
+            {
+                "rerankers": {
+                    "cohere_reranker_id": {"provider": "cohere", "config": config}
+                }
+            }
+        )
+
+
+@pytest.mark.parametrize("config", [{}, {"base_url": None}])
+def test_co_api_url_without_a_base_url_is_refused_unrepeated(monkeypatch, config):
+    monkeypatch.setenv("CO_API_URL", "http://user:SECRET-password@localhost:8000")
+
+    # Loaded as the server loads the config file, whose errors show inputs.
+    with pytest.raises(
+        ValidationError, match="the CO_API_URL environment variable is set"
+    ) as exc_info:
+        ResourcesConf.model_validate(
+            {
+                "rerankers": {
+                    "cohere_reranker_id": {
+                        "provider": "cohere",
+                        "config": {"cohere_key": "SECRET-key", **config},
+                    }
+                }
+            }
+        )
+
+    assert "SECRET" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "cohere_key",
+    [
+        "SECRET-key\n",
+        "SECRET-key\r\n",
+        " SECRET-key",
+        "SECRET-key ",
+        "SECRET-\tkey",
+        "SECRET-\x00key",
+        "SECRET-k\u00e9y",
+    ],
+)
+def test_malformed_cohere_key_is_refused_unrepeated(cohere_key):
+    # Loaded as the server loads the config file, whose errors show inputs.
+    with pytest.raises(ValidationError) as exc_info:
+        ResourcesConf.model_validate(
+            {
+                "rerankers": {
+                    "cohere_reranker_id": {
+                        "provider": "cohere",
+                        "config": {"cohere_key": cohere_key},
+                    }
+                }
+            }
+        )
+
+    assert "cohere_key must be printable ASCII" in str(exc_info.value)
+    assert "SECRET" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize("key_first", [True, False])
+def test_cohere_base_url_error_does_not_repeat_the_key(key_first):
+    cohere_key = "SECRET-0123456789-abcdefghijklmnopqrstu"
+    config = (
+        {"cohere_key": cohere_key, "base_url": "ftp://localhost:8000"}
+        if key_first
+        else {"base_url": "ftp://localhost:8000", "cohere_key": cohere_key}
+    )
+
+    # Loaded as the server loads the config file, whose errors show inputs.
+    with pytest.raises(ValidationError) as exc_info:
+        ResourcesConf.model_validate(
+            {
+                "rerankers": {
+                    "cohere_reranker_id": {"provider": "cohere", "config": config}
+                }
+            }
+        )
+
+    assert "base_url must be an http or https URL" in str(exc_info.value)
+    assert not any(
+        cohere_key[start : start + 4] in str(exc_info.value)
+        for start in range(len(cohere_key) - 3)
+    )
+
+
+def test_cohere_key_from_environment_is_checked(monkeypatch):
+    monkeypatch.setenv("MEMMACHINE_RERANKER_CONF_TEST_KEY", "SECRET-key\n")
+
+    with pytest.raises(ValidationError) as exc_info:
+        CohereRerankerConf(cohere_key="$MEMMACHINE_RERANKER_CONF_TEST_KEY")
+
+    assert "cohere_key must be printable ASCII" in str(exc_info.value)
+    assert "SECRET" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize("cohere_key", ["", "EMPTY", "co-key with inner spaces"])
+def test_cohere_key_that_an_http_header_can_carry_is_kept(cohere_key):
+    conf = CohereRerankerConf(cohere_key=cohere_key, base_url="http://localhost:8000")
+    assert conf.cohere_key is not None
+    assert conf.cohere_key.get_secret_value() == cohere_key
 
 
 @pytest.mark.parametrize(
@@ -344,13 +479,163 @@ def test_invalid_cohere_base_url():
         )
 
 
+@pytest.mark.parametrize(
+    ("base_url", "rerank_path", "expected_url"),
+    [
+        (None, "/v2/rerank", "https://api.cohere.com/v2/rerank"),
+        ("http://localhost:8000", "/v2/rerank", "http://localhost:8000/v2/rerank"),
+        ("http://localhost:8000/", "/v1/rerank", "http://localhost:8000/v1/rerank"),
+        (
+            "https://api.assetfeed.com",
+            "/api/v1/models/rerank",
+            "https://api.assetfeed.com/api/v1/models/rerank",
+        ),
+        # A path in base_url is kept.
+        ("http://gateway/cohere", "/v2/rerank", "http://gateway/cohere/v2/rerank"),
+        ("http://gateway/cohere/", "/", "http://gateway/cohere/"),
+        # The lowest and highest ports, and an IPv6 host, load.
+        ("http://localhost:1", "/v2/rerank", "http://localhost:1/v2/rerank"),
+        ("http://localhost:65535", "/v2/rerank", "http://localhost:65535/v2/rerank"),
+        ("http://[::1]:8000", "/v2/rerank", "http://[::1]:8000/v2/rerank"),
+        # /v1 is refused only on Cohere's own hosts.
+        ("http://localhost:8000/v1", "/rerank", "http://localhost:8000/v1/rerank"),
+        (
+            "https://api.notcohere.com/v1",
+            "/v2/rerank",
+            "https://api.notcohere.com/v1/v2/rerank",
+        ),
+    ],
+)
+def test_cohere_rerank_url_joins_base_url_and_rerank_path(
+    base_url, rerank_path, expected_url
+):
+    conf = CohereRerankerConf(
+        cohere_key=SecretStr("test-cohere-key"),
+        base_url=base_url,
+        rerank_path=rerank_path,
+    )
+    assert conf.rerank_url == expected_url
+
+
+@pytest.mark.parametrize(
+    "rerank_path",
+    [
+        "v2/rerank",
+        "",
+        "//other-host/v2/rerank",
+        "https://other-host/v2/rerank",
+        "/v2/rerank?api_key=secret",
+        "/v2/rerank?",
+        "/v2/rerank#results",
+        "/v2/rerank ",
+        "/v2/re rank",
+        "/v2/rerank\n",
+        "/v2/rerank\t",
+        "/v2/rerank\x00",
+    ],
+)
+def test_cohere_rerank_path_must_be_a_path(rerank_path):
+    with pytest.raises(ValidationError, match="rerank_path must start with a single /"):
+        CohereRerankerConf(rerank_path=rerank_path)
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "ftp://localhost:8000",
+        "http://localhost:8000/?api_key=secret",
+        "http://localhost:8000/?",
+        "http://localhost:8000/#results",
+        "http://localhost:port",
+        " http://localhost:8000",
+        "http://localhost:8000 ",
+        "http://local host:8000",
+        "http://localhost:8000\n",
+        "http://localhost:0",
+        "http://localhost:65536",
+        "http://:8000",
+    ],
+)
+def test_cohere_base_url_must_be_an_http_url_that_httpx_can_send(base_url):
+    with pytest.raises(
+        ValidationError, match="base_url must be an http or https URL with a host"
+    ):
+        CohereRerankerConf(base_url=base_url)
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "https://api.cohere.com/v1",
+        "https://api.cohere.com/v1/",
+        "https://api.cohere.ai/v1",
+        "https://cohere.com/v1",
+        "https://API.Cohere.com/v1",
+        "https://api.cohere.com./v1",
+        "https://api.cohere.com/v1/rerank-proxy",
+    ],
+)
+def test_cohere_base_url_with_v1_on_cohere_api_is_refused(base_url):
+    with pytest.raises(ValidationError, match="drop /v1"):
+        CohereRerankerConf(cohere_key=SecretStr("test-cohere-key"), base_url=base_url)
+
+
+@pytest.mark.parametrize(
+    "field_name", ["request_timeout_seconds", "max_retry_interval_seconds"]
+)
+@pytest.mark.parametrize("value", [0, -1])
+def test_cohere_seconds_must_be_positive(field_name, value):
+    with pytest.raises(ValidationError, match="greater than 0"):
+        CohereRerankerConf(**{field_name: value})
+
+
+@pytest.mark.parametrize(
+    "field_name", ["request_timeout_seconds", "max_retry_interval_seconds"]
+)
+def test_cohere_seconds_must_be_whole(field_name):
+    with pytest.raises(ValidationError, match="fractional part"):
+        CohereRerankerConf.model_validate({field_name: 2.5})
+
+
+@pytest.mark.parametrize("cohere_key", [None, "test-cohere-key"])
+def test_cohere_reranker_conf_survives_save_and_reload(cohere_key):
+    conf = RerankersConf.parse(
+        {
+            "rerankers": {
+                "cohere_reranker_id": {
+                    "provider": "cohere",
+                    "config": {
+                        "cohere_key": cohere_key,
+                        "base_url": "https://api.assetfeed.com",
+                        "rerank_path": "/api/v1/models/rerank",
+                        "request_timeout_seconds": 10,
+                        "max_retry_interval_seconds": 5,
+                    },
+                }
+            }
+        }
+    )
+
+    reloaded = RerankersConf.parse(yaml.safe_load(conf.to_yaml()))
+
+    assert reloaded.cohere == conf.cohere
+    reloaded_conf = reloaded.cohere["cohere_reranker_id"]
+    assert reloaded_conf.rerank_url == "https://api.assetfeed.com/api/v1/models/rerank"
+    assert reloaded_conf.request_timeout_seconds == 10
+    assert reloaded_conf.max_retry_interval_seconds == 5
+
+
 def test_cohere_reranker_conf_prompt_defaults(cohere_reranker_conf):
     conf = CohereRerankerConf(**cohere_reranker_conf["config"])
     assert conf.additional_body_parameters == {}
     assert conf.query_template is None
     assert conf.document_template is None
-    # A config without a prompt serializes as before.
-    assert conf.to_yaml_dict() == cohere_reranker_conf["config"]
+    # A config without a prompt serializes no prompt fields.
+    assert conf.to_yaml_dict() == cohere_reranker_conf["config"] | {
+        "rerank_path": "/v2/rerank",
+        "request_timeout_seconds": 30,
+        "max_retry_interval_seconds": 60,
+    }
 
 
 def test_cohere_reranker_conf_with_prompt():

@@ -26,7 +26,7 @@ _REQUIRES = [
     'asyncpg>=0.31.0; extra == "postgres"',
     'pgvector>=0.4.2; extra == "pgvector"',
     'memmachine-server[postgres]; extra == "pgvector"',
-    'cohere>=5.20.0; extra == "cohere"',
+    'qdrant-client>=1.17.0; extra == "qdrant"',
 ]
 
 
@@ -106,10 +106,12 @@ def test_missing_module_without_package_metadata_is_reraised_unchanged(
         raise metadata.PackageNotFoundError(distribution_name)
 
     monkeypatch.setattr(optional_dependencies.metadata, "requires", requires)
-    original = ModuleNotFoundError("No module named 'cohere'", name="cohere")
+    original = ModuleNotFoundError(
+        "No module named 'qdrant_client'", name="qdrant_client"
+    )
     with (
         pytest.raises(ModuleNotFoundError) as exc_info,
-        requires_extra("cohere", "Cohere reranker 'c'"),
+        requires_extra("qdrant", "Qdrant vector store 'q'"),
     ):
         raise original
 
@@ -119,7 +121,7 @@ def test_missing_module_without_package_metadata_is_reraised_unchanged(
 def test_other_errors_pass_through(installed: set[str]):
     with (
         pytest.raises(ValueError, match="boom"),
-        requires_extra("cohere", "Cohere reranker 'c'"),
+        requires_extra("qdrant", "Qdrant vector store 'q'"),
     ):
         raise ValueError("boom")
 

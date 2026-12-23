@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
+import logging
 import re
 from collections.abc import Callable
 from typing import Protocol, runtime_checkable
 
+import httpx
 from pydantic import InstanceOf, SecretStr
 
 from memmachine_server.common.configuration.reranker_conf import RerankersConf
@@ -15,6 +18,8 @@ from memmachine_server.common.errors import InvalidRerankerError
 from memmachine_server.common.optional_dependencies import requires_extra
 from memmachine_server.common.reranker import Reranker
 from memmachine_server.common.resource_manager.base_manager import BaseResourceManager
+
+logger = logging.getLogger(__name__)
 
 
 @runtime_checkable
@@ -40,6 +45,7 @@ class RerankerManager(BaseResourceManager[Reranker]):
         self._embedder_factory: EmbedderFactory = embedder_factory
         # Alias for backward compatibility
         self._rerankers = self._resources
+        self._http_clients: dict[str, httpx.AsyncClient] = {}
 
     @property
     def _resource_type_name(self) -> str:
@@ -153,29 +159,35 @@ class RerankerManager(BaseResourceManager[Reranker]):
         return self._rerankers[name]
 
     async def _build_cohere_reranker(self, name: str) -> Reranker:
-        with requires_extra("cohere", f"Cohere reranker '{name}'"):
-            from cohere import AsyncClientV2
-
-            from memmachine_server.common.reranker.cohere_reranker import (
-                CohereReranker,
-                CohereRerankerParams,
-            )
+        from memmachine_server.common.reranker.cohere_reranker import (
+            CohereReranker,
+            CohereRerankerParams,
+        )
 
         conf = self.conf.cohere[name]
 
-        cohere_api_key = conf.cohere_key.get_secret_value() if conf.cohere_key else None
-        if conf.base_url is not None:
-            client = AsyncClientV2(api_key=cohere_api_key, base_url=conf.base_url)
-        else:
-            client = AsyncClientV2(api_key=cohere_api_key)
-        params = CohereRerankerParams(
-            client=client,
-            model=conf.model,
-            additional_body_parameters=conf.additional_body_parameters,
-            query_template=conf.query_template,
-            document_template=conf.document_template,
+        client = httpx.AsyncClient(
+            timeout=conf.request_timeout_seconds, follow_redirects=True
         )
-        self._rerankers[name] = CohereReranker(params)
+        try:
+            reranker = CohereReranker(
+                CohereRerankerParams(
+                    client=client,
+                    url=conf.rerank_url,
+                    api_key=conf.cohere_key,
+                    request_timeout_seconds=conf.request_timeout_seconds,
+                    max_retry_interval_seconds=conf.max_retry_interval_seconds,
+                    model=conf.model,
+                    additional_body_parameters=conf.additional_body_parameters,
+                    query_template=conf.query_template,
+                    document_template=conf.document_template,
+                )
+            )
+        except Exception:
+            await client.aclose()
+            raise
+        self._http_clients[name] = client
+        self._rerankers[name] = reranker
         return self._rerankers[name]
 
     async def _build_cross_encoder_reranker(self, name: str) -> Reranker:
@@ -301,3 +313,25 @@ class RerankerManager(BaseResourceManager[Reranker]):
         params = RRFHybridRerankerParams(rerankers=rerankers, k=conf.k)
         self._rerankers[name] = RRFHybridReranker(params)
         return self._rerankers[name]
+
+    async def close(self) -> None:
+        """Close the HTTP clients of the rerankers built here, and forget the rerankers."""
+        async with self._lock:
+            http_clients = list(self._http_clients.items())
+            self._http_clients.clear()
+            self._rerankers.clear()
+            self._build_errors.clear()
+            self._resource_locks.clear()
+            await asyncio.gather(
+                *(
+                    self._close_http_client(name, client)
+                    for name, client in http_clients
+                )
+            )
+
+    @staticmethod
+    async def _close_http_client(name: str, client: httpx.AsyncClient) -> None:
+        try:
+            await client.aclose()
+        except Exception as ex:
+            logger.warning("Error closing HTTP client of reranker '%s': %s", name, ex)

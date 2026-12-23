@@ -535,7 +535,7 @@ session_manager:
 |---|---|
 | `amazon-bedrock` | AWS Bedrock reranker |
 | `bm25` | Local BM25 reranker, no external service needed |
-| `cohere` | Cohere reranker (requires `cohere_key`) |
+| `cohere` | Cohere reranker (requires `cohere_key` for Cohere's own API) |
 | `rrf-hybrid` | Reciprocal Rank Fusion combining multiple rerankers |
 
 ---

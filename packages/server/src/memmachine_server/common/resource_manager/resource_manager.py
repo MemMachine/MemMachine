@@ -187,6 +187,7 @@ class ResourceManagerImpl:
         tasks.extend(segment_store.shutdown() for segment_store in segment_stores)
 
         tasks.append(self._database_manager.close())
+        tasks.append(self._reranker_manager.close())
 
         await asyncio.gather(*tasks)
 

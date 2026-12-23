@@ -669,3 +669,18 @@ async def test_purge_task_does_not_pin_the_manager(invalid_configure, monkeypatc
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+@pytest.mark.asyncio
+async def test_close_closes_the_reranker_manager(invalid_resource_manager, monkeypatch):
+    close_reranker_manager = AsyncMock()
+    monkeypatch.setattr(
+        invalid_resource_manager._database_manager, "close", AsyncMock()
+    )
+    monkeypatch.setattr(
+        invalid_resource_manager._reranker_manager, "close", close_reranker_manager
+    )
+
+    await invalid_resource_manager.close()
+
+    close_reranker_manager.assert_awaited_once_with()

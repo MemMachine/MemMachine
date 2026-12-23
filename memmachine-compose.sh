@@ -1030,10 +1030,13 @@ configure_reranker() {
         COHERE)
             print_prompt
             read -p "Would you like to set your Cohere API key? (y/N) " reply
+            local cohere_key=""
             if [[ $reply =~ ^[Yy]$ ]]; then
                 print_prompt
                 read -sp "Enter your Cohere API key: " cohere_key
                 echo
+            fi
+            if [ -n "$cohere_key" ]; then
                 safe_sed_inplace "s|cohere_key: <COHERE_API_KEY>|cohere_key: $cohere_key|g" configuration.yml
                 print_success "Set Cohere API key in configuration.yml"
             else
