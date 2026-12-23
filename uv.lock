@@ -2380,6 +2380,7 @@ postgres = [
 ]
 qdrant = [
     { name = "grpcio" },
+    { name = "httpx" },
     { name = "qdrant-client" },
 ]
 sqlite-vec = [
@@ -2401,6 +2402,7 @@ requires-dist = [
     { name = "grpcio", marker = "extra == 'qdrant'", specifier = ">=1.59.0" },
     { name = "hnswlib", marker = "extra == 'hnswlib'", specifier = ">=0.8.0" },
     { name = "httpx", marker = "extra == 'cohere'", specifier = ">=0.25.1" },
+    { name = "httpx", marker = "extra == 'qdrant'", specifier = ">=0.25.1" },
     { name = "instructor", extras = ["bedrock"], marker = "extra == 'bedrock'", specifier = ">=1.12.0" },
     { name = "json-repair", specifier = ">=0.54" },
     { name = "langchain-aws", marker = "extra == 'bedrock'", specifier = ">=0.2.33" },

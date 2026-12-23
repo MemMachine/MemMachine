@@ -689,6 +689,7 @@ class DatabaseManager:
             # Import at use site (not at module level) to make qdrant-client
             # an optional dependency — only required if Qdrant is actually used.
             with requires_extra("qdrant", f"Qdrant database '{name}'"):
+                import httpx
                 from qdrant_client import AsyncQdrantClient
 
             client_kwargs: dict[str, Any] = {
@@ -699,10 +700,28 @@ class DatabaseManager:
                 "https": conf.https,
                 "timeout": conf.request_timeout_seconds,
             }
+            if conf.host not in ("localhost", "127.0.0.1"):
+                # Qdrant closes idle keep-alive connections about 4.5-5 s
+                # after a response by default (its 5 s timer starts from a
+                # clock it refreshes every 0.5 s), while httpx keeps them for
+                # 5 s, so a pooled connection can already be dead when reused
+                # (httpx.ReadError -> HTTP 500). Expire pooled connections
+                # earlier, keeping qdrant-client's default pool caps (a bare
+                # Limits(keepalive_expiry=...) would make them unlimited) or
+                # applying pool_size directly since qdrant-client rejects
+                # limits and pool_size together. qdrant-client already
+                # disables keep-alive for localhost.
+                max_connections = conf.pool_size if conf.pool_size is not None else 100
+                max_keepalive = conf.pool_size if conf.pool_size is not None else 20
+                client_kwargs["limits"] = httpx.Limits(
+                    max_connections=max_connections,
+                    max_keepalive_connections=max_keepalive,
+                    keepalive_expiry=4.0,
+                )
+            elif conf.pool_size is not None:
+                client_kwargs["pool_size"] = conf.pool_size
             if conf.api_key.get_secret_value():
                 client_kwargs["api_key"] = conf.api_key.get_secret_value()
-            if conf.pool_size is not None:
-                client_kwargs["pool_size"] = conf.pool_size
 
             client = AsyncQdrantClient(**client_kwargs)
 
