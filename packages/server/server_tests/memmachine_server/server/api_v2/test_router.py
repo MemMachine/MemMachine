@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
@@ -9,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from memmachine_common.api.spec import ContentType, Episode, SearchResult
 
+import memmachine_server
 from memmachine_server.common.configuration import Configuration
 from memmachine_server.common.configuration.database_conf import (
     DatabasesConf,
@@ -121,7 +123,7 @@ def test_create_project(client, mock_memmachine):
     assert response.status_code == 500
     response_detail = response.json()["detail"]
     assert "mock config error" in response_detail["internal_error"]
-    assert "Traceback (most recent call last)" in response_detail["trace"]
+    assert response_detail["trace"] == ""
 
     mock_memmachine.create_session.reset_mock()
     mock_memmachine.create_session.side_effect = SessionAlreadyExistsError(
@@ -1286,44 +1288,76 @@ def test_rest_error():
     assert err.payload is not None
     assert err.payload.exception == "RuntimeError"
     assert err.payload.internal_error == "for test"
-    assert err.payload.trace == "RuntimeError: for test"
+    assert err.payload.trace == ""
 
 
-def test_rest_error_value_error_trace_depends_on_status():
-    """A ValueError answered with a 4xx is the caller's invalid argument and
-    carries no trace; one answered with a 5xx keeps it."""
-    client_error = RestError(422, "invalid argument", ValueError("bad filter"))
-    assert client_error.payload is not None
-    assert client_error.payload.exception == "ValueError"
-    assert client_error.payload.internal_error == "bad filter"
-    assert client_error.payload.trace == ""
-
-    server_error = RestError(500, "failed", ValueError("bad state"))
-    assert server_error.payload is not None
-    assert server_error.payload.trace == "ValueError: bad state"
-
-
-def test_rest_error_logs_trace_left_out_of_answer(caplog):
-    """A ValueError answered with a 4xx keeps its trace in the server's log,
-    so one raised by a server bug can still be traced; one answered with a
-    5xx already logs its trace in the payload."""
-    cause = ValueError("bad filter")
-    with pytest.raises(ValueError, match="bad filter"):
+@pytest.mark.parametrize("code", [404, 422, 500])
+@pytest.mark.parametrize("error_type", [ValueError, SessionNotFoundError, RuntimeError])
+def test_rest_error_logs_the_traceback_it_leaves_out(caplog, code, error_type):
+    cause = error_type("for test")
+    with pytest.raises(error_type):
         raise cause
     logger_name = "memmachine_server.server.api_v2.exceptions"
     with caplog.at_level(logging.WARNING, logger=logger_name):
-        client_error = RestError(422, "invalid argument", cause)
-        RestError(500, "failed", ValueError("bad state"))
+        err = RestError(code, "sample", cause)
 
-    assert client_error.payload is not None
-    assert client_error.payload.trace == ""
-    client_record, server_record = [
-        record for record in caplog.records if record.name == logger_name
-    ]
-    assert client_record.exc_info is not None
-    assert client_record.exc_info[1] is cause
-    assert "Traceback" in caplog.text
-    assert server_record.exc_info is None
+    assert err.payload is not None
+    assert err.payload.trace == ""
+    [record] = [record for record in caplog.records if record.name == logger_name]
+    assert record.exc_info is not None
+    assert record.exc_info[1] is cause
+
+
+def _shows_server_source_path(detail: dict[str, str | int]) -> bool:
+    source = str(Path(memmachine_server.__file__).parent)
+    return any(source in str(value) for value in detail.values())
+
+
+@pytest.mark.parametrize("include_traceback", [False, True])
+@pytest.mark.parametrize(
+    ("error", "status_code"),
+    [
+        (ResourceNotFoundError("for test"), 404),
+        (ValueError("for test"), 422),
+        (RuntimeError("for test"), 500),
+    ],
+)
+def test_error_response_has_a_traceback_only_if_the_app_includes_it(
+    client, mock_memmachine, error, status_code, include_traceback
+):
+    client.app.state.include_traceback_in_errors = include_traceback
+    mock_memmachine.delete_features.side_effect = error
+
+    response = client.post(
+        "/api/v2/memories/semantic/delete",
+        json={"org_id": "org", "project_id": "proj", "semantic_id": "1"},
+    )
+
+    assert response.status_code == status_code
+    detail = response.json()["detail"]
+    assert detail["exception"] == type(error).__name__
+    assert ("Traceback (most recent call last)" in detail["trace"]) is include_traceback
+    assert (detail["trace"] == "") is not include_traceback
+    assert _shows_server_source_path(detail) is include_traceback
+
+
+@pytest.mark.parametrize("include_traceback", [False, True])
+def test_invalid_request_has_a_traceback_only_if_the_app_includes_it(
+    client, include_traceback
+):
+    client.app.state.include_traceback_in_errors = include_traceback
+
+    response = client.post("/api/v2/projects", json={"org_id": 1})
+
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["exception"] == "RequestValidationError"
+    assert detail["message"].startswith("Invalid request payload")
+    assert "org_id" in detail["internal_error"]
+    assert "project_id" in detail["internal_error"]
+    assert ("Traceback (most recent call last)" in detail["trace"]) is include_traceback
+    assert (detail["trace"] == "") is not include_traceback
+    assert _shows_server_source_path(detail) is include_traceback
 
 
 def test_rest_error_without_exception():

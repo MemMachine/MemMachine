@@ -23,9 +23,10 @@ from typing import Any, cast
 import uvicorn
 from dotenv import load_dotenv
 from fastapi import FastAPI
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import Response
 from starlette.types import ExceptionHandler, Lifespan
 
 from memmachine_server.common.api.version import get_version
@@ -69,7 +70,9 @@ class MemMachineAPI(FastAPI):
         self._configure()
 
     def _configure(self) -> None:
-        """Configure the exception handler and routers."""
+        """Configure the exception handlers and routers."""
+        self.state.include_traceback_in_errors = False
+        self.add_exception_handler(RestError, self._rest_error_handler)
         self.add_exception_handler(
             RequestValidationError,
             self._validation_error_handler_factory(422),
@@ -78,19 +81,23 @@ class MemMachineAPI(FastAPI):
         load_v2_api_router(self, with_config_api=self._with_config_api)
 
     @staticmethod
-    def _validation_error_handler_factory(error_code: int) -> ExceptionHandler:
+    async def _rest_error_handler(request: Request, exc: Exception) -> Response:
+        """Answer a RestError, with its traceback if the app's state says so."""
+        err = cast(RestError, exc)
+        if request.app.state.include_traceback_in_errors:
+            err.include_traceback()
+        return await http_exception_handler(request, err)
+
+    def _validation_error_handler_factory(self, error_code: int) -> ExceptionHandler:
         """Create an error handler factory for the validation error."""
 
-        async def handler(_: Request, exc: Exception) -> JSONResponse:
+        async def handler(request: Request, exc: Exception) -> Response:
             err = RestError(
                 code=error_code,
                 message="Invalid request payload",
                 ex=cast(RequestValidationError, exc),
             )
-            content = None
-            if err.payload is not None:
-                content = {"detail": err.payload.model_dump()}
-            return JSONResponse(status_code=error_code, content=content)
+            return await self._rest_error_handler(request, err)
 
         return cast(ExceptionHandler, handler)
 

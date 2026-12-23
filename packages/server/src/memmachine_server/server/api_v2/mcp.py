@@ -411,6 +411,10 @@ async def mcp_http_lifespan(application: FastAPI) -> AsyncGenerator[None, None]:
     install_sigusr1_handler()
     async with global_memory_lifespan(), mcp_app.lifespan(application):
         application.state.mem_machine = mem_machine
+        if mem_machine is not None:
+            application.state.include_traceback_in_errors = (
+                mem_machine.resource_manager.config.server.include_traceback_in_errors
+            )
         # Lag is reported only while the worker serves, so blocking startup and
         # shutdown work does not read as saturation.
         event_loop_lag_reporting = asyncio.create_task(

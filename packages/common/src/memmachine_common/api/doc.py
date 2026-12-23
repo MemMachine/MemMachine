@@ -301,7 +301,8 @@ class SpecDoc:
     The exception details if an error occurred during the operation."""
 
     ERROR_TRACE = """
-    The stack trace of the exception if available."""
+    The stack trace of the exception if the server is configured to include it,
+    otherwise empty."""
 
     ERROR_INTERNAL = """
     The real error that triggered the exception, for internal debugging."""

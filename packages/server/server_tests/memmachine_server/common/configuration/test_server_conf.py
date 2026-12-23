@@ -14,6 +14,7 @@ def test_defaults_without_env():
     conf = ServerConf()
     assert conf.host == "localhost"
     assert conf.port == 8080
+    assert conf.include_traceback_in_errors is False
 
 
 def test_host_overridden_by_env(monkeypatch):

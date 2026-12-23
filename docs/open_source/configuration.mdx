@@ -278,6 +278,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
     | `host`    | API server interface host. | `localhost` |
     | `port`    | API server port. | `8080` |
     | `metrics_port` | Port for a Prometheus metrics endpoint served from its own thread, so it answers while the server is busy. With `MEMMACHINE_WORKERS` above 1, it reports every worker. | unset |
+    | `include_traceback_in_errors` | Whether the REST API's error responses carry the server's traceback in `detail.trace`. A traceback shows the server's file paths and source lines to whoever sent the request. The server logs it either way. | `false` |
   </Accordion>
 
   <Accordion title="Prompt">
