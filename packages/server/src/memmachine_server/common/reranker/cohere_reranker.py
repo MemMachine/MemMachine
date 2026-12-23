@@ -83,7 +83,10 @@ class CohereRerankerParams(BaseModel):
     )
     request_timeout_seconds: float = Field(
         30,
-        description="Seconds a rerank request may take",
+        description=(
+            "Seconds a rerank request may take, including any wait for a "
+            "free connection of the client"
+        ),
         gt=0,
     )
     max_retry_interval_seconds: float = Field(

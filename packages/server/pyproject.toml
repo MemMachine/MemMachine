@@ -67,7 +67,6 @@ nebula = [
 qdrant = [
     "qdrant-client>=1.17.0",
     "grpcio>=1.59.0",
-    "httpx>=0.25.1",
 ]
 milvus = [
     "pymilvus>=3.0.0",

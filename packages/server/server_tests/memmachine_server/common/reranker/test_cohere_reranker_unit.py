@@ -498,6 +498,8 @@ async def test_mixed_failures(sleep, steps, request_count, wait_count, error):
         # X-RateLimit-Reset is a Unix time; up to 20% jitter is added.
         ({"x-ratelimit-reset": str(int(NOW) + 10)}, 60, 12.0),
         ({"x-ratelimit-reset": str(int(NOW) + 55)}, 60, 60.0),
+        # Retry-After counts before X-RateLimit-Reset.
+        ({"retry-after": "3", "x-ratelimit-reset": str(int(NOW) + 10)}, 60, 3.0),
         # A Retry-After of 0 or in the past falls through to X-RateLimit-Reset.
         ({"retry-after": "0", "x-ratelimit-reset": str(int(NOW) + 10)}, 60, 12.0),
         (
@@ -575,6 +577,21 @@ async def test_timeouts_are_not_retried(sleep, timeout_error):
 
     assert len(api.requests) == 1
     sleep.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_failed_rerank_is_logged_with_its_cause(caplog):
+    async with reranker_for(FakeRerankAPI(httpx.ReadTimeout)) as reranker:
+        with pytest.raises(ExternalServiceAPIError) as exc_info:
+            await reranker.score("query", ["a"])
+
+    (record,) = [
+        record for record in caplog.records if record.name == CohereReranker.__module__
+    ]
+    assert record.levelno == logging.ERROR
+    assert record.getMessage() == str(exc_info.value)
+    assert record.exc_info is not None
+    assert record.exc_info[0] is httpx.ReadTimeout
 
 
 @pytest.mark.asyncio

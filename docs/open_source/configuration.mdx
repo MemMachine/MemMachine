@@ -682,7 +682,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
     | `config.model` | Rerank model for `cohere`. | `rerank-english-v3.0` |
     | `config.base_url` | Base URL of a Cohere-compatible rerank API for `cohere`, such as a vLLM server. For Cohere's own API it has no `/v1`, since `config.rerank_path` has the version. | Cohere's API, `https://api.cohere.com` |
     | `config.rerank_path` | Path of the rerank endpoint for `cohere`, joined to `config.base_url`, such as `/v1/rerank`. It starts with `/` and has no spaces or query. | `/v2/rerank` |
-    | `config.request_timeout_seconds` | Whole seconds a rerank request of `cohere` may take; must be positive. | `30` |
+    | `config.request_timeout_seconds` | Whole seconds a rerank request of `cohere` may take, including any wait for a free connection when many searches run at once; must be positive. | `30` |
     | `config.max_retry_interval_seconds` | Maximal wait in whole seconds before `cohere` sends a request again; must be positive. | `60` |
     | `config.additional_body_parameters` | Fields merged into the body of every `cohere` rerank request, such as the `instruction` that vLLM accepts. It can't contain `model`, `query`, `documents`, or `top_n`. | Empty |
     | `config.query_template` | Template for the query text that `cohere` sends. It must contain `{query}` and no other field. It's filled with Python's `str.format`, so a literal brace is written `{{` or `}}`. | The query as is |

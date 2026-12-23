@@ -8,6 +8,7 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Self, override
 
+import httpx
 from neo4j import AsyncDriver, AsyncGraphDatabase
 from sqlalchemy import event, text
 from sqlalchemy.engine.interfaces import DBAPIConnection
@@ -689,7 +690,6 @@ class DatabaseManager:
             # Import at use site (not at module level) to make qdrant-client
             # an optional dependency — only required if Qdrant is actually used.
             with requires_extra("qdrant", f"Qdrant database '{name}'"):
-                import httpx
                 from qdrant_client import AsyncQdrantClient
 
             client_kwargs: dict[str, Any] = {

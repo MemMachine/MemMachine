@@ -304,7 +304,10 @@ async def test_build_cohere_reranker_fails_alone_when_its_client_cannot_be_made(
     tmp_path, monkeypatch
 ):
     # The HTTP client reads SSL_CERT_FILE, as it reads the proxy variables.
-    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "missing-ca.pem"))
+    # The file exists, since some httpx versions ignore a missing one.
+    ca_file = tmp_path / "no-certificate.pem"
+    ca_file.touch()
+    monkeypatch.setenv("SSL_CERT_FILE", str(ca_file))
     reranker_manager = cohere_reranker_manager(
         cohere_key=SecretStr("test-cohere-key"), base_url="https://localhost:8000"
     )

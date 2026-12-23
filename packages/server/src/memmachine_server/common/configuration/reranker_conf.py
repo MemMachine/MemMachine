@@ -138,6 +138,14 @@ _COHERE_API_BASE_URL = "https://api.cohere.com"
 _COHERE_API_DOMAINS = ("cohere.com", "cohere.ai")
 
 
+def _is_cohere_api_url(url: httpx.URL) -> bool:
+    """Whether the URL is on one of Cohere's own hosts."""
+    host = url.host.rstrip(".")
+    return any(
+        host == domain or host.endswith("." + domain) for domain in _COHERE_API_DOMAINS
+    )
+
+
 def _validate_cohere_key(cohere_key: SecretStr | None) -> SecretStr | None:
     """Ensure the key can be sent in an HTTP header."""
     if cohere_key is not None:
@@ -163,7 +171,7 @@ class CohereRerankerConf(YamlSerializableMixin, WithValueFromEnv):
         description=(
             "API key of Cohere or of the server at base_url, sent as a "
             "Bearer token; none is sent when it is unset or empty. "
-            "Required when base_url is unset. Can reference an "
+            "Required for Cohere's own API. Can reference an "
             "environment variable using $ENV_NAME syntax."
         ),
     )
@@ -184,7 +192,10 @@ class CohereRerankerConf(YamlSerializableMixin, WithValueFromEnv):
     )
     request_timeout_seconds: int = Field(
         default=30,
-        description="Whole seconds a rerank request may take",
+        description=(
+            "Whole seconds a rerank request may take, including any wait "
+            "for a free connection"
+        ),
         gt=0,
     )
     max_retry_interval_seconds: int = Field(
@@ -248,11 +259,7 @@ class CohereRerankerConf(YamlSerializableMixin, WithValueFromEnv):
                     "base_url must be an http or https URL with a host, a valid "
                     f"port, and no spaces, query or fragment: base_url={v!r}"
                 )
-            host = url.host.rstrip(".")
-            if "v1" in url.path.split("/") and any(
-                host == domain or host.endswith("." + domain)
-                for domain in _COHERE_API_DOMAINS
-            ):
+            if "v1" in url.path.split("/") and _is_cohere_api_url(url):
                 raise ValueError(
                     "base_url for Cohere's API must not have /v1 in its path, "
                     "because rerank_path has the API version; drop /v1: "
@@ -281,7 +288,10 @@ class CohereRerankerConf(YamlSerializableMixin, WithValueFromEnv):
     @model_validator(mode="after")
     def _require_cohere_key_for_cohere_api(self) -> Self:
         """Refuse a config that would send requests to Cohere's API with no key."""
-        if self.base_url is None and (
+        uses_cohere_api = self.base_url is None or _is_cohere_api_url(
+            httpx.URL(self.base_url)
+        )
+        if uses_cohere_api and (
             self.cohere_key is None or not self.cohere_key.get_secret_value()
         ):
             raise ValueError(

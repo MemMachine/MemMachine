@@ -244,8 +244,11 @@ def test_cohere_key_resolves_environment_variables(key_environment, written, exp
 
 
 @pytest.mark.parametrize("config", [{}, {"cohere_key": None}])
-def test_cohere_key_can_be_left_out_with_a_base_url(config):
-    conf = CohereRerankerConf(base_url="http://localhost:8000", **config)
+@pytest.mark.parametrize(
+    "base_url", ["http://localhost:8000", "https://api.notcohere.com"]
+)
+def test_cohere_key_can_be_left_out_for_another_server(base_url, config):
+    conf = CohereRerankerConf(base_url=base_url, **config)
     assert conf.cohere_key is None
 
 
@@ -256,11 +259,11 @@ def test_cohere_key_can_be_left_out_with_a_base_url(config):
         {"cohere_key": None},
         {"cohere_key": ""},
         {"cohere_key": f"${{{EMPTY_VARIABLE}}}"},
+        {"base_url": "https://api.cohere.com"},
+        {"base_url": "https://api.cohere.ai/", "cohere_key": ""},
     ],
 )
-def test_cohere_key_is_required_without_a_base_url(
-    key_environment, monkeypatch, config
-):
+def test_cohere_key_is_required_for_cohere_api(key_environment, monkeypatch, config):
     # Neither variable is read for an unset cohere_key.
     monkeypatch.setenv("CO_API_KEY", "key-from-co-api-key")
     monkeypatch.setenv("COHERE_API_KEY", "key-from-cohere-api-key")
