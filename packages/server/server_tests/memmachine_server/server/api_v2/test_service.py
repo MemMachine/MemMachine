@@ -1,7 +1,7 @@
 """
 Tests for memmachine_server.server.api_v2.service.
 
-Verifies that service-layer helpers (_search_target_memories, _list_target_memories)
+Verifies that service-layer helpers (search_target_memories, list_target_memories)
 correctly wire spec fields — in particular set_metadata — through to the MemMachine
 core methods (query_search / list_search).
 """
@@ -21,9 +21,9 @@ from memmachine_common.api.spec import (
 from memmachine_server import MemMachine
 from memmachine_server.common.episode_store import EpisodeEntry
 from memmachine_server.server.api_v2.service import (
-    _add_messages_to,
-    _list_target_memories,
-    _search_target_memories,
+    add_messages_to,
+    list_target_memories,
+    search_target_memories,
 )
 
 # ---------------------------------------------------------------------------
@@ -77,7 +77,7 @@ async def test_add_messages_assigns_uuid_before_calling_memmachine():
     assert "uid" not in spec.messages[0].model_dump()
     capturing_memmachine = _CapturingMemMachine()
 
-    result = await _add_messages_to(
+    result = await add_messages_to(
         target_memories=[MemoryType.Episodic],
         spec=spec,
         memmachine=cast(MemMachine, capturing_memmachine),
@@ -92,7 +92,7 @@ async def test_add_messages_assigns_uuid_before_calling_memmachine():
 
 
 # ---------------------------------------------------------------------------
-# _search_target_memories
+# search_target_memories
 # ---------------------------------------------------------------------------
 
 
@@ -107,7 +107,7 @@ async def test_search_target_memories_passes_set_metadata():
     )
     memmachine = _make_empty_memmachine()
 
-    await _search_target_memories(
+    await search_target_memories(
         target_memories=[MemoryType.Semantic],
         spec=spec,
         memmachine=memmachine,
@@ -126,7 +126,7 @@ async def test_search_target_memories_set_metadata_none():
 
     memmachine = _make_empty_memmachine()
 
-    await _search_target_memories(
+    await search_target_memories(
         target_memories=[MemoryType.Semantic],
         spec=spec,
         memmachine=memmachine,
@@ -147,7 +147,7 @@ async def test_search_target_memories_set_metadata_mixed_value_types():
     )
     memmachine = _make_empty_memmachine()
 
-    await _search_target_memories(
+    await search_target_memories(
         target_memories=[MemoryType.Semantic],
         spec=spec,
         memmachine=memmachine,
@@ -169,7 +169,7 @@ async def test_search_target_memories_other_fields_still_passed():
     )
     memmachine = _make_empty_memmachine()
 
-    await _search_target_memories(
+    await search_target_memories(
         target_memories=[MemoryType.Semantic],
         spec=spec,
         memmachine=memmachine,
@@ -182,7 +182,7 @@ async def test_search_target_memories_other_fields_still_passed():
 
 
 # ---------------------------------------------------------------------------
-# _list_target_memories
+# list_target_memories
 # ---------------------------------------------------------------------------
 
 
@@ -196,7 +196,7 @@ async def test_list_target_memories_passes_set_metadata():
     )
     memmachine = _make_empty_memmachine()
 
-    await _list_target_memories(
+    await list_target_memories(
         target_memories=[MemoryType.Semantic],
         spec=spec,
         memmachine=memmachine,
@@ -215,7 +215,7 @@ async def test_list_target_memories_set_metadata_none():
 
     memmachine = _make_empty_memmachine()
 
-    await _list_target_memories(
+    await list_target_memories(
         target_memories=[MemoryType.Semantic],
         spec=spec,
         memmachine=memmachine,
@@ -235,7 +235,7 @@ async def test_list_target_memories_set_metadata_mixed_value_types():
     )
     memmachine = _make_empty_memmachine()
 
-    await _list_target_memories(
+    await list_target_memories(
         target_memories=[MemoryType.Semantic],
         spec=spec,
         memmachine=memmachine,
@@ -261,7 +261,7 @@ async def test_list_target_memories_other_fields_still_passed():
     )
     memmachine = _make_empty_memmachine()
 
-    await _list_target_memories(
+    await list_target_memories(
         target_memories=[MemoryType.Semantic],
         spec=spec,
         memmachine=memmachine,

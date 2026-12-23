@@ -53,6 +53,11 @@ class SQLLeaseStore:
     """Serialize exclusive lease changes through one row per resource."""
 
     def __init__(self, engine: AsyncEngine) -> None:
+        """Use an existing PostgreSQL or SQLite asynchronous SQLAlchemy engine.
+
+        On SQLite, the engine must be set up by `enable_sqlite_explicit_begin`
+        at its creation: lease changes take SQLite's write lock at BEGIN.
+        """
         if engine.dialect.name not in {"postgresql", "sqlite"}:
             raise ValueError("SQL lease locks require PostgreSQL or SQLite")
         self._engine = engine

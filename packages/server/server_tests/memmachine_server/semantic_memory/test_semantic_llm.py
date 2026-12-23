@@ -4,8 +4,6 @@ import pytest
 
 from memmachine_server.common.language_model import LanguageModel
 from memmachine_server.semantic_memory.semantic_llm import (
-    _features_to_consolidation_format,
-    _features_to_llm_format,
     llm_consolidate_features,
     llm_feature_update,
 )
@@ -278,40 +276,62 @@ class TestConsolidationSerialization:
             ),
         ]
 
-    def test_update_format_omits_ids(self, features_with_ids):
-        """The update serializer intentionally omits IDs — updates don't
-        need them."""
+    @pytest.mark.asyncio
+    async def test_update_prompt_omits_ids(
+        self, magic_mock_llm_model, features_with_ids
+    ):
+        """Updates don't need the IDs."""
+        magic_mock_llm_model.generate_parsed_response.return_value = {"commands": []}
+
+        await llm_feature_update(
+            features=features_with_ids,
+            message_content="I fixed a bug",
+            model=magic_mock_llm_model,
+            update_prompt="Update features",
+        )
+
+        prompt = magic_mock_llm_model.generate_parsed_response.call_args.kwargs[
+            "user_prompt"
+        ]
+        assert "Fixed observer subagent bug" in prompt
+        assert "42" not in prompt
+        assert "43" not in prompt
+
+    @pytest.mark.asyncio
+    async def test_consolidation_prompt_holds_every_field_and_the_ids(
+        self, magic_mock_llm_model, features_with_ids
+    ):
+        """The LLM returns the IDs in ``keep_memories``."""
         import json
 
-        formatted = _features_to_llm_format(features_with_ids)
-        serialized = json.dumps(formatted)
+        magic_mock_llm_model.generate_parsed_response.return_value = {
+            "consolidated_memories": [],
+            "keep_memories": None,
+        }
 
-        assert "42" not in serialized
-        assert "43" not in serialized
+        await llm_consolidate_features(
+            features=features_with_ids,
+            model=magic_mock_llm_model,
+            consolidate_prompt="Consolidate features",
+        )
 
-    def test_consolidation_format_includes_ids(self, features_with_ids):
-        """The consolidation serializer must include ``metadata.id`` so
-        the LLM can return them in ``keep_memories``."""
-        import json
-
-        formatted = _features_to_consolidation_format(features_with_ids)
-        serialized = json.dumps(formatted)
-
-        assert "42" in serialized
-        assert "43" in serialized
-        assert "metadata" in serialized
-
-    def test_consolidation_format_preserves_all_fields(self, features_with_ids):
-        """Each entry in the consolidation format should have tag, feature,
-        value, and metadata.id."""
-        formatted = _features_to_consolidation_format(features_with_ids)
-
-        assert len(formatted) == 2
-        entry = formatted[0]
-        assert entry["tag"] == "bugfix"
-        assert entry["feature"] == "observer_fix"
-        assert entry["value"] == "Fixed observer subagent bug"
-        assert entry["metadata"] == {"id": "42"}
+        prompt = magic_mock_llm_model.generate_parsed_response.call_args.kwargs[
+            "user_prompt"
+        ]
+        assert json.loads(prompt) == [
+            {
+                "tag": "bugfix",
+                "feature": "observer_fix",
+                "value": "Fixed observer subagent bug",
+                "metadata": {"id": "42"},
+            },
+            {
+                "tag": "progress",
+                "feature": "more_agents",
+                "value": "User added more agents",
+                "metadata": {"id": "43"},
+            },
+        ]
 
 
 class TestNonAsciiPromptSerialization:

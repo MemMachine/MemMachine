@@ -44,7 +44,7 @@ from memmachine_server.server.api_v2.health import (
     get_store_health_checker,
 )
 from memmachine_server.server.api_v2.router import RestError, get_memmachine
-from memmachine_server.server.api_v2.service import _SessionData
+from memmachine_server.server.api_v2.service import SessionData
 from memmachine_server.server.app import MemMachineAPI
 from server_tests.memmachine_server.common.configuration.helm_default_configuration import (
     helm_default_configuration,
@@ -537,7 +537,7 @@ def test_add_memories(client, mock_memmachine):
     }
 
     with patch(
-        "memmachine_server.server.api_v2.router._add_messages_to"
+        "memmachine_server.server.api_v2.router.add_messages_to"
     ) as mock_add_messages:
         mock_add_messages.return_value = [{"status": "ok", "uid": EPISODE_UID_1}]
 
@@ -645,7 +645,7 @@ def test_search_memories(client, mock_memmachine):
     }
 
     with patch(
-        "memmachine_server.server.api_v2.router._search_target_memories"
+        "memmachine_server.server.api_v2.router.search_target_memories"
     ) as mock_search:
         mock_search.return_value = SearchResult.model_validate(
             {
@@ -702,7 +702,7 @@ def test_search_memories(client, mock_memmachine):
 
 
 def test_search_memories_with_set_metadata(client, mock_memmachine):
-    """set_metadata in the request body is forwarded to _search_target_memories."""
+    """set_metadata in the request body is forwarded to search_target_memories."""
     payload = {
         "org_id": "test_org",
         "project_id": "test_proj",
@@ -711,7 +711,7 @@ def test_search_memories_with_set_metadata(client, mock_memmachine):
     }
 
     with patch(
-        "memmachine_server.server.api_v2.router._search_target_memories"
+        "memmachine_server.server.api_v2.router.search_target_memories"
     ) as mock_search:
         mock_search.return_value = SearchResult.model_validate(
             {
@@ -727,7 +727,7 @@ def test_search_memories_with_set_metadata(client, mock_memmachine):
         assert response.status_code == 200
 
         mock_search.assert_awaited_once()
-        # The spec passed to _search_target_memories must carry set_metadata
+        # The spec passed to search_target_memories must carry set_metadata
         _, call_kwargs = mock_search.call_args
         assert call_kwargs["spec"].set_metadata == {
             "user_id": "user123",
@@ -793,7 +793,7 @@ def test_list_memories_invalid_filter(client, mock_memmachine):
 
 
 def test_list_memories_with_set_metadata(client, mock_memmachine):
-    """set_metadata in the request body is forwarded to list_search via _list_target_memories."""
+    """set_metadata in the request body is forwarded to list_search via list_target_memories."""
     payload = {
         "org_id": "test_org",
         "project_id": "test_proj",
@@ -871,7 +871,7 @@ def test_delete_episodic_memories(client, mock_memmachine):
     response = client.post("/api/v2/memories/episodic/delete", json=payload)
     assert response.status_code == 204
     mock_memmachine.delete_episodes.assert_awaited_once_with(
-        session_data=_SessionData(
+        session_data=SessionData(
             org_id="test_org",
             project_id="test_proj",
         ),

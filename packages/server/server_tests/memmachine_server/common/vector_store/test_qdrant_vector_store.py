@@ -37,8 +37,6 @@ from memmachine_server.common.vector_store.data_types import (
     VectorStoreSchema,
 )
 from memmachine_server.common.vector_store.qdrant_vector_store import (
-    _PAYLOAD_PARTITION_UUID,
-    _PAYLOAD_RECORD_UUID,
     QdrantVectorStore,
     QdrantVectorStoreParams,
     QdrantVectorStorePartition,
@@ -59,6 +57,11 @@ INDEXED_PROPERTIES: dict[str, PropertyType] = {
     "active": bool,
     "created_at": datetime,
 }
+
+# The payload keys stored on every Qdrant point, written out so that a change
+# to the stored keys fails these tests.
+_PAYLOAD_PARTITION_UUID = "sys-partition_uuid"
+_PAYLOAD_RECORD_UUID = "sys-record_uuid"
 
 
 async def _stored_uuids(partition) -> set[UUID]:

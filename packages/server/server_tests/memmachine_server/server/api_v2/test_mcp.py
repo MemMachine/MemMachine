@@ -151,7 +151,7 @@ async def test_list_mcp_tools(mcp_client):
         assert expected_tool in tool_names
 
 
-@patch("memmachine_server.server.api_v2.mcp._add_messages_to", new_callable=AsyncMock)
+@patch("memmachine_server.server.api_v2.mcp.add_messages_to", new_callable=AsyncMock)
 def test_http_tool_call_can_reach_another_replica(mock_add):
     protocol_version = "2025-11-25"
     headers = {"Accept": "application/json, text/event-stream"}
@@ -223,7 +223,7 @@ def patch_memmachine():
 
 
 @pytest.mark.asyncio
-@patch("memmachine_server.server.api_v2.mcp._add_messages_to", new_callable=AsyncMock)
+@patch("memmachine_server.server.api_v2.mcp.add_messages_to", new_callable=AsyncMock)
 async def test_add_memory_success(mock_add, params, mcp_client):
     result = await mcp_client.call_tool(
         name="add_memory",
@@ -242,7 +242,7 @@ async def test_add_memory_success(mock_add, params, mcp_client):
 
 
 @pytest.mark.asyncio
-@patch("memmachine_server.server.api_v2.mcp._add_messages_to", new_callable=AsyncMock)
+@patch("memmachine_server.server.api_v2.mcp.add_messages_to", new_callable=AsyncMock)
 async def test_add_memory_failure(mock_add, params, mcp_client):
     mock_add.side_effect = HTTPException(status_code=500, detail="DB down")
 
@@ -262,7 +262,7 @@ async def test_add_memory_failure(mock_add, params, mcp_client):
 
 @pytest.mark.asyncio
 @patch(
-    "memmachine_server.server.api_v2.mcp._search_target_memories",
+    "memmachine_server.server.api_v2.mcp.search_target_memories",
     new_callable=AsyncMock,
 )
 async def test_search_memory_failure(mock_search, params, mcp_client):
@@ -285,7 +285,7 @@ async def test_search_memory_failure(mock_search, params, mcp_client):
 
 @pytest.mark.asyncio
 @patch(
-    "memmachine_server.server.api_v2.mcp._search_target_memories",
+    "memmachine_server.server.api_v2.mcp.search_target_memories",
     new_callable=AsyncMock,
 )
 async def test_search_memory_variants(mock_search, params, mcp_client):
@@ -310,7 +310,7 @@ async def test_search_memory_variants(mock_search, params, mcp_client):
 
 
 @pytest.mark.asyncio
-@patch("memmachine_server.server.api_v2.mcp._delete_memories", new_callable=AsyncMock)
+@patch("memmachine_server.server.api_v2.mcp.delete_memories", new_callable=AsyncMock)
 async def test_delete_memory_success(mock_delete, params, mcp_client):
     result = await mcp_client.call_tool(
         name="delete_memory",
@@ -329,7 +329,7 @@ async def test_delete_memory_success(mock_delete, params, mcp_client):
 
 
 @pytest.mark.asyncio
-@patch("memmachine_server.server.api_v2.mcp._delete_memories", new_callable=AsyncMock)
+@patch("memmachine_server.server.api_v2.mcp.delete_memories", new_callable=AsyncMock)
 async def test_delete_memory_failure(mock_delete, params, mcp_client):
     mock_delete.side_effect = HTTPException(status_code=500, detail="Deletion failed")
 

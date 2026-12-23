@@ -8,7 +8,7 @@ import requests
 from dify_plugin import Tool
 from dify_plugin.entities.tool import ToolInvokeMessage
 
-from tools._memmachine import (
+from tools.memmachine_api import (
     DEFAULT_BASE_URL,
     DEFAULT_ORG_ID,
     DEFAULT_PROJECT_ID,

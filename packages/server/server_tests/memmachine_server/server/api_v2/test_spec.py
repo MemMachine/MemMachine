@@ -23,11 +23,11 @@ from memmachine_common.api.spec import (
     MemoryMessage,
     ProjectConfig,
     ProjectResponse,
+    SafeId,
     SearchMemoriesSpec,
     SearchResult,
-    _is_valid_name,
 )
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from memmachine_server.common.episode_store.episode_model import EpisodeType
 from memmachine_server.server.api_v2.router import RestError
@@ -47,7 +47,7 @@ from memmachine_server.server.api_v2.router import RestError
     ],
 )
 def test_validate_no_slash_valid(value):
-    assert _is_valid_name(value) == value
+    assert TypeAdapter(SafeId).validate_python(value) == value
 
 
 @pytest.mark.parametrize(
@@ -64,8 +64,10 @@ def test_validate_no_slash_valid(value):
     ],
 )
 def test_validate_no_slash_invalid(value):
-    with pytest.raises(InvalidNameError) as exe_info:
-        _is_valid_name(value)
+    with pytest.raises(ValidationError) as exe_info:
+        TypeAdapter(SafeId).validate_python(value)
+    (error,) = exe_info.value.errors()
+    assert isinstance(error["ctx"]["error"], InvalidNameError)
     message = f"found: '{value}'"
     assert message in str(exe_info.value)
 

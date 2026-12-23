@@ -9,7 +9,7 @@ from random import uniform
 
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from memmachine_server.common.sql_lease_lock._store import (
+from memmachine_server.common.sql_lease_lock.store import (
     SQLLeaseStore,
     StoredLease,
 )

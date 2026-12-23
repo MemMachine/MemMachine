@@ -20,7 +20,6 @@ from memmachine_server.common.configuration.database_conf import (
 )
 from memmachine_server.common.resource_manager.database_manager import DatabaseManager
 from memmachine_server.server.api_v2.health import (
-    _MILVUS_PING_MARGIN_SECONDS,
     STORE_CHECK_DEADLINE_SECONDS,
     STORE_CHECK_REUSE_SECONDS,
     StoreHealthChecker,
@@ -830,19 +829,31 @@ async def test_a_check_cancelled_outside_the_round_is_unreachable():
     }
 
 
-@pytest.mark.asyncio
-async def test_a_milvus_ping_outlasts_the_deadline():
+async def _milvus_ping_timeout(deadline_seconds: float) -> float:
     manager = _empty_manager()
     milvus_client = AsyncMock()
     milvus_client.list_collections = AsyncMock(return_value=[])
     manager.milvus_clients = {"db_milvus": milvus_client}
 
-    await _checker(manager, deadline_seconds=0.25).check()
+    await _checker(manager, deadline_seconds=deadline_seconds).check()
 
-    milvus_client.list_collections.assert_awaited_once_with(
-        timeout=0.25 + _MILVUS_PING_MARGIN_SECONDS
-    )
-    assert _MILVUS_PING_MARGIN_SECONDS > 0
+    (ping,) = milvus_client.list_collections.await_args_list
+    assert ping.args == ()
+    assert set(ping.kwargs) == {"timeout"}
+    return ping.kwargs["timeout"]
+
+
+@pytest.mark.asyncio
+async def test_a_milvus_ping_outlasts_the_deadline():
+    # The default deadline and a longer one, so a timeout that ignores the
+    # checker's own deadline fails.
+    deadline = STORE_CHECK_DEADLINE_SECONDS
+    short = await _milvus_ping_timeout(deadline)
+    long = await _milvus_ping_timeout(deadline + 10.0)
+
+    assert short > deadline
+    assert long > deadline + 10.0
+    assert long - short == pytest.approx(10.0)
 
 
 @pytest.mark.asyncio
