@@ -290,10 +290,36 @@ function resolveMemoryHandle(api: OpenClawPluginApi, ctx: { sessionKey?: string 
   const { orgId, projectId } = requireProjectConfig(cfg);
   const apiKey = resolveApiKey(cfg);
   const client = new MemMachineClient({ api_key: apiKey, base_url: cfg.baseUrl });
-  const memory = client.project({ org_id: orgId, project_id: projectId }).memory({
+  const project = client.project({ org_id: orgId, project_id: projectId });
+  const memory = project.memory({
     user_id: cfg.userId,
     session_id: ctx.sessionKey,
   });
+  // The server answers 404 if the project is missing, and 409 while it is being created.
+  const creatingProject =
+    <A extends unknown[], R>(request: (...args: A) => Promise<R>) =>
+    async (...args: A): Promise<R> => {
+      for (const waitMs of [100, 1000, 10000]) {
+        try {
+          return await request(...args);
+        } catch (err) {
+          if (!/status code 40[49]/.test(String(err))) {
+            throw err;
+          }
+        }
+        try {
+          await project.create();
+        } catch (err) {
+          if (!String(err).includes("status code 409")) {
+            throw err;
+          }
+          await new Promise((resolve) => setTimeout(resolve, waitMs));
+        }
+      }
+      return await request(...args);
+    };
+  memory.add = creatingProject(memory.add.bind(memory));
+  memory.search = creatingProject(memory.search.bind(memory));
   return {
     client,
     memory,

@@ -52,6 +52,14 @@ docker-compose down
 
 5. Refer to the [README.md](https://github.com/MemMachine/n8n-nodes-memmachine/blob/main/README.md) for detailed usage instructions.
 
+## Creating the Project
+
+On a self-hosted server, create the project that `orgId` and `projectId` name before you run a workflow:
+
+```bash
+uvx --from memmachine-client mem-cli --base-url http://localhost:8080 projects get-or-create --org-id my-org --project-id my-project
+```
+
 ## Available Nodes
 
 MemMachine offers two n8n nodes: the Main Node (MemMachine Manager) and the AI Memory Node (MemMachine Memory).

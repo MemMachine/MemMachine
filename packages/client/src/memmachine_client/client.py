@@ -47,7 +47,7 @@ class MemMachineClient:
             base_url="http://localhost:8080"
         )
 
-        # Create a project (optional, project is auto-created on first use)
+        # Create a project; it must exist before memories are added to it
         project = client.create_project(
             org_id="my_org",
             project_id="my_project",
@@ -570,8 +570,8 @@ class MemMachineClient:
         Check that the MemMachine server is ready to serve requests.
 
         Requests `/api/v2/ready`, which checks the databases the server's
-        memory configuration uses. A required database is one a default add
-        or search on a new project reaches; the server answers 503 only when
+        memory configuration uses. A required database is one that creating
+        a project, or a default add or search, reaches; the server answers 503 only when
         one of those fails, and 200 with status `degraded` when only an
         optional one does.
 

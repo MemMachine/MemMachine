@@ -172,8 +172,8 @@ MemMachine treats a pending partition as follows:
   none yet.
 - A create request under its name raises `PartitionPendingError`, which reports
   when the name was reserved.
-- An add, or a search of episodic memory, under its name waits for the creation,
-  as described below.
+- An add or a search under its name raises `PartitionPendingError` at once. It
+  does not wait for the creation.
 - Reading and updating the memory configuration, and listing, counting, and
   deleting episodes, treat it as absent (see [Requests and the check after a
   write](#requests-and-the-check-after-a-write)).
@@ -186,12 +186,7 @@ Deciding that a pending partition was abandoned is left to the caller, who
 deletes the partition and can then create it again. The drop that completes the
 deleted partition's purge rounds deletes its record, if one was written.
 
-An add, or a search of episodic memory, under a name that no partition has
-creates the partition in the same three steps, with the deployment's default
-configuration. When another creation has the name pending, the add or search
-waits and tries again a bounded number of times, and raises
-`PartitionPendingError` if the partition is still pending at the last attempt. A
-search of semantic memory alone resolves no partition.
+Only a create request creates a partition (see [Decisions](#decisions)).
 
 ### Requests and the check after a write
 
@@ -199,7 +194,10 @@ A request resolves its partition's name before it calls the components, and uses
 the key from that resolution until it ends. When no live partition has the name,
 a request that lists or counts episodes returns no episodes or a count of zero,
 and a request that updates a partition's configuration raises
-`SessionNotFoundError`.
+`SessionNotFoundError`. An add or a search raises `SessionNotFoundError` when no
+partition has the name, and `PartitionPendingError` when the partition is
+pending. Both hold for every memory type, semantic memory included, and an add
+raises them before it writes anything.
 
 An add, an update of a partition's configuration, and a creation check after
 their writes that the partition is live, and raise `SessionNotFoundError` when
@@ -358,12 +356,17 @@ That data is therefore deleted after the two retentions, one after the other.
   event memory, MemMachine creates one event memory partition for each
   MemMachine partition and deletes it by name. Event memory's own registry and
   purge rounds then delete that partition's data.
+- **Only a create request creates a partition.** If an add or a search created
+  the project it names, the project would have the deployment's default
+  configuration, which the caller did not choose. A request with a mistyped
+  name would be answered from a new, empty project, and a request sent after a
+  deletion would create a new project under the deleted project's name.
+  `SessionNotFoundError` tells the caller that the project does not exist.
 - **Readiness counts event memory's stores as required whenever the deployment
   configures event memory.** Creating a project creates its event memory
   partition whatever the project's backend and whether its long-term memory is
-  on, and a default add on a new project creates the project, even when it then
-  refuses the request. Readiness counts as required the stores that a default
-  request on a new project reaches (see [Required and optional
+  on. Readiness counts as required the stores that creating a project, or a
+  default request on it, reaches (see [Required and optional
   stores](health_probes.md#required-and-optional-stores)), so it counts event
   memory's vector store, segment store, and partition registry.
 
@@ -480,9 +483,6 @@ That data is therefore deleted after the two retentions, one after the other.
   such sets, a store could purge a partition's sets by its UUID: the
   unregistration would accept the deletion of a partition's semantic data, and
   the purge rounds would complete it.
-- **Whether a request other than a create request creates a partition.** An add,
-  or a search of episodic memory, under a name that no partition has creates
-  one.
 - **How the server's work is divided among the components:** whether short-term
   memory's summary moves out of the session data manager, whether the instance
   cache is shared across processes, and whether MemMachine stops writing an
@@ -503,10 +503,11 @@ That data is therefore deleted after the two retentions, one after the other.
 
 ## Consequences
 
-- A request that reads or writes a partition's episodic data resolves its name
-  in the registry before it calls the components. An add, an update of a
-  partition's configuration, and a creation read the registry again after their
-  writes. Semantic ingestion reads the registry once for each episode it loads.
+- Every add and search, and every other request that reads or writes a
+  partition's episodic data, resolves the partition's name in the registry
+  before it calls the components. An add, an update of a partition's
+  configuration, and a creation read the registry again after their writes.
+  Semantic ingestion reads the registry once for each episode it loads.
 - Listing an organization's partitions reads the registry and no component.
 - A list of partitions and a get request include pending partitions, marked as
   not live.

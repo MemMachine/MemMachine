@@ -17,6 +17,9 @@ export async function basic() {
   const project = client.project({ org_id: 'my_org', project_id: 'my_project' })
   const memory = project.memory()
 
+  // Create the project. If it exists, this changes nothing.
+  await project.create().catch((error) => handleError(error, 'Creating project'))
+
   const memoriesToAdd = [
     {
       content: 'I like pizza and pasta',

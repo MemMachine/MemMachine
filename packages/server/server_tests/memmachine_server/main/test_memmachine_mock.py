@@ -46,7 +46,6 @@ from memmachine_server.common.errors import (
 from memmachine_server.common.filter.filter_parser import And as FilterAnd
 from memmachine_server.common.filter.filter_parser import Comparison as FilterComparison
 from memmachine_server.common.partition_registry import (
-    PartitionAlreadyExistsError,
     PartitionDeletedError,
     PartitionedStore,
     PartitionPendingError,
@@ -57,9 +56,6 @@ from memmachine_server.common.partition_registry.sqlalchemy_partition_registry i
 )
 from memmachine_server.common.session_manager.session_data_manager import (
     SessionDataManager,
-)
-from memmachine_server.common.session_manager.session_data_manager_sql_impl import (
-    SessionDataManagerSQL,
 )
 from memmachine_server.common.sql import enable_sqlite_explicit_begin
 from memmachine_server.episodic_memory import EpisodicMemory
@@ -515,9 +511,10 @@ async def test_create_session_passes_generated_config(
 
 @pytest.mark.asyncio
 async def test_query_search_runs_targeted_memory_tasks(
-    minimal_conf, patched_resource_manager, monkeypatch
+    minimal_conf, patched_resource_manager, monkeypatch, partition_registry
 ):
     dummy_session = DummySessionData("s1")
+    await _create_partition(partition_registry, dummy_session.session_key)
 
     async_episodic = AsyncMock(
         return_value=EpisodicMemory.QueryResponse(
@@ -567,9 +564,10 @@ async def test_query_search_runs_targeted_memory_tasks(
 
 @pytest.mark.asyncio
 async def test_query_search_uses_retrieval_agent_when_agent_mode_enabled(
-    minimal_conf, patched_resource_manager, monkeypatch
+    minimal_conf, patched_resource_manager, monkeypatch, partition_registry
 ):
     dummy_session = DummySessionData("s1")
+    await _create_partition(partition_registry, dummy_session.session_key)
     expected_retrieval_agent = object()
     get_retrieval_agent = AsyncMock(return_value=expected_retrieval_agent)
     monkeypatch.setattr(MemMachine, "_get_retrieval_agent", get_retrieval_agent)
@@ -772,9 +770,10 @@ async def test_query_episodic_with_retrieval_agent_skips_short_term_when_disable
 
 @pytest.mark.asyncio
 async def test_query_search_skips_unrequested_memories(
-    minimal_conf, patched_resource_manager, monkeypatch
+    minimal_conf, patched_resource_manager, monkeypatch, partition_registry
 ):
     dummy_session = DummySessionData("s2")
+    await _create_partition(partition_registry, dummy_session.session_key)
 
     async_episodic = AsyncMock(
         return_value=EpisodicMemory.QueryResponse(
@@ -862,9 +861,6 @@ async def test_add_episodes_dispatches_same_id_to_all_backends(
     episodic_session = AsyncMock()
     episodic_manager = MagicMock()
     episodic_manager.open_episodic_memory.return_value = _async_cm(episodic_session)
-    episodic_manager.open_or_create_episodic_memory.return_value = _async_cm(
-        episodic_session
-    )
     patched_resource_manager.get_episodic_memory_manager = AsyncMock(
         return_value=episodic_manager
     )
@@ -934,9 +930,10 @@ async def test_add_episodes_refuses_an_illegal_metadata_key_before_any_write(
 
 @pytest.mark.asyncio
 async def test_add_episodes_single_entry_replaces_supplied_uid(
-    minimal_conf, patched_resource_manager, monkeypatch
+    minimal_conf, patched_resource_manager, monkeypatch, partition_registry
 ):
     memmachine = MemMachine(minimal_conf, patched_resource_manager)
+    await _create_partition(partition_registry, "single")
     episode_storage = MagicMock()
     episode_storage.add_episodes = AsyncMock()
     patched_resource_manager.get_episode_storage = AsyncMock(
@@ -968,9 +965,10 @@ async def test_add_episodes_single_entry_replaces_supplied_uid(
 
 @pytest.mark.asyncio
 async def test_add_episodes_batch_assigns_sorted_uuids_in_input_order(
-    minimal_conf, patched_resource_manager, monkeypatch
+    minimal_conf, patched_resource_manager, monkeypatch, partition_registry
 ):
     memmachine = MemMachine(minimal_conf, patched_resource_manager)
+    await _create_partition(partition_registry, "batch")
     episode_storage = MagicMock()
     episode_storage.add_episodes = AsyncMock()
     patched_resource_manager.get_episode_storage = AsyncMock(
@@ -1001,10 +999,11 @@ async def test_add_episodes_batch_assigns_sorted_uuids_in_input_order(
 
 @pytest.mark.asyncio
 async def test_add_episodes_writes_to_all_backends_concurrently(
-    minimal_conf, patched_resource_manager
+    minimal_conf, patched_resource_manager, partition_registry
 ):
     memmachine = MemMachine(minimal_conf, patched_resource_manager)
     session = DummySessionData("parallel-writes")
+    await _create_partition(partition_registry, session.session_key)
     entries = [
         EpisodeEntry(
             content="hello",
@@ -1057,9 +1056,7 @@ async def test_add_episodes_writes_to_all_backends_concurrently(
     episodic_session = MagicMock()
     episodic_session.add_memory_episodes = AsyncMock(side_effect=hold_episodic)
     episodic_manager = MagicMock()
-    episodic_manager.open_or_create_episodic_memory.return_value = _async_cm(
-        episodic_session
-    )
+    episodic_manager.open_episodic_memory.return_value = _async_cm(episodic_session)
     patched_resource_manager.get_episodic_memory_manager = AsyncMock(
         return_value=episodic_manager
     )
@@ -1090,10 +1087,11 @@ async def test_add_episodes_writes_to_all_backends_concurrently(
 
 @pytest.mark.asyncio
 async def test_add_episodes_waits_for_started_writes_before_raising(
-    minimal_conf, patched_resource_manager
+    minimal_conf, patched_resource_manager, partition_registry
 ):
     memmachine = MemMachine(minimal_conf, patched_resource_manager)
     session = DummySessionData("failed-parallel-write")
+    await _create_partition(partition_registry, session.session_key)
     entries = [
         EpisodeEntry(
             content="hello",
@@ -1121,9 +1119,7 @@ async def test_add_episodes_waits_for_started_writes_before_raising(
     episodic_session = MagicMock()
     episodic_session.add_memory_episodes = AsyncMock(side_effect=hold_episodic_write)
     episodic_manager = MagicMock()
-    episodic_manager.open_or_create_episodic_memory.return_value = _async_cm(
-        episodic_session
-    )
+    episodic_manager.open_episodic_memory.return_value = _async_cm(episodic_session)
     patched_resource_manager.get_episodic_memory_manager = AsyncMock(
         return_value=episodic_manager
     )
@@ -1150,9 +1146,10 @@ async def test_add_episodes_waits_for_started_writes_before_raising(
 
 @pytest.mark.asyncio
 async def test_add_episodes_reports_every_failed_write(
-    minimal_conf, patched_resource_manager, caplog, monkeypatch
+    minimal_conf, patched_resource_manager, caplog, monkeypatch, partition_registry
 ):
     memmachine = MemMachine(minimal_conf, patched_resource_manager)
+    await _create_partition(partition_registry, "failed-writes")
     minted_uid = _uid("minted")
     monkeypatch.setattr("memmachine_server.main.memmachine.uuid4", lambda: minted_uid)
     episode_storage = MagicMock()
@@ -1165,9 +1162,7 @@ async def test_add_episodes_reports_every_failed_write(
         side_effect=ValueError("episodic failed")
     )
     episodic_manager = MagicMock()
-    episodic_manager.open_or_create_episodic_memory.return_value = _async_cm(
-        episodic_session
-    )
+    episodic_manager.open_episodic_memory.return_value = _async_cm(episodic_session)
     patched_resource_manager.get_episodic_memory_manager = AsyncMock(
         return_value=episodic_manager
     )
@@ -1186,10 +1181,11 @@ async def test_add_episodes_reports_every_failed_write(
 
 @pytest.mark.asyncio
 async def test_add_episodes_finishes_episodic_write_before_closing(
-    minimal_conf, patched_resource_manager
+    minimal_conf, patched_resource_manager, partition_registry
 ):
     memmachine = MemMachine(minimal_conf, patched_resource_manager)
     session = DummySessionData("session-add-close")
+    await _create_partition(partition_registry, session.session_key)
     memory = _ClosingEpisodicSession()
     episode_storage = MagicMock()
     episode_storage.add_episodes = AsyncMock(
@@ -1199,7 +1195,7 @@ async def test_add_episodes_finishes_episodic_write_before_closing(
         return_value=episode_storage
     )
     episodic_manager = MagicMock()
-    episodic_manager.open_or_create_episodic_memory.side_effect = lambda **kwargs: (
+    episodic_manager.open_episodic_memory.side_effect = lambda partition_key: (
         _closing_episodic_cm(memory)
     )
     patched_resource_manager.get_episodic_memory_manager = AsyncMock(
@@ -1217,10 +1213,11 @@ async def test_add_episodes_finishes_episodic_write_before_closing(
 
 @pytest.mark.asyncio
 async def test_add_episodes_skips_memories_not_requested(
-    minimal_conf, patched_resource_manager
+    minimal_conf, patched_resource_manager, partition_registry
 ):
     memmachine = MemMachine(minimal_conf, patched_resource_manager)
     session = DummySessionData("only-semantic")
+    await _create_partition(partition_registry, session.session_key)
 
     entries = [
         EpisodeEntry(content="hello", producer_id="user", producer_role="assistant"),
@@ -1558,11 +1555,6 @@ def _session_machine(minimal_conf, patched_resource_manager):
     return MemMachine(minimal_conf, patched_resource_manager), session_manager
 
 
-@pytest.fixture
-def no_retry_delay(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(memmachine_module, "_GET_OR_CREATE_RETRY_DELAY_SECONDS", 0)
-
-
 @pytest.mark.asyncio
 async def test_start_gives_semantic_ingestion_the_episode_liveness_check(
     minimal_conf, patched_resource_manager
@@ -1717,20 +1709,26 @@ async def test_a_store_failure_while_creating_a_session_raises_the_stores_error(
 
 
 @pytest.mark.asyncio
-async def test_an_episodic_search_the_deployment_refuses_creates_no_session(
+async def test_a_deployment_without_episodic_memory_refuses_episodic_requests(
     minimal_conf, patched_resource_manager, partition_registry
 ):
     minimal_conf.episodic_memory.enabled = False
-    machine = MemMachine(minimal_conf, patched_resource_manager)
+    machine, _, episodic_manager = _add_episodes_machine(
+        minimal_conf, patched_resource_manager
+    )
+    session = DummySessionData("alpha")
+    await _create_partition(partition_registry, session.session_key)
 
     with pytest.raises(ResourceNotReadyError):
+        await machine.add_episodes(
+            session, [_ENTRY], target_memories=[MemoryType.Episodic]
+        )
+    with pytest.raises(ResourceNotReadyError):
         await machine.query_search(
-            DummySessionData("alpha"),
-            target_memories=[MemoryType.Episodic],
-            query="anything",
+            session, target_memories=[MemoryType.Episodic], query="anything"
         )
 
-    assert await partition_registry.resolve("alpha") is None
+    episodic_manager.open_episodic_memory.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -1986,46 +1984,6 @@ async def test_an_unreachable_semantic_store_leaves_the_session_live(
     assert await partition_registry.resolve("alpha") is not None
 
 
-@pytest_asyncio.fixture
-async def session_data_manager(tmp_path):
-    """A session data manager on a SQLite file."""
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'sessions.db'}")
-    manager = SessionDataManagerSQL(engine=engine)
-    await manager.prepare()
-    yield manager
-    await engine.dispose()
-
-
-def _machine_with_records(
-    minimal_conf, patched_resource_manager, session_data_manager
-) -> MemMachine:
-    """A MemMachine that writes its session records to a database."""
-    patched_resource_manager.get_session_data_manager = AsyncMock(
-        return_value=session_data_manager
-    )
-    return MemMachine(minimal_conf, patched_resource_manager)
-
-
-@pytest.mark.asyncio
-async def test_a_session_created_by_an_add_has_its_record(
-    minimal_conf, patched_resource_manager, session_data_manager, session_data_store
-):
-    episode_storage = MagicMock()
-    episode_storage.add_episodes = AsyncMock()
-    patched_resource_manager.get_episode_storage = AsyncMock(
-        return_value=episode_storage
-    )
-    machine = _machine_with_records(
-        minimal_conf, patched_resource_manager, session_data_manager
-    )
-
-    await machine.add_episodes(
-        DummySessionData("org/a", org_id="org"), [_ENTRY], target_memories=[]
-    )
-
-    assert await machine.get_session("org/a") is not None
-
-
 @pytest.mark.asyncio
 async def test_search_sessions_lists_the_pending_and_live_sessions_with_a_key_prefix(
     minimal_conf, patched_resource_manager, partition_registry
@@ -2089,8 +2047,8 @@ def _add_episodes_machine(minimal_conf, patched_resource_manager):
         return_value=episode_storage
     )
     episodic_manager = MagicMock()
-    episodic_manager.open_or_create_episodic_memory.side_effect = lambda **kwargs: (
-        _async_cm(AsyncMock())
+    episodic_manager.open_episodic_memory.side_effect = lambda partition_key: _async_cm(
+        AsyncMock()
     )
     patched_resource_manager.get_episodic_memory_manager = AsyncMock(
         return_value=episodic_manager
@@ -2103,22 +2061,46 @@ _ENTRY = EpisodeEntry(content="hello", producer_id="user", producer_role="assist
 
 
 @pytest.mark.asyncio
-async def test_an_add_creates_its_session_and_writes_under_the_partition_key(
+async def test_an_add_writes_under_the_partition_key(
     minimal_conf, patched_resource_manager, partition_registry
 ):
     machine, episode_storage, episodic_manager = _add_episodes_machine(
         minimal_conf, patched_resource_manager
     )
+    partition_key = await _create_partition(partition_registry, "alpha")
 
     await machine.add_episodes(
         DummySessionData("alpha"), [_ENTRY], target_memories=[MemoryType.Episodic]
     )
 
-    partition_key = await _partition_key(partition_registry, "alpha")
     assert episode_storage.add_episodes.await_args.args[0] == partition_key
-    opened = episodic_manager.open_or_create_episodic_memory.call_args.kwargs
-    assert opened["session_key"] == partition_key
-    assert opened["episodic_memory_config"].session_key == partition_key
+    episodic_manager.open_episodic_memory.assert_called_once_with(partition_key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("session_key", ["alpha", "x" * 256])
+@pytest.mark.parametrize("memory_type", list(MemoryType))
+async def test_an_add_to_a_missing_session_is_refused_before_any_write(
+    minimal_conf, patched_resource_manager, partitioned_store, session_key, memory_type
+):
+    """The add is refused for each memory type, and for a session key the registry refuses as a partition name."""
+    machine, episode_storage, episodic_manager = _add_episodes_machine(
+        minimal_conf, patched_resource_manager
+    )
+    semantic_manager = MagicMock()
+    patched_resource_manager.get_semantic_session_manager = AsyncMock(
+        return_value=semantic_manager
+    )
+
+    with pytest.raises(SessionNotFoundError):
+        await machine.add_episodes(
+            DummySessionData(session_key), [_ENTRY], target_memories=[memory_type]
+        )
+
+    episode_storage.add_episodes.assert_not_awaited()
+    episodic_manager.open_episodic_memory.assert_not_called()
+    semantic_manager.add_message.assert_not_called()
+    partitioned_store.create_partition.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -2142,64 +2124,37 @@ async def test_an_add_to_a_session_deleted_meanwhile_is_not_acknowledged(
 
 
 @pytest.mark.asyncio
-async def test_an_add_that_loses_a_creation_race_writes_to_the_winners_session_at_once(
-    minimal_conf, patched_resource_manager, partition_registry, monkeypatch
+@pytest.mark.parametrize("memory_type", list(MemoryType))
+async def test_a_search_of_a_missing_or_pending_session_is_refused(
+    minimal_conf, patched_resource_manager, partition_registry, memory_type
 ):
-    monkeypatch.setattr(memmachine_module, "_GET_OR_CREATE_RETRY_DELAY_SECONDS", 3600)
-    machine, episode_storage, _ = _add_episodes_machine(
+    """The search is refused for each memory type."""
+    semantic_manager = MagicMock()
+    patched_resource_manager.get_semantic_session_manager = AsyncMock(
+        return_value=semantic_manager
+    )
+    machine, _, episodic_manager = _add_episodes_machine(
         minimal_conf, patched_resource_manager
     )
-    winner: list[str] = []
+    await partition_registry.reserve("pending")
 
-    async def created_by_another_caller(session_key: str, **kwargs) -> None:
-        winner.append(await _create_partition(partition_registry, session_key))
-        raise PartitionAlreadyExistsError("memmachine", session_key)
+    for session_key, error in (
+        ("missing", SessionNotFoundError),
+        ("pending", PartitionPendingError),
+    ):
+        with pytest.raises(error):
+            await machine.query_search(
+                DummySessionData(session_key),
+                target_memories=[memory_type],
+                query="anything",
+            )
 
-    monkeypatch.setattr(machine, "_create_partition", created_by_another_caller)
-
-    await asyncio.wait_for(
-        machine.add_episodes(
-            DummySessionData("alpha"), [_ENTRY], target_memories=[MemoryType.Episodic]
-        ),
-        timeout=5,
-    )
-
-    assert episode_storage.add_episodes.await_args.args[0] == winner[0]
+    semantic_manager.search.assert_not_called()
+    episodic_manager.open_episodic_memory.assert_not_called()
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("no_retry_delay")
-async def test_an_add_waits_for_a_pending_session_to_become_live(
-    minimal_conf, patched_resource_manager, partition_registry
-):
-    machine, episode_storage, _ = _add_episodes_machine(
-        minimal_conf, patched_resource_manager
-    )
-    reservation = await partition_registry.reserve("alpha")
-    resolve = partition_registry.resolve
-    lookups = 0
-
-    async def confirmed_after_the_first_lookup(partition_name: str):
-        nonlocal lookups
-        lookups += 1
-        if lookups == 2:
-            await reservation.confirm()
-        return await resolve(partition_name)
-
-    partition_registry.resolve = confirmed_after_the_first_lookup
-
-    await machine.add_episodes(
-        DummySessionData("alpha"), [_ENTRY], target_memories=[MemoryType.Episodic]
-    )
-
-    assert episode_storage.add_episodes.await_args.args[0] == str(
-        reservation.partition_uuid
-    )
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("no_retry_delay")
-async def test_an_add_raises_partition_pending_for_a_session_that_stays_pending(
+async def test_an_add_to_a_pending_session_raises_partition_pending(
     minimal_conf, patched_resource_manager, partition_registry
 ):
     machine, episode_storage, _ = _add_episodes_machine(
@@ -2295,9 +2250,6 @@ async def test_add_episodes_skips_semantic_memory_when_disabled(
     episodic_session = AsyncMock()
     episodic_manager = MagicMock()
     episodic_manager.open_episodic_memory.return_value = _async_cm(episodic_session)
-    episodic_manager.open_or_create_episodic_memory.return_value = _async_cm(
-        episodic_session
-    )
     patched_resource_manager.get_episodic_memory_manager = AsyncMock(
         return_value=episodic_manager
     )
@@ -2313,7 +2265,7 @@ async def test_add_episodes_skips_semantic_memory_when_disabled(
 
 @pytest.mark.asyncio
 async def test_query_search_skips_semantic_memory_when_disabled(
-    minimal_conf, patched_resource_manager, monkeypatch
+    minimal_conf, patched_resource_manager, monkeypatch, partition_registry
 ):
     """A search must degrade to episodic-only while semantic memory is disabled."""
     minimal_conf.semantic_memory.enabled = False
@@ -2334,6 +2286,7 @@ async def test_query_search_skips_semantic_memory_when_disabled(
     patched_resource_manager.get_semantic_session_manager = AsyncMock()
 
     memmachine = MemMachine(minimal_conf, patched_resource_manager)
+    await _create_partition(partition_registry, "disabled-search")
 
     result = await memmachine.query_search(dummy_session, query="find")
 
@@ -2345,7 +2298,7 @@ async def test_query_search_skips_semantic_memory_when_disabled(
 
 @pytest.mark.asyncio
 async def test_query_search_uses_semantic_memory_when_enabled(
-    minimal_conf, patched_resource_manager, monkeypatch
+    minimal_conf, patched_resource_manager, monkeypatch, partition_registry
 ):
     """The enabled counterpart of the disabled tests above.
 
@@ -2391,6 +2344,7 @@ async def test_query_search_uses_semantic_memory_when_enabled(
     )
 
     memmachine = MemMachine(minimal_conf, patched_resource_manager)
+    await _create_partition(partition_registry, "enabled-search")
 
     result = await memmachine.query_search(dummy_session, query="find")
 

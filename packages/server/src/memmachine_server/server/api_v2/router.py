@@ -330,10 +330,6 @@ async def add_memories(
         raise RestError(
             code=409, message="Project creation has not completed", ex=e
         ) from e
-    except PartitionCreateAttemptsExhaustedError as e:
-        raise RestError(
-            code=409, message=_CONCURRENT_CREATE_OR_DELETE_MESSAGE, ex=e
-        ) from e
     return AddMemoriesResponse(results=results)
 
 
@@ -355,18 +351,12 @@ async def search_memories(
         )
     except ValueError as e:
         raise RestError(code=422, message="invalid argument", ex=e) from e
+    except SessionNotFoundError as e:
+        raise RestError(code=404, message="Project does not exist", ex=e) from e
     except PartitionPendingError as e:
         raise RestError(
             code=409, message="Project creation has not completed", ex=e
         ) from e
-    except PartitionCreateAttemptsExhaustedError as e:
-        raise RestError(
-            code=409, message=_CONCURRENT_CREATE_OR_DELETE_MESSAGE, ex=e
-        ) from e
-    except RuntimeError as e:
-        if "No session info found for session" in str(e):
-            raise RestError(code=404, message="Project does not exist", ex=e) from e
-        raise
 
 
 @router.post(

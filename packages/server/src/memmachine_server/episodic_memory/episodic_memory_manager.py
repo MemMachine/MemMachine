@@ -12,7 +12,6 @@ from memmachine_server.common.configuration.episodic_config import EpisodicMemor
 from memmachine_server.common.data_types import PropertyValue
 from memmachine_server.common.errors import (
     EpisodicMemoryManagerClosedError,
-    SessionAlreadyExistsError,
     SessionDeletedError,
     SessionInUseError,
     SessionNotFoundError,
@@ -228,85 +227,6 @@ class EpisodicMemoryManager:
             yield instance
         finally:
             await self._update_cache(instance, session_key)
-
-    @asynccontextmanager
-    async def open_or_create_episodic_memory(
-        self,
-        session_key: str,
-        episodic_memory_config: EpisodicMemoryConf,
-        description: str,
-        metadata: dict[str, JsonValue],
-        config: dict[str, JsonValue] | None = None,
-    ) -> AsyncGenerator[EpisodicMemory, None]:
-        """
-        Create a new episodic memory instance and store its configuration if it doesn't exist. If the session already exists, it will be opened and returned.
-
-        Args:
-            session_key: The unique identifier for the session.
-            episodic_memory_config: Parameters for configuring the episodic memory.
-            description: A brief description of the session.
-            metadata: User-defined metadata for the session.
-            config: Additional configuration values for the session metadata.
-
-        """
-        instance: EpisodicMemory | None = None
-        if config is None:
-            config = {}
-        async with self._close_lock.read_lock():
-            if self._closed:
-                raise EpisodicMemoryManagerClosedError
-            async with self._session_lock(session_key).read_lock():
-                instance = await self._instance_cache.get(session_key)
-            if instance is None:
-                async with self._session_lock(session_key).write_lock():
-                    # Check if the instance is in the cache
-                    instance = await self._instance_cache.get(session_key)
-                    if instance is None:
-                        # try to load from the database
-                        stored_config = await self._get_active_session_config(
-                            session_key
-                        )
-                        if stored_config is not None:
-                            instance = await self._create_episodic_memory(
-                                session_key, stored_config
-                            )
-
-                    if instance is None:
-                        # session does not exist, create it
-                        try:
-                            await self._session_data_manager.create_or_validate_session(
-                                session_key,
-                                config,
-                                episodic_memory_config,
-                                description,
-                                metadata,
-                            )
-                        except SessionAlreadyExistsError:
-                            # A different worker created the session after our read.
-                            stored_config = await self._get_active_session_config(
-                                session_key
-                            )
-                            if stored_config is None:
-                                raise
-                            episodic_memory_config = stored_config
-                        instance = await self._create_episodic_memory(
-                            session_key, episodic_memory_config
-                        )
-        try:
-            yield instance
-        finally:
-            await self._update_cache(instance, session_key)
-
-    async def _get_active_session_config(
-        self, session_key: str
-    ) -> EpisodicMemoryConf | None:
-        """Load a session's stored configuration and reject deleted sessions."""
-        session_info = await self.get_session_info(session_key)
-        if session_info is None:
-            return None
-        if session_info.status != SessionDataManager.SessionStatus.Active:
-            raise SessionDeletedError(session_key)
-        return session_info.episode_memory_conf
 
     async def delete_episodic_session(self, session_key: str) -> None:
         """

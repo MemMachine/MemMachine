@@ -56,7 +56,6 @@ from memmachine_server.common.metrics_factory import OperationTracker
 from memmachine_server.common.partition_registry import (
     ListedPartition,
     PartitionAlreadyExistsError,
-    PartitionCreateAttemptsExhaustedError,
     PartitionDeletedError,
     PartitionManager,
     PartitionPendingError,
@@ -115,11 +114,6 @@ _PARTITION_NAMESPACE = "memmachine"
 The registry finds a partition by its namespace and its name, so the
 namespace stays the same for the registered partitions to stay findable.
 """
-
-# Maximum number of attempts to get or create a partition, and the seconds to
-# wait after an attempt that found the partition pending.
-_MAX_GET_OR_CREATE_ATTEMPTS = 10
-_GET_OR_CREATE_RETRY_DELAY_SECONDS = 1
 
 # Number of partitions requested from the registry in one listing call.
 _SESSION_LIST_PAGE_SIZE = 1000
@@ -481,55 +475,26 @@ class MemMachine:
         except (PartitionPendingError, ValueError):
             return None
 
-    async def _get_or_create_partition(self, session_key: str) -> Registration:
+    async def _resolve_session(self, session_key: str) -> Registration:
         """
-        Return the live partition registered under a session key, creating it if no partition has the session key.
-
-        A partition created here has the deployment's default configuration.
-        If another creation has the session key pending, this waits and
-        retries a bounded number of times.
+        Return the live partition registered under a session key.
 
         Raises:
-            ValueError:
-                If the registry refuses the session key as a partition name.
+            SessionNotFoundError:
+                If no partition has the session key, or if the registry
+                refuses the session key as a partition name.
             PartitionPendingError:
-                If the partition is pending under another creation at the
-                last attempt.
-            PartitionCreateAttemptsExhaustedError:
-                If the registry gave up creating the partition, or if the
-                last attempt was interrupted by a concurrent creation or
-                deletion under the same session key.
-            Exception:
-                Whatever a store raised while creating the partition.
+                If the partition that has the session key is pending.
 
         """
         partition_manager = await self._partition_manager()
-        pending_error: PartitionPendingError | None = None
-        for _ in range(_MAX_GET_OR_CREATE_ATTEMPTS):
-            if pending_error is not None:
-                await asyncio.sleep(_GET_OR_CREATE_RETRY_DELAY_SECONDS)
-            try:
-                registration = await partition_manager.resolve_partition(session_key)
-                if registration is None:
-                    await self._create_partition(session_key)
-                    registration = await partition_manager.resolve_partition(
-                        session_key
-                    )
-            except PartitionPendingError as err:
-                pending_error = err
-                continue
-            except (PartitionAlreadyExistsError, PartitionDeletedError):
-                pending_error = None
-                continue
-            pending_error = None
-            if registration is not None:
-                return registration
-        if pending_error is not None:
-            raise pending_error
-        raise PartitionCreateAttemptsExhaustedError(
-            f"Getting or creating the partition of session {session_key!r} made "
-            f"no progress after {_MAX_GET_OR_CREATE_ATTEMPTS} attempts"
-        )
+        try:
+            registration = await partition_manager.resolve_partition(session_key)
+        except ValueError as err:
+            raise SessionNotFoundError(session_key) from err
+        if registration is None:
+            raise SessionNotFoundError(session_key)
+        return registration
 
     @staticmethod
     async def _require_live_partition(
@@ -633,6 +598,11 @@ class MemMachine:
         """Return the resource manager."""
         return self._resources
 
+    def _require_episodic_memory_enabled(self) -> None:
+        """Raise ResourceNotReadyError if the deployment disables episodic memory."""
+        if not self._conf.episodic_memory.enabled:
+            raise ResourceNotReadyError("Episodic memory is disabled")
+
     def _with_default_episodic_memory_conf(
         self,
         *,
@@ -656,8 +626,7 @@ class MemMachine:
         """
         # Get default prompts from config, with fallbacks
         try:
-            if not self._conf.episodic_memory.enabled:
-                raise ResourceNotReadyError("Episodic memory is disabled")
+            self._require_episodic_memory_enabled()
             if user_conf is None:
                 user_conf = EpisodicMemoryConfPartial()
             user_conf.session_key = session_key
@@ -1088,16 +1057,15 @@ class MemMachine:
             ValueError:
                 If an entry's metadata holds a key that is not a legal user
                 property key (`validate_user_property_key`), before any store
-                is written, or if the registry refuses the session key as a
-                partition name.
+                is written.
             PartitionPendingError:
-                If the session's partition stays pending under another
-                creation.
-            PartitionCreateAttemptsExhaustedError:
-                If getting or creating the session's partition made no
-                progress.
+                If the session's creation has not completed.
             SessionNotFoundError:
-                If the session was deleted while the episodes were added.
+                If the session does not exist, before any store is written,
+                or if it was deleted while the episodes were added.
+            ResourceNotReadyError:
+                If episodic memory is targeted and the deployment disables
+                it. The other stores are still written.
 
         """
         episode_storage = await self._resources.get_episode_storage()
@@ -1106,7 +1074,7 @@ class MemMachine:
         for entry in episode_entries:
             for key in entry.metadata or {}:
                 validate_user_property_key(key)
-        registration = await self._get_or_create_partition(session_data.session_key)
+        registration = await self._resolve_session(session_data.session_key)
         partition_key = str(registration.partition_uuid)
         created_at = datetime.now(UTC)
         # UUID order preserves input order within a batch when timestamps tie.
@@ -1139,13 +1107,9 @@ class MemMachine:
             )
 
             async def add_to_episodic_memory() -> None:
-                async with episodic_memory_manager.open_or_create_episodic_memory(
-                    session_key=partition_key,
-                    description="",
-                    episodic_memory_config=self._with_default_episodic_memory_conf(
-                        session_key=partition_key
-                    ),
-                    metadata={},
+                self._require_episodic_memory_enabled()
+                async with episodic_memory_manager.open_episodic_memory(
+                    partition_key
                 ) as episodic_session:
                     await episodic_session.add_memory_episodes(episodes)
 
@@ -1195,7 +1159,7 @@ class MemMachine:
     async def _search_episodic_memory(
         self,
         *,
-        session_data: InstanceOf[SessionData],
+        partition_key: str,
         query: str,
         limit: int | None = None,
         expand_context: int = 0,
@@ -1207,7 +1171,7 @@ class MemMachine:
         Query episodic memory for relevant episodes.
 
         Args:
-            session_data: Session context used to select the memory.
+            partition_key: The key the session's episodic memory is stored under.
             query: Query string.
             limit: Optional maximum number of results.
             expand_context: Number of surrounding episodes to return with each match.
@@ -1216,23 +1180,19 @@ class MemMachine:
             retrieval_agent: Optional top-level retrieval agent for long-term search.
 
         Returns:
-            Episodic memory query response, if episodic memory is enabled.
+            Episodic memory query response, or None if the session disables
+            episodic memory.
+
+        Raises:
+            ResourceNotReadyError:
+                If the deployment disables episodic memory.
 
         """
         episodic_memory_manager = await self._resources.get_episodic_memory_manager()
-        # Resolved first so that a search the configuration refuses, such as
-        # one on a deployment with episodic memory disabled, creates nothing.
-        self._with_default_episodic_memory_conf(session_key=session_data.session_key)
-        registration = await self._get_or_create_partition(session_data.session_key)
-        partition_key = str(registration.partition_uuid)
+        self._require_episodic_memory_enabled()
 
-        async with episodic_memory_manager.open_or_create_episodic_memory(
-            session_key=partition_key,
-            description="",
-            episodic_memory_config=self._with_default_episodic_memory_conf(
-                session_key=partition_key
-            ),
-            metadata={},
+        async with episodic_memory_manager.open_episodic_memory(
+            partition_key
         ) as episodic_session:
             if retrieval_agent is None or episodic_session.long_term_memory is None:
                 response = await episodic_session.query_memory(
@@ -1433,16 +1393,28 @@ class MemMachine:
         Returns:
             Aggregated search results across memory types.
 
+        Raises:
+            ValueError:
+                If `search_filter` is malformed.
+            PartitionPendingError:
+                If the session's creation has not completed.
+            SessionNotFoundError:
+                If the session does not exist.
+            ResourceNotReadyError:
+                If episodic memory is targeted and the deployment disables
+                it.
+
         """
         episodic_task: Task | None = None
         semantic_task: Task | None = None
 
         property_filter = parse_filter(search_filter) if search_filter else None
+        registration = await self._resolve_session(session_data.session_key)
         if MemoryType.Episodic in target_memories:
             retrieval_agent = await self._get_retrieval_agent() if agent_mode else None
             episodic_task = asyncio.create_task(
                 self._search_episodic_memory(
-                    session_data=session_data,
+                    partition_key=str(registration.partition_uuid),
                     query=query,
                     limit=limit,
                     expand_context=expand_context,

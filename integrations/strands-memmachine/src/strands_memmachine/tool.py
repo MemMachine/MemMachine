@@ -70,6 +70,7 @@ Usage:
 import json
 import logging
 import os
+import time
 from typing import Any, Dict, List, Optional
 
 import requests
@@ -274,7 +275,18 @@ class MemMachineClient:
         """
         url = f"{self.base_url}{path}"
         logger.debug("MemMachine API %s %s", method, url)
-        response = self.session.request(method, url, json=json_data, timeout=60)
+        for wait in (0.1, 1, 10, 0):
+            response = self.session.request(method, url, json=json_data, timeout=60)
+            if path not in ("/v2/memories", "/v2/memories/search") or response.status_code not in (404, 409):
+                break
+            # The project is missing (404) or being created (409). It is the
+            # server's default project, because the request names none.
+            project = {"org_id": "universal", "project_id": "universal"}
+            created = self.session.post(f"{self.base_url}/v2/projects", json=project, timeout=60)
+            if created.status_code == 409:
+                time.sleep(wait)
+            elif not created.ok:
+                break
         response.raise_for_status()
         return response
 

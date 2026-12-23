@@ -46,9 +46,19 @@ def _dict_to_filter_string(filter_dict: dict[str, str]) -> str:
     return " AND ".join(conditions)
 
 
+def create_project() -> None:
+    """Create the chatbot's project. If it exists, this changes nothing."""
+    requests.post(
+        f"{MEMMACHINE_PORT}/api/v2/projects",
+        json={"org_id": ORG_ID, "project_id": PROJECT_ID},
+        timeout=10,
+    )
+
+
 def ingest_and_rewrite(user_id: str, query: str) -> str:
     """Pass a raw user message through the memory server and get context-aware response."""
     print("entered ingest_and_rewrite")
+    create_project()
 
     # Ingest memory with user_id in metadata for filtering
     requests.post(
@@ -182,6 +192,7 @@ def ingest_memories(user_id: str, memories_text: str) -> bool:
         True if successful, False otherwise
     """
     try:
+        create_project()
         # Ingest the memories as an episode using v2 API with user_id in metadata
         resp = requests.post(
             f"{MEMMACHINE_PORT}/api/v2/memories",

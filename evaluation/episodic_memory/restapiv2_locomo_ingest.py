@@ -141,6 +141,9 @@ def main():
     with open(f"ingest_metrics_before_{os.getpid()}.json", "w") as fp:
         json.dump(metrics_before, fp, indent=4)
 
+    # The adds below name no project, so the server uses universal/universal.
+    mmai.add_project("universal", "universal")
+
     print(f"batch_size={args.batch_size}")
     for idx, item in enumerate(locomo_data):
         # loop through conversations

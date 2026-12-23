@@ -68,13 +68,14 @@ To allow Claude Code to access the MemMachine MCP, create or edit the `.mcp.json
       "command": "docker",
       "args": [
         "exec",
+        "-e",
+        "MM_USER_ID=your-username",
         "-i",
         "memmachine-app",
         "/app/.venv/bin/memmachine-mcp-stdio"
       ],
       "env": {
         "MEMORY_CONFIG": "/app/configuration.yml",
-        "MM_USER_ID": "your-username",
         "PYTHONUNBUFFERED": "1"
       }
     }
@@ -152,6 +153,24 @@ If you have MemMachine installed locally, create or edit the `.mcp.json` file in
 <Note> 
 **Crucial for Claude Code:** You must verify that your connection settings in `.mcp.json` match the bridge configuration in `./.claude/settings.local.json`. Claude Code uses the latter to maintain persistent authorization for the MCP server. 
 </Note>
+
+</Step>
+
+<Step title="Create the Project">
+
+The MCP tools do not create projects, so create the one that the MCP server uses for your `MM_USER_ID`.
+
+**Option A (Docker):**
+
+```bash
+uvx --from memmachine-client mem-cli --base-url http://localhost:8080 projects get-or-create --org-id mcp-universal --project-id mcp-your-username
+```
+
+**Option B (Direct Command):** run [`tools/create_mcp_project.py`](https://github.com/MemMachine/MemMachine/blob/main/tools/create_mcp_project.py) from the MemMachine repository, in the Python environment that has MemMachine installed:
+
+```bash
+MEMORY_CONFIG=/absolute/path/to/config.yml MM_USER_ID=your-username python tools/create_mcp_project.py
+```
 
 </Step>
 
