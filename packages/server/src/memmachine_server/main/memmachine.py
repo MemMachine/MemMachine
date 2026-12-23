@@ -73,6 +73,7 @@ from memmachine_server.common.session_manager.session_data_manager import (
 from memmachine_server.episodic_memory import EpisodicMemory
 from memmachine_server.episodic_memory.long_term_memory.service_locator import (
     deployment_event_memory_ids,
+    start_event_memory_purge,
 )
 from memmachine_server.retrieval_agent import create_retrieval_agent
 from memmachine_server.retrieval_agent.common.agent_api import (
@@ -585,6 +586,7 @@ class MemMachine:
         # and the namespace's background purge rounds, so deleted partitions
         # are purged from the time MemMachine starts.
         await self._partition_manager()
+        await start_event_memory_purge(self._resources)
         self._started = True
 
         if self._conf.semantic_memory.enabled:

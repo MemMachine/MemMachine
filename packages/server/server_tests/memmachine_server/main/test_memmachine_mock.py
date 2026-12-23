@@ -219,10 +219,13 @@ def partitioned_store(monkeypatch) -> NonCallableMagicMock:
 
 
 @pytest.fixture
-def patched_resource_manager(monkeypatch, partition_registry, partitioned_store):
+def patched_resource_manager(
+    monkeypatch, partition_registry, partitioned_store, minimal_conf
+):
     """Replace :class:`ResourceManagerImpl` with a controllable double, over a real partition registry."""
 
     fake_manager = AsyncMock()
+    fake_manager.config = minimal_conf
     fake_manager.get_partition_registry = AsyncMock(return_value=partition_registry)
     fake_manager.get_metrics_factory = AsyncMock(return_value=None)
     monkeypatch.setattr(
