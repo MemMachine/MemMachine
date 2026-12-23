@@ -2,7 +2,7 @@
 
 import math
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, ClassVar, override
 from uuid import UUID, uuid5
 
@@ -165,7 +165,10 @@ class QdrantVectorStorePartition(VectorStorePartition):
         }
         for key, value in record.properties.items():
             if isinstance(value, datetime):
-                payload[key] = ensure_tz_aware(value)
+                # The instant in UTC, which is all a filter compares:
+                # qdrant-client drops the seconds component of an offset,
+                # which would store another instant.
+                payload[key] = ensure_tz_aware(value).astimezone(UTC)
             else:
                 payload[key] = value
         return models.PointStruct(
