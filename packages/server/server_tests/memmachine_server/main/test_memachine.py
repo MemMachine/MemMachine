@@ -245,7 +245,6 @@ async def test_memmachine_a_session_created_again_holds_none_of_the_deleted_sess
         )
         assert found.episodic_memory is not None
         assert found.episodic_memory.long_term_memory.episodes == []
-        assert found.episodic_memory.short_term_memory.episodes == []
     finally:
         if await memmachine.get_session(session_key) is not None:
             await memmachine.delete_session(session)

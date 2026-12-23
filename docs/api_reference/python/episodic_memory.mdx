@@ -24,16 +24,10 @@ The server maps the high-level `MemoryMessage` from the client into a persistent
 
 ## Memory Configuration
 
-The server allows for granular control over how episodic data is handled through two distinct sub-modules:
+The server allows control over how episodic data is stored and searched via long-term memory:
 
-### 1. Short-Term Memory (STM)
-- **Responsibility:** Manages the immediate context window.
-- **Server Logic:** Controls the retrieval of the most recent N episodes to provide "sliding window" context for LLM prompts.
-- **Operations:** `configure_short_term_memory` allows the server to toggle STM usage or adjust window sizes.
-
-### 2. Long-Term Memory (LTM)
+### Long-Term Memory (LTM)
 - **Responsibility:** Manages the persistent, vector-indexed history of a session.
-- **Server Logic:** Handles the "summarization" loop, where older episodic memories are condensed to save space while retaining semantic meaning.
 - **Operations:** `configure_long_term_memory` enables or disables the backend vector-search retrieval for historical context.
 
 ---
@@ -47,7 +41,6 @@ This dataclass defines the environment for a memory instance.
 | :--- | :--- | :--- |
 | `session_key` | `str` | The key the session's data is stored under. MemMachine passes the string of the project's partition UUID. |
 | `long_term_memory` | `LongTermMemory` | The backend vector store instance for this session. |
-| `short_term_memory` | `ShortTermMemory` | The backend relational/cache store for the context window. |
 | `metrics_factory` | `MetricsFactory` | Telemetry provider for monitoring ingestion rates. |
 
 ### `EpisodeEntry` (Internal Model)

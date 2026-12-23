@@ -31,7 +31,6 @@ MemMachine is an open-source **long-term memory layer** for AI agents and LLM-po
 
 - **Episodic Memory**: Graph-based conversational context that persists across sessions
 - **Profile Memory**: Long-term user facts and preferences stored in SQL
-- **Working Memory**: Short-term context for the current session
 - **Agent Memory Persistence**: Memory that survives restarts, sessions, and even model changes
 
 ## Quick Start
@@ -119,7 +118,7 @@ See the [MCP documentation](https://docs.memmachine.ai/integrations/mcp) for set
 
 ## Key Features
 
-- **Multiple Memory Types**: Working (short-term), Episodic (long-term conversational), and Profile (user facts) memory
+- **Multiple Memory Types**: Episodic (conversational) and Profile (user facts) memory
 - **Developer-Friendly APIs**: Python SDK, RESTful API, TypeScript SDK, and MCP server interfaces
 - **Flexible Storage**: Graph database (Neo4j) for episodic memory, SQL for profiles
 - **LLM Agnostic**: Works with OpenAI, Anthropic, Bedrock, Ollama, and any LLM provider

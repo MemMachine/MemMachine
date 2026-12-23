@@ -36,8 +36,7 @@ class SessionDataPartitionedStore(PartitionedStore):
     The session data manager as a partitioned store.
 
     Creating a partition writes the partition's record. Purging deletes
-    nothing, so the purge is finished at once. Dropping deletes the record,
-    and the short-term memory summary stored beside it.
+    nothing, so the purge is finished at once. Dropping deletes the record.
     """
 
     def __init__(

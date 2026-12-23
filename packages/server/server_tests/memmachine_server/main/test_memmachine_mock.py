@@ -27,7 +27,6 @@ from memmachine_server.common.configuration.episodic_config import (
     EpisodicMemoryConfPartial,
     EventLongTermMemoryConf,
     LongTermMemoryConfPartial,
-    ShortTermMemoryConfPartial,
 )
 from memmachine_server.common.configuration.retrieval_config import RetrievalAgentConf
 from memmachine_server.common.episode_store import (
@@ -121,9 +120,7 @@ async def test_delete_session_raises_session_not_found(
         await memmachine.delete_session(DummySessionData("missing-session"))
 
 
-def _minimal_conf(
-    short_memory_enabled: bool = True, long_term_memory_enabled: bool = True
-) -> Configuration:
+def _minimal_conf(long_term_memory_enabled: bool = True) -> Configuration:
     """Provide the minimal subset of configuration accessed in tests."""
     mock_rerankers = MagicMock()
     mock_rerankers.contains_reranker.return_value = True
@@ -142,17 +139,11 @@ def _minimal_conf(
     ret = MagicMock()
     ret.resources = resource_conf
     ret.episodic_memory = EpisodicMemoryConfPartial(
-        short_term_memory=ShortTermMemoryConfPartial(
-            summary_prompt_system=None,
-            summary_prompt_user=None,
-            llm_model=None,
-        ),
         long_term_memory=LongTermMemoryConfPartial(
             vector_graph_store=None,
             embedder="default-embedder",
             reranker="default-reranker",
         ),
-        short_term_memory_enabled=short_memory_enabled,
         long_term_memory_enabled=long_term_memory_enabled,
     )
     ret.default_long_term_memory_embedder = "default-embedder"
@@ -163,13 +154,7 @@ def _minimal_conf(
     semantic_conf.llm_model = None
     semantic_conf.storage_configured.return_value = False
     ret.semantic_memory = semantic_conf
-    prompt_conf = MagicMock()
-    prompt_conf.episode_summary_system_prompt = "You are a helpful assistant."
-    prompt_conf.episode_summary_user_prompt = (
-        "Based on the following episodes: {episodes}, and the previous summary: {summary}, "
-        "please update the summary. Keep it under {max_length} characters."
-    )
-    ret.prompt = prompt_conf
+    ret.prompt = MagicMock()
     return ret
 
 
@@ -321,28 +306,18 @@ def test_with_default_episodic_memory_conf_uses_fallbacks(
 
     assert conf.session_key == "session-1"
     assert conf.long_term_memory is not None
-    assert conf.short_term_memory is not None
     assert isinstance(conf.long_term_memory, DeclarativeLongTermMemoryConf)
     assert conf.long_term_memory.embedder == "default-embedder"
     assert conf.long_term_memory.reranker == "default-reranker"
     assert conf.long_term_memory.vector_graph_store == "default_store"
-    assert conf.short_term_memory.llm_model == "gpt-4.1"
-    assert conf.short_term_memory.summary_prompt_system.startswith(
-        "You are a helpful assistant."
-    )
-    assert (
-        "Based on the following episodes" in conf.short_term_memory.summary_prompt_user
-    )
 
 
-def test_with_default_retrieval_agent_llm_falls_back_to_stm_model(
+def test_with_default_retrieval_agent_llm_falls_back_to_semantic_model(
     minimal_conf_factory, patched_resource_manager
 ):
     min_conf = minimal_conf_factory()
-    assert min_conf.episodic_memory.short_term_memory is not None
 
-    min_conf.episodic_memory.short_term_memory.llm_model = "fallback-llm"
-    min_conf.semantic_memory.llm_model = None
+    min_conf.semantic_memory.llm_model = "fallback-llm"
     min_conf.retrieval_agent.llm_model = None
     min_conf.resources.language_models.contains_language_model.side_effect = (
         lambda model_name: model_name == "fallback-llm"
@@ -353,49 +328,20 @@ def test_with_default_retrieval_agent_llm_falls_back_to_stm_model(
     assert memmachine._conf.retrieval_agent.llm_model == "fallback-llm"
 
 
-def test_with_default_short_conf_enable_status(
-    minimal_conf_factory, patched_resource_manager
-):
-    min_conf = minimal_conf_factory(
-        short_memory_enabled=False, long_term_memory_enabled=True
-    )
-    memmachine = MemMachine(min_conf, patched_resource_manager)
-    conf = memmachine._with_default_episodic_memory_conf(session_key="session-2")
-    assert min_conf.episodic_memory.short_term_memory_enabled is False
-    assert min_conf.episodic_memory.long_term_memory_enabled is True
-    assert conf.short_term_memory_enabled is False
-    assert conf.long_term_memory_enabled is True
-    user_conf = EpisodicMemoryConfPartial(
-        short_term_memory_enabled=True,
-        long_term_memory_enabled=False,
-    )
-    conf = memmachine._with_default_episodic_memory_conf(
-        session_key="session-2", user_conf=user_conf
-    )
-    assert conf.short_term_memory_enabled is True
-    assert conf.long_term_memory_enabled is False
-
-
 def test_with_default_long_conf_enable_status(
     minimal_conf_factory, patched_resource_manager
 ):
-    min_conf = minimal_conf_factory(
-        short_memory_enabled=True, long_term_memory_enabled=False
-    )
+    min_conf = minimal_conf_factory(long_term_memory_enabled=False)
     memmachine = MemMachine(min_conf, patched_resource_manager)
     conf = memmachine._with_default_episodic_memory_conf(session_key="session-2")
-    assert min_conf.episodic_memory.short_term_memory_enabled is True
     assert min_conf.episodic_memory.long_term_memory_enabled is False
-    assert conf.short_term_memory_enabled is True
     assert conf.long_term_memory_enabled is False
     user_conf = EpisodicMemoryConfPartial(
-        short_term_memory_enabled=False,
         long_term_memory_enabled=True,
     )
     conf = memmachine._with_default_episodic_memory_conf(
         session_key="session-2", user_conf=user_conf
     )
-    assert conf.short_term_memory_enabled is False
     assert conf.long_term_memory_enabled is True
 
 
@@ -507,7 +453,7 @@ async def test_create_session_passes_generated_config(
 
     assert episodic_conf.long_term_memory.embedder == "custom-embed"
     assert episodic_conf.long_term_memory.reranker == "custom-reranker"
-    assert episodic_conf.short_term_memory.session_key == await _partition_key(
+    assert episodic_conf.session_key == await _partition_key(
         partition_registry, "alpha"
     )
     assert kwargs["description"] == "demo"
@@ -523,10 +469,6 @@ async def test_query_search_runs_targeted_memory_tasks(
         return_value=EpisodicMemory.QueryResponse(
             long_term_memory=EpisodicMemory.QueryResponse.LongTermMemoryResponse(
                 episodes=[]
-            ),
-            short_term_memory=EpisodicMemory.QueryResponse.ShortTermMemoryResponse(
-                episodes=[],
-                episode_summary=[],
             ),
         )
     )
@@ -579,10 +521,6 @@ async def test_query_search_uses_retrieval_agent_when_agent_mode_enabled(
             long_term_memory=EpisodicMemory.QueryResponse.LongTermMemoryResponse(
                 episodes=[]
             ),
-            short_term_memory=EpisodicMemory.QueryResponse.ShortTermMemoryResponse(
-                episodes=[],
-                episode_summary=[],
-            ),
         )
     )
     monkeypatch.setattr(MemMachine, "_search_episodic_memory", async_episodic)
@@ -602,47 +540,26 @@ async def test_query_search_uses_retrieval_agent_when_agent_mode_enabled(
 
 
 @pytest.mark.asyncio
-async def test_query_episodic_with_retrieval_agent_searches_long_then_short(
+async def test_query_episodic_with_retrieval_agent_dedupes_long_term_episodes(
     minimal_conf, patched_resource_manager
 ):
     memmachine = MemMachine(minimal_conf, patched_resource_manager)
 
     long_episode = _make_episode("long-1", "s1")
-    short_episode = _make_episode("short-1", "s1")
 
     long_only_response = EpisodicMemory.QueryResponse(
         long_term_memory=EpisodicMemory.QueryResponse.LongTermMemoryResponse(
-            episodes=[EpisodeResponse(score=0.8, **long_episode.model_dump())]
-        ),
-        short_term_memory=EpisodicMemory.QueryResponse.ShortTermMemoryResponse(
-            episodes=[],
-            episode_summary=[""],
-        ),
-    )
-    short_only_response = EpisodicMemory.QueryResponse(
-        long_term_memory=EpisodicMemory.QueryResponse.LongTermMemoryResponse(
-            episodes=[]
-        ),
-        short_term_memory=EpisodicMemory.QueryResponse.ShortTermMemoryResponse(
-            episodes=[EpisodeResponse(**short_episode.model_dump())],
-            episode_summary=["short-summary"],
+            episodes=[
+                EpisodeResponse(score=0.8, **long_episode.model_dump()),
+                EpisodeResponse(score=0.7, **long_episode.model_dump()),
+            ]
         ),
     )
 
     episodic_session = object.__new__(EpisodicMemory)
     episodic_session._session_key = "s1"
     episodic_session._long_term_memory = MagicMock()
-    episodic_session._short_term_memory = MagicMock()
-
-    async def _query_memory_side_effect(*_args, **kwargs):
-        mode = kwargs["mode"]
-        if mode is EpisodicMemory.QueryMode.LONG_TERM_ONLY:
-            return long_only_response
-        if mode is EpisodicMemory.QueryMode.SHORT_TERM_ONLY:
-            return short_only_response
-        raise AssertionError(f"Unexpected mode: {mode}")
-
-    episodic_session.query_memory = AsyncMock(side_effect=_query_memory_side_effect)
+    episodic_session.query_memory = AsyncMock(return_value=long_only_response)
 
     class _TestRetrievalAgent:
         async def do_query(self, _policy, query_param):
@@ -653,7 +570,6 @@ async def test_query_episodic_with_retrieval_agent_searches_long_then_short(
                 expand_context=query_param.expand_context,
                 score_threshold=query_param.score_threshold,
                 property_filter=query_param.property_filter,
-                mode=EpisodicMemory.QueryMode.LONG_TERM_ONLY,
             )
             assert long_term_response is not None
             episodes = [
@@ -685,89 +601,7 @@ async def test_query_episodic_with_retrieval_agent_searches_long_then_short(
     assert [episode.uid for episode in response.long_term_memory.episodes] == [
         _uid("long-1")
     ]
-    assert [episode.uid for episode in response.short_term_memory.episodes] == [
-        _uid("short-1")
-    ]
-    assert response.short_term_memory.episode_summary == ["short-summary"]
-    assert episodic_session.query_memory.await_count == 2
-    assert (
-        episodic_session.query_memory.await_args_list[0].kwargs["mode"]
-        is EpisodicMemory.QueryMode.LONG_TERM_ONLY
-    )
-    assert (
-        episodic_session.query_memory.await_args_list[1].kwargs["mode"]
-        is EpisodicMemory.QueryMode.SHORT_TERM_ONLY
-    )
-
-
-@pytest.mark.asyncio
-async def test_query_episodic_with_retrieval_agent_skips_short_term_when_disabled(
-    minimal_conf, patched_resource_manager
-):
-    memmachine = MemMachine(minimal_conf, patched_resource_manager)
-    long_episode = _make_episode("long-2", "s1")
-    long_only_response = EpisodicMemory.QueryResponse(
-        long_term_memory=EpisodicMemory.QueryResponse.LongTermMemoryResponse(
-            episodes=[EpisodeResponse(score=0.9, **long_episode.model_dump())]
-        ),
-        short_term_memory=EpisodicMemory.QueryResponse.ShortTermMemoryResponse(
-            episodes=[],
-            episode_summary=[""],
-        ),
-    )
-
-    episodic_session = object.__new__(EpisodicMemory)
-    episodic_session._session_key = "s1"
-    episodic_session._long_term_memory = MagicMock()
-    episodic_session._short_term_memory = None
-    episodic_session.query_memory = AsyncMock(return_value=long_only_response)
-
-    class _TestRetrievalAgent:
-        async def do_query(self, _policy, query_param):
-            assert query_param.memory is episodic_session
-            long_term_response = await query_param.memory.query_memory(
-                query=query_param.query,
-                limit=query_param.limit,
-                expand_context=query_param.expand_context,
-                score_threshold=query_param.score_threshold,
-                property_filter=query_param.property_filter,
-                mode=EpisodicMemory.QueryMode.LONG_TERM_ONLY,
-            )
-            assert long_term_response is not None
-            episodes = [
-                Episode(
-                    uid=episode.uid,
-                    content=episode.content,
-                    session_key=query_param.memory.session_key,
-                    created_at=episode.created_at or datetime.now(UTC),
-                    producer_id=episode.producer_id,
-                    producer_role=episode.producer_role,
-                    produced_for_id=episode.produced_for_id,
-                    metadata=episode.metadata,
-                )
-                for episode in long_term_response.long_term_memory.episodes
-            ]
-            return episodes, {}
-
-    response = await memmachine._query_episodic_with_retrieval_agent(
-        episodic_session=episodic_session,
-        retrieval_agent=cast(AgentToolBase, _TestRetrievalAgent()),
-        query="hello world",
-        limit=5,
-        expand_context=0,
-        score_threshold=-float("inf"),
-        search_filter=None,
-    )
-
-    assert response is not None
-    assert [episode.uid for episode in response.long_term_memory.episodes] == [
-        _uid("long-2")
-    ]
-    assert response.short_term_memory.episodes == []
     assert episodic_session.query_memory.await_count == 1
-    await_args = episodic_session.query_memory.await_args
-    assert await_args is not None
-    assert await_args.kwargs["mode"] is EpisodicMemory.QueryMode.LONG_TERM_ONLY
 
 
 @pytest.mark.asyncio
@@ -780,10 +614,6 @@ async def test_query_search_skips_unrequested_memories(
         return_value=EpisodicMemory.QueryResponse(
             long_term_memory=EpisodicMemory.QueryResponse.LongTermMemoryResponse(
                 episodes=[]
-            ),
-            short_term_memory=EpisodicMemory.QueryResponse.ShortTermMemoryResponse(
-                episodes=[],
-                episode_summary=[],
             ),
         )
     )
@@ -2075,7 +1905,6 @@ async def test_a_sessions_flags_are_updated_under_its_partition_key(
         session_key=partition_key,
         enabled=False,
         long_term_memory_enabled=None,
-        short_term_memory_enabled=None,
     )
     with pytest.raises(SessionNotFoundError, match="'beta'"):
         await machine.update_session_episodic_config("beta", enabled=False)
@@ -2324,10 +2153,6 @@ async def test_query_search_skips_semantic_memory_when_disabled(
             long_term_memory=EpisodicMemory.QueryResponse.LongTermMemoryResponse(
                 episodes=[]
             ),
-            short_term_memory=EpisodicMemory.QueryResponse.ShortTermMemoryResponse(
-                episodes=[],
-                episode_summary=[],
-            ),
         )
     )
     monkeypatch.setattr(MemMachine, "_search_episodic_memory", async_episodic)
@@ -2362,10 +2187,6 @@ async def test_query_search_uses_semantic_memory_when_enabled(
         return_value=EpisodicMemory.QueryResponse(
             long_term_memory=EpisodicMemory.QueryResponse.LongTermMemoryResponse(
                 episodes=[]
-            ),
-            short_term_memory=EpisodicMemory.QueryResponse.ShortTermMemoryResponse(
-                episodes=[],
-                episode_summary=[],
             ),
         )
     )

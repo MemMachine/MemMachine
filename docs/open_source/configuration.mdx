@@ -83,14 +83,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
           partition_registry: profile_storage
           embedder: my-openai-embedder
           reranker: my-rrf-reranker
-        short_term_memory:
-          session_key: user-session-id
-          llm_model: my-summarization-llm
-          summary_prompt_system: episode_summary_system
-          summary_prompt_user: episode_summary_user
-          message_capacity: 64000
         long_term_memory_enabled: true
-        short_term_memory_enabled: true
         enabled: true
         ```
       </Tab>
@@ -108,14 +101,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
           tombstone_retention_seconds: 86400 # Seconds a deleted partition's records wait before their purge
           embedder: my-openai-embedder # ID of the Embedder from 'resources.embedders'
           reranker: my-rrf-reranker # ID of the Reranker from 'resources.rerankers'
-        short_term_memory: # Configuration for short-term memory
-          session_key: user-session-id # Reuses parent session_key
-          llm_model: my-summarization-llm # ID of the Language Model from 'resources.language_models'
-          summary_prompt_system: episode_summary_system # System prompt for summary generation
-          summary_prompt_user: episode_summary_user # User prompt for summary generation
-          message_capacity: 64000 # Maximum length of short-term memory (default: 64000)
         long_term_memory_enabled: true # Enable long-term memory
-        short_term_memory_enabled: true # Enable short-term memory
         enabled: true # Enable episodic memory subsystem
       ```
     </Tab>
@@ -127,7 +113,6 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
     | `session_key`                   | Unique session identifier for episodic ingestion and context tracking.      | *Required*  |
     | `metrics_factory_id`            | ID of the metrics exporter factory (e.g., `prometheus`).                   | `prometheus` |
     | `long_term_memory_enabled`      | Whether long-term episodic memory is enabled.                              | `true`       |
-    | `short_term_memory_enabled`     | Whether short-term episodic memory is enabled.                             | `true`       |
     | `enabled`                       | Whether episodic memory as a whole is enabled.                             | `true`       |
     | `long_term_memory.backend`      | Long-term memory backend. Use `event` for VectorStore + SegmentStore, or `declarative` for VectorGraphStore. | `declarative` when omitted |
     | `long_term_memory.vector_store` | Event backend only: ID of a VectorStore defined in `resources.databases`. | *Required for event backend* |
@@ -138,11 +123,6 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
     | `long_term_memory.embedder`     | The ID of an embedder defined in `resources.embedders` for creating embeddings. | *Required* |
     | `long_term_memory.reranker`     | The ID of a reranker defined in `resources.rerankers` for search result re-ranking. Event backend can omit it to use embedding scores directly. | Depends on backend |
     | `long_term_memory.session_id`   | The same `session_key` used for long-term memory operations.               | *Inherited from `session_key`* |
-    | `short_term_memory.session_key` | Session key for short-term memory summarization.                           | *Inherited from `session_key`* |
-    | `short_term_memory.llm_model`   | The ID of a language model defined in `resources.language_models` for summarization. | *Required* |
-    | `short_term_memory.summary_prompt_system` | System prompt ID for short-term summarization. | *Required* |
-    | `short_term_memory.summary_prompt_user` | User prompt ID for short-term summarization. | *Required* |
-    | `short_term_memory.message_capacity` | The maximum character capacity for short-term memory.                     | `64000`      |
 
     The event backend serves every session with the vector store, segment
     store, and embedder configured here, and a project cannot choose others.
@@ -281,7 +261,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
   </Accordion>
 
   <Accordion title="Prompt">
-    Manages the default prompts used by semantic memory for organization and summarization.
+    Manages the default prompts used by semantic memory.
     <Tabs>
     <Tab title="Parameter">
     ```yaml
@@ -292,8 +272,6 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
         - profile_prompt
       default_user_categories:
         - profile_prompt
-      episode_summary_system_prompt_path: default_episode_summary_system_prompt.txt
-      episode_summary_user_prompt_path: default_episode_summary_user_prompt.txt
     ```
     </Tab>
     <Tab title="With Comment">
@@ -305,8 +283,6 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
         - profile_prompt # Default prompts for project-level semantic memory
       default_user_categories:
         - profile_prompt # Default prompts for user-level semantic memory
-      episode_summary_system_prompt_path: ./prompts/custom_episode_summary_system.txt # Path to system portion of episode summary prompt
-      episode_summary_user_prompt_path: ./prompts/custom_episode_summary_user.txt # Path to user portion of episode summary prompt
     ```
     </Tab>
     </Tabs>
@@ -317,8 +293,6 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
     | `default_org_categories`            | List of prompt IDs used for organization-scoped semantic memory.       | `[]` |
     | `default_project_categories`        | List of prompt IDs used for project-scoped semantic memory.            | `["profile_prompt"]` |
     | `default_user_categories`           | List of prompt IDs used for user-scoped semantic memory.               | `[]` |
-    | `episode_summary_system_prompt_path`| Path to the system prompt template for episode summarization.          | `""` |
-    | `episode_summary_user_prompt_path`  | Path to the user prompt template for episode summarization.            | `""` |
   </Accordion>
 
   <Accordion title="Resources">
@@ -522,7 +496,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
     The `amazon-bedrock` provider needs the `bedrock` extra of `memmachine-server`.
 
   ### Language Models
-    Defines various language models for tasks like summarization and generation.
+    Defines various language models for tasks like semantic extraction and retrieval-agent query routing.
   <Tabs>
   <Tab title="Parameters">
     ```yaml

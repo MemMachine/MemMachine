@@ -360,9 +360,7 @@ requirement excludes.
   instants at construction (`FilterExpr`'s contract), so every consumer
   sees instants. The Neo4j compiler parses ISO-string filter values and
   applies the naive-means-UTC rule the rest of the
-  codebase uses. The in-memory short-term evaluator tags a naive stored
-  metadata datetime the same way at comparison time, since stored user
-  data is not rewritten. Storage write paths spell
+  codebase uses. Storage write paths spell
   `ensure_tz_aware(...).astimezone(UTC)` as two explicit steps at each
   site. A composed `to_utc` helper was rejected: its name pins only the
   conversion, not the naive-means-UTC decision, and it could not prevent

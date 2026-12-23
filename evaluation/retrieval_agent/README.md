@@ -73,12 +73,6 @@ episodic_memory:
     reranker: aws_reranker_id
     vector_graph_store: my_storage_id
   long_term_memory_enabled: true
-  short_term_memory:
-    llm_model: openai_model
-    message_capacity: 500
-    summary_prompt_system: "You are an AI agent that can make summary for a list of episodes."
-    summary_prompt_user: "Summarize: {summary}\n{episodes}\nYour summary (under {max_length} words):"
-  short_term_memory_enabled: true
 
 logging:
   level: INFO
@@ -159,12 +153,6 @@ episodic_memory:
     reranker: bm25_reranker
     vector_graph_store: my_storage_id
   long_term_memory_enabled: true
-  short_term_memory:
-    llm_model: ollama_model
-    message_capacity: 500
-    summary_prompt_system: "You are an AI agent that summarizes episodes."
-    summary_prompt_user: "Summarize: {summary}\n{episodes}\nYour summary (under {max_length} words):"
-  short_term_memory_enabled: true
 
 logging:
   level: INFO
@@ -240,12 +228,6 @@ episodic_memory:
     reranker: aws_reranker_id
     vector_graph_store: my_storage_id
   long_term_memory_enabled: true
-  short_term_memory:
-    llm_model: aws_model
-    message_capacity: 500
-    summary_prompt_system: "You are an AI agent that summarizes episodes."
-    summary_prompt_user: "Summarize: {summary}\n{episodes}\nYour summary (under {max_length} words):"
-  short_term_memory_enabled: true
 
 logging:
   level: INFO
@@ -327,12 +309,6 @@ episodic_memory:
     reranker: bm25_reranker
     vector_graph_store: my_storage_id
   long_term_memory_enabled: true
-  short_term_memory:
-    llm_model: custom_model
-    message_capacity: 500
-    summary_prompt_system: "You are an AI agent that summarizes episodes."
-    summary_prompt_user: "Summarize: {summary}\n{episodes}\nYour summary (under {max_length} words):"
-  short_term_memory_enabled: true
 
 logging:
   level: INFO
@@ -410,12 +386,6 @@ episodic_memory:
     reranker: bm25_reranker
     vector_graph_store: my_storage_id
   long_term_memory_enabled: true
-  short_term_memory:
-    llm_model: custom_model
-    message_capacity: 500
-    summary_prompt_system: "You are an AI agent that summarizes episodes."
-    summary_prompt_user: "Summarize: {summary}\n{episodes}\nYour summary (under {max_length} words):"
-  short_term_memory_enabled: true
 
 logging:
   level: INFO

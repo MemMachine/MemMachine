@@ -434,7 +434,7 @@ async def mcp_http_lifespan(application: FastAPI) -> AsyncGenerator[None, None]:
         "Use this automatically whenever the user shares new facts, preferences, "
         "plans, emotions, or other details that could be useful for future context. "
         "Include the **full conversation context** in the `content` field — not just a snippet. "
-        "This tool writes to both short-term (episodic) and long-term (profile) memory, "
+        "This tool writes to both episodic and semantic (profile) memory, "
         "so that future interactions can recall relevant background knowledge even "
         "across different sessions. "
         "\n\n**Parameters**: Supports both nested (param object) and flat (user_id, content) styles."
