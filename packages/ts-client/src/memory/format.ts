@@ -6,7 +6,7 @@
  * uses when feeding memories into language models.
  *
  * Episodic format matches `string_from_episode_context` on the server.
- * Semantic format matches `features_to_llm_format` on the server.
+ * Semantic format matches `_features_to_llm_format` on the server.
  *
  * @packageDocumentation
  */
@@ -95,7 +95,7 @@ export function formatEpisodes(episodes: FormattableEpisode[]): string {
  *
  * Produces a `{tag: {feature_name: value}}` structure, omitting all
  * metadata for context efficiency. This mirrors the server's
- * `features_to_llm_format` output.
+ * `_features_to_llm_format` output.
  *
  * @param features - Semantic memory entries from a search or list result.
  * @returns JSON string of the grouped features.

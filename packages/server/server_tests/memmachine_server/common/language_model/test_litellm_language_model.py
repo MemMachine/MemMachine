@@ -24,7 +24,6 @@ from memmachine_server.common.data_types import ExternalServiceAPIError  # noqa:
 from memmachine_server.common.language_model.litellm_language_model import (  # noqa: E402
     LiteLLMLanguageModel,
     LiteLLMLanguageModelParams,
-    is_retryable_litellm_error,
 )
 
 
@@ -268,20 +267,35 @@ async def test_request_chat_completion_non_retryable_error_raises_immediately(
     assert fake_acomp.await_count == 1
 
 
-def test_is_retryable_litellm_error_recognizes_known_classes() -> None:
-    cases = [
-        ("RateLimitError", True),
-        ("APITimeoutError", True),
-        ("APIConnectionError", True),
-        ("InternalServerError", True),
-        ("ServiceUnavailableError", True),
-        ("BadRequestError", False),
-        ("AuthenticationError", False),
-        ("ValueError", False),
-    ]
-    for name, expected in cases:
-        cls = type(name, (Exception,), {})
-        assert is_retryable_litellm_error(cls()) is expected, name
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error_name", "attempts"),
+    [
+        ("RateLimitError", 2),
+        ("APITimeoutError", 2),
+        ("APIConnectionError", 2),
+        ("InternalServerError", 2),
+        ("Timeout", 2),
+        ("ServiceUnavailableError", 2),
+        ("BadRequestError", 1),
+        ("AuthenticationError", 1),
+        ("ValueError", 1),
+    ],
+)
+async def test_only_transient_errors_are_retried(
+    model_params: LiteLLMLanguageModelParams, error_name: str, attempts: int
+) -> None:
+    error = type(error_name, (Exception,), {})
+    lm = LiteLLMLanguageModel(model_params)
+    with (
+        patch(
+            "litellm.acompletion", new_callable=AsyncMock, side_effect=error
+        ) as fake_acomp,
+        patch("asyncio.sleep", new_callable=AsyncMock),
+        pytest.raises(ExternalServiceAPIError),
+    ):
+        await lm.generate_response(user_prompt="hi", max_attempts=2)
+    assert fake_acomp.await_count == attempts
 
 
 @pytest.mark.asyncio

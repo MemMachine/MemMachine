@@ -114,7 +114,7 @@ def start_http() -> None:
 
     config = load_configuration()
 
-    workers = worker_count()
+    workers = _worker_count()
 
     if workers == 1:
         logger.info("Starting server with 1 worker")
@@ -124,7 +124,7 @@ def start_http() -> None:
     metrics_port = config.server.metrics_port
     if metrics_port is not None:
         if workers > 1 and not os.environ.get("PROMETHEUS_MULTIPROC_DIR"):
-            # prepare_multiproc_dir found the directory unwritable, and this
+            # _prepare_multiproc_dir found the directory unwritable, and this
             # process records none of the workers' metrics.
             logger.warning(
                 "Not serving metrics on port %d: worker metrics are not aggregated",
@@ -147,7 +147,7 @@ def start_http() -> None:
     )
 
 
-def worker_count() -> int:
+def _worker_count() -> int:
     """Resolve MEMMACHINE_WORKERS, defaulting to 1.
 
     Note: We do not use (os.cpu_count() - 1) as this is often inaccurate in
@@ -167,7 +167,7 @@ def worker_count() -> int:
         return 1
 
 
-def prepare_multiproc_dir() -> None:
+def _prepare_multiproc_dir() -> None:
     """Make PROMETHEUS_MULTIPROC_DIR usable before any metric is created.
 
     prometheus_client picks its value class at import time and each worker
@@ -199,7 +199,7 @@ def prepare_multiproc_dir() -> None:
         # and to be clear of a previous run's files, or the first metric raises
         # FileNotFoundError. test_an_explicit_directory_is_honoured_for_one_worker
         # pins that.
-        if worker_count() <= 1:
+        if _worker_count() <= 1:
             return
         path = str(Path(tempfile.gettempdir()) / "memmachine-prometheus-multiproc")
         os.environ["PROMETHEUS_MULTIPROC_DIR"] = path
@@ -256,7 +256,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO)
     logger.debug("memmachine-server entrypoint called")
 
-    prepare_multiproc_dir()
+    _prepare_multiproc_dir()
 
     # Parse command line arguments
     parser = argparse.ArgumentParser(description="MemMachine server")

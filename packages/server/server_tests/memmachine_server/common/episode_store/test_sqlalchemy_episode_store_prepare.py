@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy import Uuid, text
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -23,7 +24,6 @@ from memmachine_server.common.episode_store.episode_model import (
     EpisodeType,
 )
 from memmachine_server.common.episode_store.episode_sqlalchemy_store import (
-    EPISODE_PG_ENUM,
     BaseEpisodeStore,
     Episode,
     SqlAlchemyEpisodeStore,
@@ -143,7 +143,7 @@ async def test_prepare_creates_enum_with_checkfirst_on_postgresql():
 
     with (
         patch.object(
-            EPISODE_PG_ENUM, "create", wraps=lambda *a, **kw: None
+            postgresql.ENUM, "create", wraps=lambda *a, **kw: None
         ) as mock_enum_create,
         patch.object(
             BaseEpisodeStore.metadata, "create_all", wraps=lambda *a, **kw: None
@@ -178,7 +178,7 @@ async def test_prepare_handles_integrity_error_from_concurrent_enum_creation():
         )
 
     with (
-        patch.object(EPISODE_PG_ENUM, "create", side_effect=fake_enum_create),
+        patch.object(postgresql.ENUM, "create", side_effect=fake_enum_create),
         patch.object(
             BaseEpisodeStore.metadata, "create_all", side_effect=fake_create_all
         ),
@@ -209,7 +209,7 @@ async def test_prepare_handles_programming_error_from_concurrent_enum_creation()
         )
 
     with (
-        patch.object(EPISODE_PG_ENUM, "create", side_effect=fake_enum_create),
+        patch.object(postgresql.ENUM, "create", side_effect=fake_enum_create),
         patch.object(
             BaseEpisodeStore.metadata, "create_all", side_effect=fake_create_all
         ),
@@ -241,7 +241,7 @@ async def test_prepare_skips_enum_creation_on_non_postgresql():
     engine.begin.return_value = _AsyncCtxMgr(conn)
 
     with (
-        patch.object(EPISODE_PG_ENUM, "create") as mock_enum_create,
+        patch.object(postgresql.ENUM, "create") as mock_enum_create,
         patch.object(BaseEpisodeStore.metadata, "create_all"),
     ):
         store = SqlAlchemyEpisodeStore(engine)
@@ -257,7 +257,7 @@ async def test_prepare_uses_savepoint_for_enum_creation():
     engine, conn, _sync_conn = _make_pg_engine()
 
     with (
-        patch.object(EPISODE_PG_ENUM, "create"),
+        patch.object(postgresql.ENUM, "create"),
         patch.object(BaseEpisodeStore.metadata, "create_all"),
     ):
         store = SqlAlchemyEpisodeStore(engine)

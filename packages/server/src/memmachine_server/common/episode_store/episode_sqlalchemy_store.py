@@ -63,7 +63,7 @@ from memmachine_server.common.utils import ensure_tz_aware
 
 logger = logging.getLogger(__name__)
 
-EPISODE_PG_ENUM = pg_dialect.ENUM(
+_EPISODE_PG_ENUM = pg_dialect.ENUM(
     *(member.name for member in EpisodeType),
     name="episode_type",
 )
@@ -166,7 +166,7 @@ class SqlAlchemyEpisodeStore(EpisodeStorage):
                     try:
                         async with conn.begin_nested():
                             await conn.run_sync(
-                                lambda sync_conn: EPISODE_PG_ENUM.create(
+                                lambda sync_conn: _EPISODE_PG_ENUM.create(
                                     sync_conn, checkfirst=True
                                 )
                             )
