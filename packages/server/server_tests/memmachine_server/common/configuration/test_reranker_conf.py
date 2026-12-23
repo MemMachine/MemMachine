@@ -216,6 +216,12 @@ EMPTY_VARIABLE = "MEMMACHINE_RERANKER_CONF_TEST_EMPTY"
 UNSET_VARIABLE = "MEMMACHINE_RERANKER_CONF_TEST_UNSET"
 
 
+@pytest.fixture(autouse=True)
+def without_co_api_url(monkeypatch):
+    # With it set, a Cohere reranker without a base_url doesn't load.
+    monkeypatch.delenv("CO_API_URL", raising=False)
+
+
 @pytest.fixture
 def key_environment(monkeypatch):
     monkeypatch.setenv(KEY_VARIABLE, "key-from-env")
@@ -277,6 +283,28 @@ def test_cohere_key_is_required_for_cohere_api(key_environment, monkeypatch, con
                 }
             }
         )
+
+
+@pytest.mark.parametrize("config", [{}, {"base_url": None}])
+def test_co_api_url_without_a_base_url_is_refused_unrepeated(monkeypatch, config):
+    monkeypatch.setenv("CO_API_URL", "http://user:SECRET-password@localhost:8000")
+
+    # Loaded as the server loads the config file, whose errors show inputs.
+    with pytest.raises(
+        ValidationError, match="the CO_API_URL environment variable is set"
+    ) as exc_info:
+        ResourcesConf.model_validate(
+            {
+                "rerankers": {
+                    "cohere_reranker_id": {
+                        "provider": "cohere",
+                        "config": {"cohere_key": "SECRET-key", **config},
+                    }
+                }
+            }
+        )
+
+    assert "SECRET" not in str(exc_info.value)
 
 
 @pytest.mark.parametrize(

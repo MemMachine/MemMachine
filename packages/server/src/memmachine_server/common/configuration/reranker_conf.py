@@ -1,6 +1,7 @@
 """Reranker configuration models."""
 
 import json
+import os
 import string
 from typing import Annotated, ClassVar, Self
 from urllib.parse import urlparse
@@ -181,6 +182,7 @@ class CohereRerankerConf(YamlSerializableMixin, WithValueFromEnv):
     )
     base_url: str | None = Field(
         default=None,
+        validate_default=True,
         description=(
             "Base URL of a Cohere-compatible rerank API, such as a vLLM "
             "server; Cohere's API when unset"
@@ -265,6 +267,21 @@ class CohereRerankerConf(YamlSerializableMixin, WithValueFromEnv):
                     "because rerank_path has the API version; drop /v1: "
                     f"base_url={v!r}"
                 )
+        return v
+
+    # A check on base_url alone, since the error of a check on the whole
+    # config would show cohere_key.
+    @field_validator("base_url")
+    @classmethod
+    def _refuse_unread_co_api_url(cls, v: str | None) -> str | None:
+        """Refuse to default to Cohere's API when CO_API_URL names another."""
+        if v is None and os.environ.get("CO_API_URL"):
+            raise ValueError(
+                "base_url is unset, so requests would go to Cohere's API, but "
+                "the CO_API_URL environment variable is set, and MemMachine "
+                "doesn't read it. Set base_url to the rerank API's URL, or "
+                "unset CO_API_URL."
+            )
         return v
 
     @field_validator("rerank_path")

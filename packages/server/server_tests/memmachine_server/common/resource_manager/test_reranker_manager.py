@@ -299,15 +299,19 @@ async def test_build_cohere_reranker_with_base_url_does_not_read_co_api_url(
     await reranker_manager.close()
 
 
-@pytest.mark.asyncio
-async def test_build_cohere_reranker_fails_alone_when_its_client_cannot_be_made(
-    tmp_path, monkeypatch
-):
-    # The HTTP client reads SSL_CERT_FILE, as it reads the proxy variables.
+@pytest.fixture
+def broken_certificate_file(tmp_path, monkeypatch):
+    """Make every new HTTP client fail, since it reads SSL_CERT_FILE."""
     # The file exists, since some httpx versions ignore a missing one.
     ca_file = tmp_path / "no-certificate.pem"
     ca_file.touch()
     monkeypatch.setenv("SSL_CERT_FILE", str(ca_file))
+
+
+@pytest.mark.asyncio
+async def test_build_cohere_reranker_fails_alone_when_its_client_cannot_be_made(
+    broken_certificate_file,
+):
     reranker_manager = cohere_reranker_manager(
         cohere_key=SecretStr("test-cohere-key"), base_url="https://localhost:8000"
     )
@@ -339,7 +343,7 @@ async def test_build_cohere_reranker_passes_timeouts(http_clients, monkeypatch):
     )
 
     reranker = await reranker_manager.get_reranker("cohere_reranker_id")
-    with pytest.raises(ExternalServiceAPIError, match="didn't answer within 7 seconds"):
+    with pytest.raises(ExternalServiceAPIError, match="request_timeout_seconds is 7"):
         await reranker.score("query", ["a"])
 
     # The 120 seconds that the answer asks for are capped.
@@ -394,26 +398,6 @@ async def test_cohere_reranker_sends_no_key_to_another_host_it_is_redirected_to(
     assert "authorization" not in redirected_request.headers
     assert redirected_request.content == first_request.content
     await reranker_manager.close()
-
-
-@pytest.mark.asyncio
-async def test_build_cohere_reranker_without_base_url_fails_when_co_api_url_is_set(
-    http_clients, without_cohere_environment, monkeypatch
-):
-    monkeypatch.setenv("CO_API_URL", "http://localhost:8000")
-    reranker_manager = cohere_reranker_manager(cohere_key=SecretStr("test-cohere-key"))
-
-    await reranker_manager.build_all()
-
-    # The reranker fails, and the rest are built.
-    assert reranker_manager.get_resource_status("cohere_reranker_id") == (
-        ResourceStatus.FAILED
-    )
-    assert "the CO_API_URL environment variable is set" in str(
-        reranker_manager.get_resource_error("cohere_reranker_id")
-    )
-    assert reranker_manager.has_reranker("bm_ranker_id")
-    assert http_clients.clients == []
 
 
 @pytest.mark.asyncio
@@ -511,10 +495,10 @@ async def test_close_closes_the_http_clients_and_forgets_the_rerankers(http_clie
 
 
 @pytest.mark.asyncio
-async def test_close_forgets_build_errors(without_cohere_environment, monkeypatch):
-    # With CO_API_URL set and no base_url, the build fails.
-    monkeypatch.setenv("CO_API_URL", "http://localhost:8000")
-    reranker_manager = cohere_reranker_manager(cohere_key=SecretStr("test-cohere-key"))
+async def test_close_forgets_build_errors(broken_certificate_file):
+    reranker_manager = cohere_reranker_manager(
+        cohere_key=SecretStr("test-cohere-key"), base_url="https://localhost:8000"
+    )
     await reranker_manager.build_all()
     assert reranker_manager.get_resource_status("cohere_reranker_id") == (
         ResourceStatus.FAILED

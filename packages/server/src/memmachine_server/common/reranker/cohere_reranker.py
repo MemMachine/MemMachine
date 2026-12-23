@@ -167,10 +167,11 @@ class CohereReranker(Reranker):
         }
         try:
             response = await self._send_rerank_request(body)
-        except TimeoutError as e:
+        except (TimeoutError, httpx.TimeoutException) as e:
             raise self._scoring_error(
-                "because the rerank API didn't answer within "
-                f"{self._request_timeout_seconds:g} seconds",
+                "because the rerank request timed out: request_timeout_seconds is "
+                f"{self._request_timeout_seconds:g}, including any wait for a free "
+                "connection",
                 e,
             ) from e
         except Exception as e:

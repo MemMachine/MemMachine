@@ -571,10 +571,11 @@ async def test_timeouts_are_not_retried(sleep, timeout_error):
     api = FakeRerankAPI(timeout_error)
     async with reranker_for(api) as reranker:
         with pytest.raises(
-            ExternalServiceAPIError, match=f"due to {timeout_error.__name__}"
-        ):
+            ExternalServiceAPIError, match="because the rerank request timed out"
+        ) as exc_info:
             await reranker.score("query", ["a"])
 
+    assert isinstance(exc_info.value.__cause__, timeout_error)
     assert len(api.requests) == 1
     sleep.assert_not_awaited()
 
@@ -636,7 +637,9 @@ async def test_request_timeout_bounds_the_whole_request():
     async with reranker_for(trickle, request_timeout_seconds=0.2) as reranker:
         with pytest.raises(
             ExternalServiceAPIError,
-            match=re.escape("because the rerank API didn't answer within 0.2 seconds"),
+            match=re.escape(
+                "because the rerank request timed out: request_timeout_seconds is 0.2,"
+            ),
         ) as exc_info:
             await asyncio.wait_for(reranker.score("query", ["a"]), timeout=5)
 
