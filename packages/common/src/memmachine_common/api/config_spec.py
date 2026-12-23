@@ -62,13 +62,10 @@ class LongTermMemoryConfigResponse(BaseModel):
     """Response model for long-term memory configuration."""
 
     backend: Annotated[
-        Literal["declarative", "event"] | None,
+        Literal["event"] | None,
         Field(
             default=None,
-            description=(
-                "Long-term memory backend. None means the writer predates the "
-                "discriminator and is treated as 'declarative'."
-            ),
+            description="Long-term memory backend. Null is the same as 'event'.",
         ),
     ]
     embedder: Annotated[
@@ -79,48 +76,23 @@ class LongTermMemoryConfigResponse(BaseModel):
         str | None,
         Field(default=None, description=SpecDoc.LTM_CONFIG_RERANKER),
     ]
-    # Declarative-backend only.
-    vector_graph_store: Annotated[
-        str | None,
-        Field(default=None, description=SpecDoc.LTM_CONFIG_VECTOR_GRAPH_STORE),
-    ]
-    # Event-backend only.
     vector_store: Annotated[
         str | None,
         Field(
             default=None,
-            description="VectorStore resource id (event backend only)",
+            description="VectorStore resource id",
         ),
     ]
     segment_store: Annotated[
         str | None,
         Field(
             default=None,
-            description=(
-                "SQL engine resource id backing the segment store (event backend only)"
-            ),
+            description="SQL engine resource id backing the segment store",
         ),
     ]
     enabled: Annotated[
         bool,
         Field(default=True, description=SpecDoc.LTM_CONFIG_ENABLED),
-    ]
-
-
-class ShortTermMemoryConfigResponse(BaseModel):
-    """Response model for short-term memory configuration."""
-
-    llm_model: Annotated[
-        str | None,
-        Field(default=None, description=SpecDoc.STM_CONFIG_LLM_MODEL),
-    ]
-    message_capacity: Annotated[
-        int | None,
-        Field(default=None, description=SpecDoc.STM_CONFIG_MESSAGE_CAPACITY),
-    ]
-    enabled: Annotated[
-        bool,
-        Field(default=True, description=SpecDoc.STM_CONFIG_ENABLED),
     ]
 
 
@@ -131,13 +103,6 @@ class EpisodicMemoryConfigResponse(BaseModel):
         LongTermMemoryConfigResponse,
         Field(
             default_factory=LongTermMemoryConfigResponse, description=SpecDoc.LTM_CONFIG
-        ),
-    ]
-    short_term_memory: Annotated[
-        ShortTermMemoryConfigResponse,
-        Field(
-            default_factory=ShortTermMemoryConfigResponse,
-            description=SpecDoc.STM_CONFIG,
         ),
     ]
     enabled: Annotated[
@@ -409,13 +374,10 @@ class UpdateLongTermMemorySpec(BaseModel):
     """Partial update for long-term memory configuration."""
 
     backend: Annotated[
-        Literal["declarative", "event"] | None,
+        Literal["event"] | None,
         Field(
             default=None,
-            description=(
-                "Long-term memory backend. Omit/null to keep the existing "
-                "backend; set 'declarative' or 'event' to switch."
-            ),
+            description="Long-term memory backend. Null is the same as 'event'.",
         ),
     ]
     embedder: Annotated[
@@ -426,40 +388,19 @@ class UpdateLongTermMemorySpec(BaseModel):
         str | None,
         Field(default=None, description=SpecDoc.LTM_RERANKER),
     ]
-    # Declarative-backend only.
-    vector_graph_store: Annotated[
-        str | None,
-        Field(default=None, description=SpecDoc.LTM_VECTOR_GRAPH_STORE),
-    ]
-    # Event-backend only.
     vector_store: Annotated[
         str | None,
         Field(
             default=None,
-            description="VectorStore resource id (event backend only)",
+            description="VectorStore resource id",
         ),
     ]
     segment_store: Annotated[
         str | None,
         Field(
             default=None,
-            description=(
-                "SQL engine resource id backing the segment store (event backend only)"
-            ),
+            description="SQL engine resource id backing the segment store",
         ),
-    ]
-
-
-class UpdateShortTermMemorySpec(BaseModel):
-    """Partial update for short-term memory configuration."""
-
-    llm_model: Annotated[
-        str | None,
-        Field(default=None, description=SpecDoc.STM_LLM_MODEL),
-    ]
-    message_capacity: Annotated[
-        int | None,
-        Field(default=None, gt=0, description=SpecDoc.STM_MESSAGE_CAPACITY),
     ]
 
 
@@ -470,17 +411,9 @@ class UpdateEpisodicMemorySpec(BaseModel):
         UpdateLongTermMemorySpec | None,
         Field(default=None, description=SpecDoc.EPISODIC_LTM_UPDATE),
     ]
-    short_term_memory: Annotated[
-        UpdateShortTermMemorySpec | None,
-        Field(default=None, description=SpecDoc.EPISODIC_STM_UPDATE),
-    ]
     long_term_memory_enabled: Annotated[
         bool | None,
         Field(default=None, description=SpecDoc.EPISODIC_LTM_ENABLED),
-    ]
-    short_term_memory_enabled: Annotated[
-        bool | None,
-        Field(default=None, description=SpecDoc.EPISODIC_STM_ENABLED),
     ]
     enabled: Annotated[
         bool | None,

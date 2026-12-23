@@ -143,7 +143,7 @@ async def main():
 
         if len(added_contexts) % num_batch == 0 or (c == contexts[-1]):
             t = time.perf_counter()
-            await memory.add_memory_episodes(episodes=episodes)
+            await agent_utils.add_episodes(resource_manager, memory, episodes)
             print(
                 f"Gathered and added {len(episodes)} episodes in {(time.perf_counter() - t):.3f}s"
             )

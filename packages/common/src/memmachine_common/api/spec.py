@@ -180,24 +180,16 @@ class ProjectConfig(BaseModel):
     """
     Project configuration model.
 
-    Identifies the long-term-memory backend and the resource ids it should
-    bind to. If any string field is left empty (""), the server falls back to
-    its globally-configured defaults.
-
-    Backend selection:
-    - `backend="event"` (default for new projects): uses the server's event
-      memory, its vector store, segment store, and embedder.
-    - `backend="declarative"`: uses VectorGraphStore. Requires
-      `vector_graph_store`.
-    - Empty/null `backend`: server falls back to its parse-time default
-      (declarative, for backwards compatibility with pre-discriminator clients).
+    A project's long-term memory uses the server's event memory: its vector
+    store, segment store, and embedder. If `reranker` is left empty (""), the
+    server falls back to its globally-configured default.
     """
 
     backend: Annotated[
-        Literal["declarative", "event"] | None,
+        Literal["event"] | None,
         Field(
             default=None,
-            description=("Long-term memory backend. New projects should set 'event'."),
+            description="Long-term memory backend. Null is the same as 'event'.",
         ),
     ]
 
@@ -216,15 +208,6 @@ class ProjectConfig(BaseModel):
             default="",
             description=SpecDoc.EMBEDDER_ID,
             examples=Examples.EMBEDDER,
-        ),
-    ]
-
-    # Declarative-backend resource id.
-    vector_graph_store: Annotated[
-        str,
-        Field(
-            default="",
-            description="VectorGraphStore resource id (declarative backend only)",
         ),
     ]
 
@@ -898,15 +881,15 @@ class SearchResult(BaseModel):
 
 
 class EpisodicSearchShortTermMemory(BaseModel):
-    """Short-term episodic memory search results."""
+    """Empty search results, for clients that require the short-term fields."""
 
     episodes: Annotated[
         list[EpisodeResponse],
-        Field(..., description=SpecDoc.EPISODIC_SHORT_EPISODES),
+        Field(default_factory=list, description=SpecDoc.EPISODIC_SHORT_EPISODES),
     ]
     episode_summary: Annotated[
         list[str],
-        Field(..., description=SpecDoc.EPISODIC_SHORT_SUMMARY),
+        Field(default_factory=list, description=SpecDoc.EPISODIC_SHORT_SUMMARY),
     ]
 
 
@@ -928,7 +911,10 @@ class EpisodicSearchResult(BaseModel):
     ]
     short_term_memory: Annotated[
         EpisodicSearchShortTermMemory,
-        Field(..., description=SpecDoc.EPISODIC_SHORT_TERM),
+        Field(
+            default_factory=EpisodicSearchShortTermMemory,
+            description=SpecDoc.EPISODIC_SHORT_TERM,
+        ),
     ]
 
 
@@ -1592,7 +1578,7 @@ class EpisodicMemoryConfigEntry(BaseModel):
     short_term_memory_enabled: Annotated[
         bool,
         Field(
-            ...,
+            default=False,
             description=SpecDoc.EPISODIC_STM_ENABLED,
         ),
     ]
@@ -1613,41 +1599,6 @@ class ConfigureEpisodicMemorySpec(_WithOrgAndProj):
         Field(
             default=None,
             description=SpecDoc.EPISODIC_LTM_ENABLED,
-        ),
-    ]
-    short_term_memory_enabled: Annotated[
-        bool | None,
-        Field(
-            default=None,
-            description=SpecDoc.EPISODIC_STM_ENABLED,
-        ),
-    ]
-
-
-class GetShortTermMemoryConfigSpec(_WithOrgAndProj):
-    """Specification model for getting short-term memory configuration."""
-
-
-class ShortTermMemoryConfigEntry(BaseModel):
-    """Response model for short-term memory configuration."""
-
-    enabled: Annotated[
-        bool,
-        Field(
-            ...,
-            description=SpecDoc.EPISODIC_STM_ENABLED,
-        ),
-    ]
-
-
-class ConfigureShortTermMemorySpec(_WithOrgAndProj):
-    """Specification model for configuring short-term memory for a session."""
-
-    enabled: Annotated[
-        bool | None,
-        Field(
-            default=None,
-            description=SpecDoc.EPISODIC_STM_ENABLED,
         ),
     ]
 
@@ -1715,7 +1666,6 @@ class StoreKind(Enum):
 
     SQL = "sql"
     NEO4J = "neo4j"
-    NEBULA = "nebula"
     QDRANT = "qdrant"
     MILVUS = "milvus"
     SQLITE_VECTOR_STORE = "sqlite_vector_store"

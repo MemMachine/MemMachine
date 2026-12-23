@@ -7,7 +7,7 @@ import os
 from datetime import timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Literal, NamedTuple, TypeGuard, cast
+from typing import Any, NamedTuple, TypeGuard, cast
 
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -33,7 +33,6 @@ from memmachine_server.common.errors import (
     DefaultEmbedderNotConfiguredError,
     DefaultLLMModelNotConfiguredError,
     DefaultRerankerNotConfiguredError,
-    EmbedderNotFoundError,
     LanguageModelNotFoundError,
     RerankerNotFoundError,
 )
@@ -260,16 +259,6 @@ class SemanticMemoryConf(YamlSerializableMixin):
         return missing
 
 
-def _read_txt(filename: str) -> str:
-    """Read a text file into a string, resolving relative paths from CWD."""
-    path = Path(filename)
-    if not path.is_absolute():
-        path = Path.cwd() / path
-
-    with path.open("r", encoding="utf-8") as f:
-        return f.read()
-
-
 class PromptConf(YamlSerializableMixin):
     """Prompt configuration for semantic memory contexts."""
 
@@ -284,14 +273,6 @@ class PromptConf(YamlSerializableMixin):
     default_user_categories: list[str] = Field(
         default=[],
         description="The default prompts to use for semantic user memory",
-    )
-    episode_summary_system_prompt_path: str = Field(
-        default="",
-        description="The prompt template to use for episode summary generation - system part",
-    )
-    episode_summary_user_prompt_path: str = Field(
-        default="",
-        description="The prompt template to use for episode summary generation - user part",
     )
 
     @classmethod
@@ -312,24 +293,6 @@ class PromptConf(YamlSerializableMixin):
             if not cls.prompt_exists(prompt_name):
                 raise ValueError(f"Prompt {prompt_name} does not exist")
         return v
-
-    @property
-    def episode_summary_system_prompt(self) -> str:
-        """Load the system portion of the episode summary prompt."""
-        file_path = self.episode_summary_system_prompt_path
-        if not file_path:
-            txt = "default_episode_summary_system_prompt.txt"
-            file_path = str(Path(__file__).parent / txt)
-        return _read_txt(file_path)
-
-    @property
-    def episode_summary_user_prompt(self) -> str:
-        """Load the user portion of the episode summary prompt."""
-        file_path = self.episode_summary_user_prompt_path
-        if not file_path:
-            txt = "default_episode_summary_user_prompt.txt"
-            file_path = str(Path(__file__).parent / txt)
-        return _read_txt(file_path)
 
     @property
     def default_semantic_categories(
@@ -564,9 +527,8 @@ class Configuration(BaseModel):
             self.semantic_memory.enabled = False
 
     def _maybe_disable_episodic_memory(self) -> None:
-        """Disable episodic memory subsystems if their OpenAI resources have empty credentials."""
+        """Disable episodic memory if its OpenAI resources have empty credentials."""
         em = self.episodic_memory
-        lms = self.resources.language_models
 
         if (
             em.long_term_memory_enabled is not False
@@ -583,43 +545,7 @@ class Configuration(BaseModel):
                     embedder_id,
                 )
                 em.long_term_memory_enabled = False
-
-        if (
-            em.short_term_memory_enabled is not False
-            and em.short_term_memory
-            and em.short_term_memory.llm_model
-        ):
-            lm_id = em.short_term_memory.llm_model
-            if (
-                lm_id in lms.openai_responses_language_model_confs
-                and _is_openai_incomplete(
-                    lms.openai_responses_language_model_confs[lm_id]
-                )
-            ):
-                logger.warning(
-                    "Episodic short-term memory auto-disabled: language model '%s' has "
-                    "empty OpenAI credentials and no base_url.",
-                    lm_id,
-                )
-                em.short_term_memory_enabled = False
-            if (
-                lm_id in lms.openai_chat_completions_language_model_confs
-                and _is_openai_incomplete(
-                    lms.openai_chat_completions_language_model_confs[lm_id]
-                )
-            ):
-                logger.warning(
-                    "Episodic short-term memory auto-disabled: language model '%s' has "
-                    "empty OpenAI credentials and no base_url.",
-                    lm_id,
-                )
-                em.short_term_memory_enabled = False
-
-        if (
-            em.long_term_memory_enabled is False
-            and em.short_term_memory_enabled is False
-        ):
-            em.enabled = False
+                em.enabled = False
 
     def check_reranker(self, reranker_name: str) -> None:
         long_term_memory = self.episodic_memory.long_term_memory
@@ -634,13 +560,6 @@ class Configuration(BaseModel):
         if not long_term_memory or not long_term_memory.embedder:
             raise DefaultEmbedderNotConfiguredError
         return long_term_memory.embedder
-
-    def check_embedder(self, embedder_name: str) -> None:
-        long_term_memory = self.episodic_memory.long_term_memory
-        if not embedder_name or not long_term_memory:
-            raise DefaultEmbedderNotConfiguredError
-        if not self.resources.embedders.contains_embedder(embedder_name):
-            raise EmbedderNotFoundError(embedder_name)
 
     @property
     def default_long_term_memory_reranker(self) -> str:
@@ -660,22 +579,21 @@ class Configuration(BaseModel):
         Return the ids of the databases a default request on a new project reaches.
 
         A default request is an add or a search that names no memory types.
-        It reaches the session and episode store databases; the stores of the
-        deployment's long-term memory backend while episodic memory and
-        long-term memory are enabled; event memory's stores whenever the
-        deployment configures event memory, because the add creates the
-        project, even when it then refuses the request, and creating a
-        project creates its event memory partition; and semantic memory's
-        storage and config database while semantic memory is enabled. Every replica
-        shares these stores, so an outage of one fails such requests on every
-        replica alike.
+        It reaches the session and episode store databases; long-term memory's
+        stores while episodic memory and long-term memory are enabled, and
+        whenever the deployment configures event memory, because the add
+        creates the project, even when it then refuses the request, and
+        creating a project creates its event memory partition; and semantic
+        memory's storage and config database while semantic memory is enabled.
+        Every replica shares these stores, so an outage of one fails such
+        requests on every replica alike.
 
         It reflects the configuration as it stands. MemMachine resolves the
         configuration once, at startup: it turns long-term memory off when it
-        lacks an embedder, a declarative reranker, or an event store, and
-        names the declarative backend's default graph store. A later change
-        through the configuration API is not resolved again, and what was
-        built from the old values, such as semantic storage, keeps serving.
+        lacks an embedder, a vector store, a segment store, or a partition
+        registry. A later change through the configuration API is not resolved
+        again, and what was built from the old values, such as semantic
+        storage, keeps serving.
 
         A database listed under `resources.databases` that no memory section
         names is in neither set. A field that a memory section gains to name a
@@ -684,21 +602,10 @@ class Configuration(BaseModel):
         """
         ids = {self.session_manager.database, self.episode_store.database}
         long_term_memory = self.episodic_memory.long_term_memory
-        if long_term_memory is not None and self._default_long_term_memory_runs():
-            ids.update(
-                self._long_term_memory_store_ids(
-                    long_term_memory, self._default_long_term_memory_backend()
-                )
-            )
-        event_memory_ids = self.event_memory_ids()
-        if event_memory_ids is not None:
-            ids.update(
-                (
-                    event_memory_ids.vector_store,
-                    event_memory_ids.segment_store,
-                    event_memory_ids.partition_registry,
-                )
-            )
+        if long_term_memory is not None and (
+            self._default_long_term_memory_runs() or self.event_memory_ids() is not None
+        ):
+            ids.update(self._long_term_memory_store_ids(long_term_memory))
         semantic_memory = self.semantic_memory
         if semantic_memory.enabled:
             ids.update(self._semantic_storage_ids())
@@ -709,14 +616,13 @@ class Configuration(BaseModel):
         """
         Return the ids of the databases the memory configuration names that a default request does not reach.
 
-        These are the stores of the long-term memory backend that is not the
-        deployment's, which a project that selects it uses; the default
-        backend's stores while episodic memory or long-term memory is
-        disabled; and semantic memory's storage and config database while
-        semantic memory is disabled. Event memory's stores are never among
-        them while the deployment configures event memory, since every new
-        project then reaches them. Only some requests reach them, so their
-        outage fails only those requests. They are still checked and reported;
+        These are long-term memory's stores while episodic memory or
+        long-term memory is disabled, and semantic memory's storage and config
+        database while semantic memory is disabled. Event memory's stores are
+        never among them while the deployment configures event memory, since
+        every new project then reaches them. Only some requests reach them, so
+        their outage fails only those requests. They are still checked and
+        reported;
         deleting a project still uses semantic memory's storage while semantic
         memory is disabled, though not its `config_database`.
 
@@ -725,18 +631,12 @@ class Configuration(BaseModel):
         """
         ids: set[str | None] = set()
         long_term_memory = self.episodic_memory.long_term_memory
-        if long_term_memory is not None:
-            default_backend = self._default_long_term_memory_backend()
-            other_backend: Literal["declarative", "event"] = (
-                "event" if default_backend == "declarative" else "declarative"
-            )
-            backends = {other_backend}
-            if not self._default_long_term_memory_runs():
-                backends.add(default_backend)
-            if self.event_memory_ids() is not None:
-                backends.discard("event")
-            for backend in backends:
-                ids.update(self._long_term_memory_store_ids(long_term_memory, backend))
+        if (
+            long_term_memory is not None
+            and not self._default_long_term_memory_runs()
+            and self.event_memory_ids() is None
+        ):
+            ids.update(self._long_term_memory_store_ids(long_term_memory))
         semantic_memory = self.semantic_memory
         if not semantic_memory.enabled:
             ids.update(self._semantic_storage_ids())
@@ -767,13 +667,6 @@ class Configuration(BaseModel):
             embedder=deployment.embedder,
         )
 
-    def _default_long_term_memory_backend(self) -> Literal["declarative", "event"]:
-        """The backend a new project's long-term memory uses: the deployment's, `declarative` when unset."""
-        long_term_memory = self.episodic_memory.long_term_memory
-        if long_term_memory is None or long_term_memory.backend is None:
-            return "declarative"
-        return long_term_memory.backend
-
     def _default_long_term_memory_runs(self) -> bool:
         """
         Whether a new project's requests reach its long-term memory.
@@ -792,11 +685,8 @@ class Configuration(BaseModel):
     @staticmethod
     def _long_term_memory_store_ids(
         long_term_memory: LongTermMemoryConfPartial,
-        backend: Literal["declarative", "event"],
     ) -> set[str | None]:
-        """The ids of the stores one long-term memory backend uses."""
-        if backend == "declarative":
-            return {long_term_memory.vector_graph_store}
+        """The ids of the stores long-term memory uses."""
         return {
             long_term_memory.vector_store,
             long_term_memory.segment_store,

@@ -31,19 +31,10 @@ data:
       long_term_memory:
         embedder: default_embedder
         reranker: my_reranker_id
-{{- $backend := include "memmachine.ltmBackend" . }}
-{{- if eq $backend "event" }}
-        backend: event
+        backend: {{ include "memmachine.ltmBackend" . }}
         vector_store: event_vector_store
         segment_store: db_postgres
         partition_registry: db_postgres
-{{- else if eq $backend "declarative" }}
-        backend: declarative
-        vector_graph_store: db_neo4j
-{{- end }}
-      short_term_memory:
-        llm_model: default_model
-        message_capacity: 500
 
     semantic_memory:
       llm_model: default_model
@@ -75,20 +66,6 @@ data:
             pool_pre_ping: {{ .Values.postgres.pool_pre_ping }}
             command_timeout: {{ .Values.postgres.command_timeout }}
             connect_timeout: {{ .Values.postgres.connect_timeout }}
-        db_neo4j:
-          provider: neo4j
-          config:
-            uri: 'bolt://{{ .Values.neo4j.host }}:{{ .Values.neo4j.port }}'
-            username: $NEO4J_USER
-            password: $NEO4J_PASSWORD
-            max_connection_pool_size: {{ .Values.neo4j.pool.max_connection_pool_size }}
-            connection_acquisition_timeout: {{ .Values.neo4j.pool.connection_acquisition_timeout }}
-            range_index_creation_threshold: {{ .Values.neo4j.pool.range_index_creation_threshold }}
-            vector_index_creation_threshold: {{ .Values.neo4j.pool.vector_index_creation_threshold }}
-            max_connection_lifetime: {{ .Values.neo4j.pool.max_connection_lifetime }}
-            {{- if ne .Values.neo4j.pool.liveness_check_timeout nil }}
-            liveness_check_timeout: {{ .Values.neo4j.pool.liveness_check_timeout }}
-            {{- end }}
         event_vector_store:
           provider: qdrant
           config:

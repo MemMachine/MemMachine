@@ -25,14 +25,6 @@ async function recall(result: Record<string, unknown>) {
 describe("nested episodic search parsing", () => {
   beforeEach(resetMockMemMachine);
 
-  it("includes short-term results", async () => {
-    const result = await recall(searchResult({
-      short_term_memory: { episodes: [episode("short-1", "short memory")] },
-    }));
-
-    expect(result).toMatchObject({ prependContext: expect.stringContaining("short memory") });
-  });
-
   it("includes long-term results", async () => {
     const result = await recall(searchResult({
       long_term_memory: { episodes: [episode("long-1", "long memory")] },
@@ -41,20 +33,28 @@ describe("nested episodic search parsing", () => {
     expect(result).toMatchObject({ prependContext: expect.stringContaining("long memory") });
   });
 
-  it("combines long-term and short-term results in the existing order", async () => {
+  it("preserves search entries in order", async () => {
     const result = await recall(searchResult({
-      long_term_memory: { episodes: [episode("long-1", "long memory")] },
-      short_term_memory: { episodes: [episode("short-1", "short memory")] },
+      long_term_memory: {
+        episodes: [
+          episode("long-1", "first memory"),
+          episode("long-2", "second memory"),
+        ],
+      },
     }));
 
     const context = (result as { prependContext: string }).prependContext;
-    expect(context.indexOf("long memory")).toBeLessThan(context.indexOf("short memory"));
+    expect(context.indexOf("first memory")).toBeLessThan(context.indexOf("second memory"));
   });
 
   it("preserves duplicate search entries", async () => {
     const result = await recall(searchResult({
-      long_term_memory: { episodes: [episode("same", "duplicate memory")] },
-      short_term_memory: { episodes: [episode("same", "duplicate memory")] },
+      long_term_memory: {
+        episodes: [
+          episode("same", "duplicate memory"),
+          episode("same", "duplicate memory"),
+        ],
+      },
     }));
 
     const context = (result as { prependContext: string }).prependContext;

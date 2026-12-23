@@ -23,8 +23,8 @@ with better precision and depth.
 
 ## Key Features
 
-- **Multiple Memory Types:** MemMachine supports Working (Short Term),
-    Persistent (Long Term), and Personalized (Profile) memory types.
+- **Multiple Memory Types:** MemMachine supports Episodic and
+    Personalized (Profile) memory types.
 - **Developer Friendly APIs:** Python SDK, RESTful, and MCP interfaces and
     endpoints to make integrating MemMachine easy into your Agents. For more
     information, refer to the
@@ -37,7 +37,7 @@ with better precision and depth.
 2. MemMachine Manages Memory
     MemMachine processes interactions and stores them in two distinct types: Episodic Memory for conversational context and Profile Memory for long-term user facts.
 3. Data is Persisted to Databases
-    Memory is persisted to a database layer where Episodic Memory is stored in a graph database and Profile Memory is stored in an SQL database.
+    Memory is persisted to a database layer where Episodic Memory is stored in an SQL database and a vector store, and Profile Memory is stored in an SQL database.
 
 <div align="center">
 

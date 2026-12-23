@@ -6,10 +6,16 @@ from typing import Any
 
 from memmachine_server.common.configuration import Configuration
 from memmachine_server.common.configuration.episodic_config import (
-    DeclarativeLongTermMemoryConf,
+    LongTermMemoryConf,
+    LongTermMemoryConfPartial,
 )
 from memmachine_server.common.configuration.retrieval_config import OptimizedCoqConf
-from memmachine_server.common.episode_store.episode_model import episodes_to_string
+from memmachine_server.common.episode_store.episode_model import (
+    Episode,
+    EpisodeEntry,
+    episodes_to_string,
+)
+from memmachine_server.common.filter.filter_parser import Comparison
 from memmachine_server.common.language_model.language_model import LanguageModel
 from memmachine_server.common.metrics_factory import PrometheusMetricsFactory
 from memmachine_server.common.reranker.reranker import Reranker
@@ -17,16 +23,12 @@ from memmachine_server.common.resource_manager.resource_manager import (
     ResourceManagerImpl,
 )
 from memmachine_server.episodic_memory import EpisodicMemory
-from memmachine_server.episodic_memory.declarative_memory import (
-    DeclarativeMemory,
-    DeclarativeMemoryParams,
-)
 from memmachine_server.episodic_memory.episodic_memory import (
     EpisodicMemoryParams,
 )
-from memmachine_server.episodic_memory.long_term_memory import LongTermMemory
 from memmachine_server.episodic_memory.long_term_memory.service_locator import (
     delete_long_term_memory_storage,
+    long_term_memory_from_config,
 )
 from memmachine_server.retrieval_agent.agents import (
     ChainOfQueryAgent,
@@ -416,16 +418,14 @@ async def init_memmachine_params(
     resource_manager: ResourceManagerImpl,
     session_id: str = "",
     agent_name: str = "ToolSelectAgent",
-    message_sentence_chunking: bool = False,
 ) -> tuple[EpisodicMemory, LanguageModel, AgentToolBase, str, str]:
     """Initialize MemMachine components from a ResourceManagerImpl.
 
     Components are resolved from the loaded configuration:
 
-    - Embedder:           ``episodic_memory.long_term_memory.embedder``
+    - Long-term memory:   ``episodic_memory.long_term_memory``
     - Reranker:           ``retrieval_agent.reranker`` (fallback:
                           ``episodic_memory.long_term_memory.reranker``)
-    - Vector graph store: ``episodic_memory.long_term_memory.vector_graph_store``
     - Agent model:        ``retrieval_agent.llm_model``
     - Answer model:       ``retrieval_agent.answer_llm_model`` (falls back to ``llm_model``)
 
@@ -442,18 +442,6 @@ async def init_memmachine_params(
         raise ValueError(
             "episodic_memory.long_term_memory is not configured in configuration.yml"
         )
-    if ltm_conf.backend != "declarative":
-        raise ValueError(
-            "The evaluation setup supports only the declarative long-term memory "
-            f"backend; configuration.yml selects backend={ltm_conf.backend!r}"
-        )
-
-    embedder_id = ltm_conf.embedder
-    if not embedder_id:
-        raise ValueError(
-            "episodic_memory.long_term_memory.embedder is not set in configuration.yml"
-        )
-    embedder = await resource_manager.get_embedder(embedder_id)
 
     reranker_id = conf.retrieval_agent.reranker or ltm_conf.reranker
     if not reranker_id:
@@ -462,16 +450,6 @@ async def init_memmachine_params(
             "episodic_memory.long_term_memory.reranker is set in configuration.yml"
         )
     reranker = await resource_manager.get_reranker(reranker_id)
-
-    vector_graph_store_id = ltm_conf.vector_graph_store
-    if not vector_graph_store_id:
-        raise ValueError(
-            "episodic_memory.long_term_memory.vector_graph_store is not set in "
-            "configuration.yml"
-        )
-    vector_graph_store = await resource_manager.get_vector_graph_store(
-        vector_graph_store_id
-    )
 
     agent_model_id = conf.retrieval_agent.llm_model
     if not agent_model_id:
@@ -486,23 +464,17 @@ async def init_memmachine_params(
 
     normalized_session_id = session_id or "evaluation_session"
 
-    long_term_memory = LongTermMemory(
-        DeclarativeMemory(
-            DeclarativeMemoryParams(
-                session_id=normalized_session_id,
-                vector_graph_store=vector_graph_store,
-                embedder=embedder,
-                reranker=reranker,
-                message_sentence_chunking=message_sentence_chunking,
-            )
-        )
+    long_term_memory = await long_term_memory_from_config(
+        LongTermMemoryConfPartial(
+            session_id=normalized_session_id, reranker=reranker_id
+        ).merge(ltm_conf),
+        resource_manager,
     )
     memory = EpisodicMemory(
         EpisodicMemoryParams(
             session_key=normalized_session_id,
             metrics_factory=PrometheusMetricsFactory(),
             long_term_memory=long_term_memory,
-            short_term_memory=None,
             enabled=True,
         ),
     )
@@ -532,29 +504,37 @@ async def init_memmachine_params(
     return memory, answer_model, query_agent, agent_model_id, answer_model_id
 
 
+async def add_episodes(
+    resource_manager: ResourceManagerImpl,
+    memory: EpisodicMemory,
+    episodes: list[Episode],
+) -> None:
+    """Add an evaluation session's episodes to the episode store and to memory.
+
+    A search reads the episodes that memory finds from the episode store.
+    """
+    if not episodes:
+        return
+    episode_storage = await resource_manager.get_episode_storage()
+    await episode_storage.add_episodes(
+        episodes[0].session_key,
+        [
+            EpisodeEntry(**episode.model_dump(include=set(EpisodeEntry.model_fields)))
+            for episode in episodes
+        ],
+    )
+    await memory.add_memory_episodes(episodes=episodes)
+
+
 async def delete_session_episodes(
     resource_manager: ResourceManagerImpl,
     session_id: str,
 ) -> None:
-    """Delete an evaluation session's episodes, as the server deletes a session's long-term storage."""
-    conf = resource_manager.config
-    ltm_conf = conf.episodic_memory.long_term_memory
-    if ltm_conf is None:
-        raise ValueError(
-            "episodic_memory.long_term_memory is not configured in configuration.yml"
-        )
-    reranker_id = conf.retrieval_agent.reranker or ltm_conf.reranker
-    if not (ltm_conf.vector_graph_store and ltm_conf.embedder and reranker_id):
-        raise ValueError(
-            "episodic_memory.long_term_memory needs a vector_graph_store, an "
-            "embedder, and a reranker in configuration.yml"
-        )
+    """Delete an evaluation session's episodes from memory and from the episode store."""
     await delete_long_term_memory_storage(
-        DeclarativeLongTermMemoryConf(
-            session_id=session_id,
-            vector_graph_store=ltm_conf.vector_graph_store,
-            embedder=ltm_conf.embedder,
-            reranker=reranker_id,
-        ),
-        resource_manager,
+        LongTermMemoryConf(session_id=session_id), resource_manager
+    )
+    episode_storage = await resource_manager.get_episode_storage()
+    await episode_storage.delete_episode_messages(
+        filter_expr=Comparison(field="session_key", op="=", value=session_id)
     )

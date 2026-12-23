@@ -282,17 +282,10 @@ class MemMachineMemory(BaseMemory):
             content = results.content if hasattr(results, "content") else {}
 
             # Extract episodic memories from nested structure
-            # Structure: content['episodic_memory']['short_term_memory']['episodes']
+            # Structure: content['episodic_memory']['long_term_memory']['episodes']
             episodic_memories = []
             episodic_data = content.get("episodic_memory", {})
             if isinstance(episodic_data, dict):
-                # Get short_term_memory episodes
-                short_term = episodic_data.get("short_term_memory", {})
-                if isinstance(short_term, dict):
-                    episodes = short_term.get("episodes", [])
-                    if isinstance(episodes, list):
-                        episodic_memories.extend(episodes)
-
                 # Get long_term_memory episodes
                 long_term = episodic_data.get("long_term_memory", {})
                 if isinstance(long_term, dict):

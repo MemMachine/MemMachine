@@ -342,10 +342,6 @@ class TestMemory:
             "content": {
                 "episodic_memory": {
                     "long_term_memory": {"episodes": []},
-                    "short_term_memory": {
-                        "episodes": [],
-                        "episode_summary": [],
-                    },
                 },
                 "semantic_memory": [],
             },
@@ -2598,7 +2594,6 @@ class TestMemory:
         mock_response.json.return_value = {
             "enabled": True,
             "long_term_memory_enabled": True,
-            "short_term_memory_enabled": False,
         }
         mock_client.request.return_value = mock_response
 
@@ -2612,7 +2607,6 @@ class TestMemory:
 
         assert result.enabled is True
         assert result.long_term_memory_enabled is True
-        assert result.short_term_memory_enabled is False
         mock_client.request.assert_called_once()
         call_args = mock_client.request.call_args
         assert call_args[0][0] == "POST"
@@ -2666,7 +2660,6 @@ class TestMemory:
         result = memory.configure_episodic_memory(
             enabled=True,
             long_term_memory_enabled=False,
-            short_term_memory_enabled=True,
         )
 
         assert result is True
@@ -2677,7 +2670,6 @@ class TestMemory:
         json_data = call_args[1]["json"]
         assert json_data["enabled"] is True
         assert json_data["long_term_memory_enabled"] is False
-        assert json_data["short_term_memory_enabled"] is True
 
     def test_configure_episodic_memory_partial(self, mock_client):
         """Test episodic memory configuration with partial parameters."""
@@ -2699,7 +2691,6 @@ class TestMemory:
         json_data = call_args[1]["json"]
         assert json_data["enabled"] is False
         assert "long_term_memory_enabled" not in json_data
-        assert "short_term_memory_enabled" not in json_data
 
     def test_configure_episodic_memory_http_error(self, mock_client):
         """Test episodic memory configuration handles HTTP errors."""

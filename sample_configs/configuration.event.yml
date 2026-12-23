@@ -1,8 +1,8 @@
-# MemMachine configuration for docker compose, event long-term memory backend.
+# MemMachine configuration for docker compose.
 #
 # Usage:
 #   cp sample_configs/configuration.event.yml configuration.yml
-#   cp sample_configs/env.dockercompose .env      # COMPOSE_PROFILES=event is the default
+#   cp sample_configs/env.dockercompose .env
 #   docker compose up -d
 #
 # This file is written for the compose topology, where MemMachine itself runs as
@@ -13,10 +13,6 @@
 # Secrets are read from the environment compose already passes to the app, so
 # nothing here needs editing for a default `docker compose up`. Set OPENAI_API_KEY
 # in .env before starting.
-#
-# For the declarative (Neo4j) backend instead, use COMPOSE_PROFILES=declarative
-# and an episodic_memory.long_term_memory with `vector_graph_store` — see
-# sample_configs/episodic_memory_config.cpu.sample.
 
 logging:
   path: /tmp/memory_logs/memmachine.log   # the memmachine_logs volume
@@ -37,9 +33,6 @@ episodic_memory:
     #   type: passthrough             # or: text (with max_chunk_length)
     # deriver:                        # optional — defaults to whole_text
     #   type: whole_text              # or: sentence_text
-  short_term_memory:
-    llm_model: openai_model
-    message_capacity: 500
 
 retrieval_agent:
   llm_model: openai_model
@@ -61,8 +54,8 @@ prompt:
 
 resources:
   databases:
-    # Relational store: episodes, sessions, semantic memory, and the event
-    # backend's segment store and partition registry. `postgres` is the
+    # Relational store: episodes, sessions, semantic memory, and event
+    # memory's segment store and partition registry. `postgres` is the
     # compose service name.
     profile_storage:
       provider: postgres
@@ -82,8 +75,7 @@ resources:
         pool_pre_ping: false  # test connections for liveness before use (default: false)
         command_timeout: 60.0  # max seconds a statement may run; ~ = unbounded (asyncpg only, default: 60)
         connect_timeout: 10.0  # max seconds to establish a connection; ~ = wait forever (asyncpg only, default: 10)
-    # VectorStore for the event-backed long-term memory. `qdrant` is the compose
-    # service name, started by the `event` profile.
+    # VectorStore for long-term memory. `qdrant` is the compose service name.
     event_vector_store:
       provider: qdrant
       config:

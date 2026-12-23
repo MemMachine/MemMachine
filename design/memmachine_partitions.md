@@ -24,8 +24,8 @@ afterward, in one transaction. The design changes as little of the server as
 that aim needs.
 
 The components are the session data manager, the episode store, the episodic
-memory manager with its instance cache, short-term memory, long-term memory, and
-semantic memory. They keep their schemas. The design relies on one property of a
+memory manager with its instance cache, long-term memory, and semantic memory.
+They keep their schemas. The design relies on one property of a
 component: it stores a partition's data under a single string, and treats that
 string as opaque. Semantic memory lacks that property, and [Semantic
 memory](#semantic-memory) describes what follows. [What this design leaves
@@ -35,9 +35,9 @@ open](#what-this-design-leaves-open) lists what this design does not decide.
 
 A partition's data is spread over several components. The session data manager
 stores the partition's record, which has the partition's description and
-configuration, and it stores short-term memory's summary. The episode store
+configuration. The episode store
 stores the partition's episodes. Long-term memory stores its data in event
-memory or in declarative memory.
+memory.
 
 When each component stores that data under the partition's name, deleting a
 partition takes one step for each component, and the steps cannot be hidden from
@@ -67,7 +67,7 @@ registry](partition_registry.md). The registry mints a UUID for each partition
 created under a name, and the string of that UUID is the partition's key. A
 request that reads or writes a partition's episodic data resolves the
 partition's name to its UUID, and calls the components with the key. The session
-data manager, the episode store, short-term memory, and long-term memory store a
+data manager, the episode store, and long-term memory store a
 partition's data under the key: it is the value of their `session_key` parameter
 (`session_id` in long-term memory's configuration), which they treat as opaque.
 In the `MemMachine` class, the name is the `session_key` argument, and the key
@@ -88,14 +88,12 @@ purge](#deletion-and-purge)).
 ### What a component stores under the key
 
 - The session data manager stores the partition's record, which has the
-  partition's description and configuration. It stores short-term memory's
-  summary beside the record.
+  partition's description and configuration.
 - The episode store stores the partition's episodes.
-- Long-term memory stores its data in event memory or in declarative memory.
+- Long-term memory stores its data in event memory.
   Event memory has its own partition namespace, and it stores a MemMachine
   partition's data in one event memory partition whose name is derived from the
-  key. Declarative memory stores the data in collections whose names are derived
-  from the key.
+  key.
 - Each server process has two caches by key: the episodic memory manager's cache
   of episodic memory instances and, when `episode_store.with_count_cache` is on,
   a cache of episode counts. A partition created again under the same name has a
@@ -115,17 +113,16 @@ two components by calling their operations.
 
 | Store | Create | Purge | Drop |
 |---|---|---|---|
-| Session data | Writes the partition's record. | Deletes nothing, so the purge is finished at once. | Deletes the record. The summary is deleted with it, by cascade. |
+| Session data | Writes the partition's record. | Deletes nothing, so the purge is finished at once. | Deletes the record. |
 | Episodes | Does nothing. | Deletes one batch of the episodes stored under the key; the purge is finished once none remain. When the deployment configures semantic storage, it first deletes the history and citations that semantic memory has for those episodes. | Does nothing. |
-| Long-term memory | When the deployment configures event memory, creates the event memory partition for the key. | When the deployment configures event memory, deletes the event memory partition for the key, by name. When the partition's record selects declarative memory, deletes all of the partition's episodes in declarative memory. The purge is finished after that one call. | Does nothing. |
+| Long-term memory | When the deployment configures event memory, creates the event memory partition for the key. | When the deployment configures event memory, deletes the event memory partition for the key, by name. The purge is finished after that one call. | Does nothing. |
 
 A purge round claims the tombstone of one deleted partition and calls every
 store's purge once. While the purge is not finished in every store, the round
 records progress, and a later round continues, in the same server process or
 another. Once the purge is finished in every store, the round calls every
 store's drop, and the partition's purge rounds are complete. The long-term
-memory store's purge runs in every round, and reads the partition's record to
-learn whether the partition uses declarative memory. The record is deleted in
+memory store's purge runs in every round. The record is deleted in
 the drop, which runs after every store's purge of the last round.
 
 Event memory has its own partition namespace and registry. Deleting an event
@@ -320,8 +317,7 @@ request reports it.
 The registry's tables are in the database that the `session_manager`
 configuration names, and `memmachine-server prepare` creates them. The same
 configuration sets the namespace's retention. The retention has to be longer
-than any request takes to finish its writes, including the writes a request
-starts in the background, such as short-term memory's summary. A write under the
+than any request takes to finish its writes. A write under the
 key that was running at the unregistration has then finished before the purge
 rounds start, and they delete it.
 
@@ -360,7 +356,7 @@ That data is therefore deleted after the two retentions, one after the other.
   purge rounds then delete that partition's data.
 - **Readiness counts event memory's stores as required whenever the deployment
   configures event memory.** Creating a project creates its event memory
-  partition whatever the project's backend and whether its long-term memory is
+  partition whether or not its long-term memory is
   on, and a default add on a new project creates the project, even when it then
   refuses the request. Readiness counts as required the stores that a default
   request on a new project reaches (see [Required and optional
@@ -483,10 +479,9 @@ That data is therefore deleted after the two retentions, one after the other.
 - **Whether a request other than a create request creates a partition.** An add,
   or a search of episodic memory, under a name that no partition has creates
   one.
-- **How the server's work is divided among the components:** whether short-term
-  memory's summary moves out of the session data manager, whether the instance
-  cache is shared across processes, and whether MemMachine stops writing an
-  episode to each memory itself.
+- **How the server's work is divided among the components:** whether the
+  instance cache is shared across processes, and whether MemMachine stops
+  writing an episode to each memory itself.
 - **Whether the requests that treat a pending partition as absent (see
   [Creation](#creation)) report it as pending.** Also whether the server deletes
   a pending partition that no caller deletes.
@@ -495,8 +490,6 @@ That data is therefore deleted after the two retentions, one after the other.
 - **Paging the API's list of partitions, or limiting how many one request
   returns.** A request returns all of an organization's partitions.
 - **Creating all of a partition's storage before the partition is confirmed.**
-  Declarative memory creates a partition's collections at the partition's first
-  write, and their indexes once a collection grows past a size threshold.
   Semantic memory creates a set at the set's first write.
 - **Which word the server's code, configuration, and documentation use for a
   project** ([#1812](https://github.com/MemMachine/MemMachine/issues/1812)).

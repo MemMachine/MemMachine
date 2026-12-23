@@ -6,7 +6,7 @@ This guide helps AI coding assistants (like Cursor, Claude Code, Codex, etc.) un
 
 MemMachine provides two types of memory:
 
-- **Episodic Memory**: Stores conversational episodes (messages, interactions) in a graph database (Neo4j). Supports both short-term (recent context) and long-term (summarized) storage.
+- **Episodic Memory**: Stores conversational episodes (messages, interactions) for vector and context retrieval.
 - **Semantic Memory**: User-specific facts, preferences, and knowledge extracted from conversations. Uses vector embeddings for semantic search and is stored in PostgreSQL.
 
 ## Installation
@@ -26,7 +26,7 @@ The easiest way to get started is using Docker with the provided compose script:
 # - Create .env file if needed
 # - Generate cfg.yml (or configuration.yml) with provider choice (OpenAI, Bedrock, or Ollama)
 # - Set up API keys
-# - Start all services (MemMachine, Neo4j, PostgreSQL)
+# - Start all services (MemMachine, PostgreSQL, Qdrant)
 
 # Other useful commands:
 ./memmachine-compose.sh stop      # Stop services
@@ -55,7 +55,7 @@ pip install "memmachine-server[gpu]"
 pip install "memmachine-server[postgres,milvus,bedrock]"
 ```
 
-The extras are `postgres`, `bedrock`, `cohere`, `sqlite-vec`, `qdrant`, `milvus`, `nebula`, `litellm`, `hnswlib` and `gpu`; the install guide lists the provider each one serves. A provider whose extra is missing fails with an error naming the extra to install. The Docker image already includes `postgres`, `bedrock`, `cohere`, `qdrant` and `milvus`.
+The extras are `postgres`, `bedrock`, `cohere`, `sqlite-vec`, `qdrant`, `milvus`, `litellm`, `hnswlib` and `gpu`; the install guide lists the provider each one serves. A provider whose extra is missing fails with an error naming the extra to install. The Docker image already includes `postgres`, `bedrock`, `cohere`, `qdrant` and `milvus`.
 
 ### Running the Server
 
@@ -168,8 +168,7 @@ results = memory.search(
 
 # Results structure:
 # {
-#     "episodic_memory": [...],      # List of episodic memory results
-#     "episode_summary": [...],      # Summaries of episodes
+#     "episodic_memory": {"long_term_memory": {"episodes": [...]}},
 #     "semantic_memory": [...]       # List of semantic memory results
 # }
 ```
@@ -532,23 +531,21 @@ def get_user_preferences(user_id: str, category: str = None):
 
 ```python
 {
-    "episodic_memory": [  # List of episodic memory results
-        {
-            "content": str,
-            "producer": str,
-            "produced_for": str,
-            "role": str,
-            "timestamp": str,
-            "metadata": dict,
-            # ... other fields
+    "episodic_memory": {
+        "long_term_memory": {
+            "episodes": [  # List of episodic memory results
+                {
+                    "content": str,
+                    "producer_id": str,
+                    "produced_for_id": str,
+                    "producer_role": str,
+                    "created_at": str,
+                    "metadata": dict,
+                    # ... other fields
+                }
+            ]
         }
-    ],
-    "episode_summary": [  # Summaries of episodes
-        {
-            "content": str,
-            # ... other fields
-        }
-    ],
+    },
     "semantic_memory": [  # List of semantic memory results
         {
             "content": str,
@@ -647,10 +644,10 @@ except requests.HTTPError as e:
 
 MemMachine is configured via a YAML file. The file can be named `cfg.yml` (recommended in documentation) or `configuration.yml` (used in Docker setups). Key sections include:
 
-- **`resources.databases`**: Database connections (Neo4j for episodic, PostgreSQL for semantic)
+- **`resources.databases`**: Database connections (such as PostgreSQL, and a vector store for episodic memory)
 - **`resources.embedders`**: Embedding model configurations (OpenAI, AWS Bedrock, Ollama, etc.)
-- **`resources.language_models`**: LLM configurations for summarization and extraction
-- **`episodic_memory`**: Episodic memory settings (short-term and long-term)
+- **`resources.language_models`**: LLM configurations for semantic extraction and retrieval agent usage
+- **`episodic_memory`**: Episodic memory settings
 - **`semantic_memory`**: Semantic memory settings
 
 Users typically configure this file when setting up their server. The Docker compose script can help generate it.

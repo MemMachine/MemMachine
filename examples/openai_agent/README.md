@@ -134,8 +134,7 @@ result = mem.search(query=query, limit=10)
 
 and then formats key parts of the response:
 
-- episodic memory (short/long-term buckets)
-- episode summaries
+- long-term episodic memories
 - semantic memory items (if present)
 
 ## Important notes / customization

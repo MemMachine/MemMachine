@@ -251,14 +251,6 @@ async def long_term_memory(
     )
 
 
-async def test_an_event_memory_partition_without_episode_storage_is_refused(
-    long_term_memory,
-):
-    """The event branch reads the episode storage to turn results into episodes."""
-    with pytest.raises(ValueError, match="episode storage"):
-        LongTermMemory(long_term_memory._memory)
-
-
 async def test_add_then_search_returns_full_episodes(long_term_memory, episodes):
     await long_term_memory.add_episodes(episodes)
 
@@ -845,9 +837,8 @@ async def test_expand_context_counts_segments_under_a_splitting_segmenter(
 
     EventMemory and the segment store know segments, not episodes. Under
     PassthroughSegmenter one segment is one episode, so a window of
-    `expand_context` segments is `expand_context` neighbour episodes, the
-    declarative backend's unit. A splitting segmenter puts several segments
-    in each episode; the same window then covers fewer episodes, and the fold
+    `expand_context` segments is `expand_context` neighbour episodes. A
+    splitting segmenter puts several segments in each episode; the same window then covers fewer episodes, and the fold
     dedups one episode's segments into it. Expanding by episodes is a matter
     of configuring the passthrough segmenter.
 

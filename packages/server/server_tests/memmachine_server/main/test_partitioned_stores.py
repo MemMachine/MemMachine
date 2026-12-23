@@ -5,10 +5,6 @@ from uuid import uuid4
 
 import pytest
 
-from memmachine_server.common.configuration.episodic_config import (
-    DeclarativeLongTermMemoryConf,
-    EventLongTermMemoryConf,
-)
 from memmachine_server.common.errors import SessionNotFoundError
 from memmachine_server.common.filter.filter_parser import Comparison as FilterComparison
 from memmachine_server.main import partitioned_stores
@@ -36,7 +32,6 @@ def long_term_memory_storage(monkeypatch) -> MagicMock:
     for name in (
         "create_event_memory_storage",
         "delete_event_memory_storage",
-        "delete_long_term_memory_storage",
     ):
         double = AsyncMock()
         storage.attach_mock(double, name)
@@ -181,57 +176,6 @@ async def test_a_purge_deletes_a_partitions_event_memory_storage(
     resource_manager, long_term_memory_storage
 ):
     partition_uuid = uuid4()
-    session_data_manager = resource_manager.get_session_data_manager.return_value
-    session_data_manager.get_session_info.return_value = MagicMock(
-        episode_memory_conf=MagicMock(
-            long_term_memory=EventLongTermMemoryConf(session_id=str(partition_uuid))
-        )
-    )
-
-    found = await LongTermMemoryPartitionedStore(resource_manager).purge_partition(
-        partition_uuid
-    )
-
-    assert found is False
-    long_term_memory_storage.delete_event_memory_storage.assert_awaited_once_with(
-        str(partition_uuid), resource_manager
-    )
-
-
-@pytest.mark.asyncio
-async def test_a_purge_deletes_declarative_episodes_when_the_record_selects_declarative_memory(
-    resource_manager, long_term_memory_storage
-):
-    partition_uuid = uuid4()
-    declarative_conf = DeclarativeLongTermMemoryConf(
-        session_id=str(partition_uuid),
-        vector_graph_store="g",
-        embedder="e",
-        reranker="r",
-    )
-    session_data_manager = resource_manager.get_session_data_manager.return_value
-    session_data_manager.get_session_info.return_value = MagicMock(
-        episode_memory_conf=MagicMock(long_term_memory=declarative_conf)
-    )
-
-    found = await LongTermMemoryPartitionedStore(resource_manager).purge_partition(
-        partition_uuid
-    )
-
-    assert found is False
-    session_data_manager.get_session_info.assert_awaited_once_with(str(partition_uuid))
-    long_term_memory_storage.delete_long_term_memory_storage.assert_awaited_once_with(
-        declarative_conf, resource_manager
-    )
-
-
-@pytest.mark.asyncio
-async def test_a_purge_of_a_partition_without_a_record_deletes_its_event_memory_storage(
-    resource_manager, long_term_memory_storage
-):
-    partition_uuid = uuid4()
-    session_data_manager = resource_manager.get_session_data_manager.return_value
-    session_data_manager.get_session_info.return_value = None
 
     found = await LongTermMemoryPartitionedStore(resource_manager).purge_partition(
         partition_uuid

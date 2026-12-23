@@ -30,7 +30,7 @@ def _get_episodic_episodes(results: SearchResult) -> list[Any]:
     episodic = results.content.episodic_memory
     if episodic is None:
         return []
-    return episodic.short_term_memory.episodes + episodic.long_term_memory.episodes
+    return episodic.long_term_memory.episodes
 
 
 def check_server_available():
@@ -914,7 +914,6 @@ class TestMemMachineIntegration:
 
     def test_large_memory_content(self, memory):
         """Test adding memory with large content."""
-        memory.configure_episodic_memory(short_term_memory_enabled=False)
         large_content = "A" * 10000  # 10KB of content
         result = memory.add(large_content, role="user")
         assert isinstance(result, list)
@@ -1520,12 +1519,10 @@ class TestMemMachineIntegration:
         assert config is not None
         assert isinstance(config.enabled, bool)
         assert isinstance(config.long_term_memory_enabled, bool)
-        assert isinstance(config.short_term_memory_enabled, bool)
 
         # Remember original values
         original_enabled = config.enabled
         original_ltm = config.long_term_memory_enabled
-        original_stm = config.short_term_memory_enabled
 
         # Step 2: Disable episodic memory
         result = memory.configure_episodic_memory(enabled=False)
@@ -1546,22 +1543,10 @@ class TestMemMachineIntegration:
         assert config.enabled is True
         assert config.long_term_memory_enabled is False
 
-        # Step 5: Disable short-term memory only
-        result = memory.configure_episodic_memory(
-            long_term_memory_enabled=True,
-            short_term_memory_enabled=False,
-        )
-        assert result is True
-
-        config = memory.get_episodic_memory_config()
-        assert config.long_term_memory_enabled is True
-        assert config.short_term_memory_enabled is False
-
-        # Step 6: Restore original config
+        # Step 5: Restore original config
         memory.configure_episodic_memory(
             enabled=original_enabled,
             long_term_memory_enabled=original_ltm,
-            short_term_memory_enabled=original_stm,
         )
 
 
@@ -1617,12 +1602,11 @@ class TestMemMachineToolsIntegration:
         episodic = results.get("episodic_memory")
         semantic = results.get("semantic_memory", [])
         long_term_memory = episodic.get("long_term_memory", {}).get("episodes", [])
-        short_term_memory = episodic.get("short_term_memory", {}).get("episodes", {})
-        has_episodic = len(long_term_memory) > 0 or len(short_term_memory) > 0
+        has_episodic = len(long_term_memory) > 0
         assert has_episodic or len(semantic) > 0
         # check that at least one result is relevant
         found_relevant = False
-        for episode in long_term_memory + short_term_memory:
+        for episode in long_term_memory:
             if "hiking" in episode.get("content", "").lower():
                 found_relevant = True
                 break
@@ -1692,21 +1676,7 @@ class TestConfigIntegration:
         assert isinstance(result, LongTermMemoryConfigResponse)
         assert hasattr(result, "embedder")
         assert hasattr(result, "reranker")
-        assert hasattr(result, "vector_graph_store")
-        assert hasattr(result, "enabled")
-        assert isinstance(result.enabled, bool)
-
-    def test_get_short_term_memory_config(self, config):
-        """Test getting short-term memory configuration."""
-        result = config.get_short_term_memory_config()
-
-        from memmachine_common.api.config_spec import (
-            ShortTermMemoryConfigResponse,
-        )
-
-        assert isinstance(result, ShortTermMemoryConfigResponse)
-        assert hasattr(result, "llm_model")
-        assert hasattr(result, "message_capacity")
+        assert hasattr(result, "vector_store")
         assert hasattr(result, "enabled")
         assert isinstance(result.enabled, bool)
 
@@ -1732,78 +1702,24 @@ class TestConfigIntegration:
         # Restore original
         config.update_long_term_memory_config(enabled=original.enabled)
 
-    def test_update_short_term_memory_config(self, config):
-        """Test updating short-term memory configuration."""
-        # First get current config to restore later
-        original = config.get_short_term_memory_config()
-
-        # Update with enabled flag change
-        result = config.update_short_term_memory_config(
-            enabled=not original.enabled,
-        )
-
-        from memmachine_common.api.config_spec import UpdateMemoryConfigResponse
-
-        assert isinstance(result, UpdateMemoryConfigResponse)
-        assert result.success is True
-
-        # Verify the change
-        updated = config.get_short_term_memory_config()
-        assert updated.enabled != original.enabled
-
-        # Restore original
-        config.update_short_term_memory_config(enabled=original.enabled)
-
-    def test_update_long_term_memory_config_with_message_capacity(self, config):
-        """Test updating long-term memory with message capacity field."""
-        # First get current config
-        original = config.get_short_term_memory_config()
-        original_capacity = original.message_capacity
-
-        # Update message capacity
-        new_capacity = 50 if original_capacity != 50 else 100
-        result = config.update_short_term_memory_config(
-            message_capacity=new_capacity,
-        )
-
-        from memmachine_common.api.config_spec import UpdateMemoryConfigResponse
-
-        assert isinstance(result, UpdateMemoryConfigResponse)
-        assert result.success is True
-
-        # Verify the change
-        updated = config.get_short_term_memory_config()
-        assert updated.message_capacity == new_capacity
-
-        # Restore original if it was set
-        if original_capacity is not None:
-            config.update_short_term_memory_config(message_capacity=original_capacity)
-
     def test_config_get_and_update_roundtrip(self, config):
         """Test complete roundtrip: get config, update, verify, restore."""
-        # Get original configs
+        # Get original config
         original_ltm = config.get_long_term_memory_config()
-        original_stm = config.get_short_term_memory_config()
 
-        # Update both
+        # Update
         config.update_long_term_memory_config(enabled=not original_ltm.enabled)
-        config.update_short_term_memory_config(enabled=not original_stm.enabled)
 
-        # Verify changes
+        # Verify change
         updated_ltm = config.get_long_term_memory_config()
-        updated_stm = config.get_short_term_memory_config()
         assert updated_ltm.enabled != original_ltm.enabled
-        assert updated_stm.enabled != original_stm.enabled
 
-        # Restore originals
+        # Restore original
         config.update_long_term_memory_config(enabled=original_ltm.enabled)
-        config.update_short_term_memory_config(enabled=original_stm.enabled)
 
         # Verify restoration
         restored_ltm = config.get_long_term_memory_config()
-        restored_stm = config.get_short_term_memory_config()
         assert restored_ltm.enabled == original_ltm.enabled
-        assert restored_stm.enabled == original_stm.enabled
 
     def test_get_semantic_memory_config(self, config):
         """Test getting semantic memory configuration."""
@@ -1871,12 +1787,10 @@ class TestConfigIntegration:
 
         assert isinstance(result, EpisodicMemoryConfigResponse)
         assert hasattr(result, "long_term_memory")
-        assert hasattr(result, "short_term_memory")
         assert hasattr(result, "enabled")
         assert isinstance(result.enabled, bool)
         # Check nested structures
         assert hasattr(result.long_term_memory, "embedder")
-        assert hasattr(result.short_term_memory, "llm_model")
 
     def test_update_episodic_memory_config(self, config):
         """Test updating episodic memory configuration."""

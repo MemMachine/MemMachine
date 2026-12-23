@@ -101,21 +101,6 @@ def _collect_supporting_facts(sample: dict[str, Any]) -> list[str]:
     return facts
 
 
-def _set_safe_embedder_request_limits(memory: Any) -> None:
-    long_term_memory = getattr(memory, "long_term_memory", None)
-    declarative_memory = (
-        getattr(long_term_memory, "declarative_memory", None)
-        if long_term_memory is not None
-        else None
-    )
-    embedder = getattr(declarative_memory, "_embedder", None)
-    if embedder is None:
-        return
-    if hasattr(embedder, "max_total_input_length_per_request"):
-        # Keep cluster size below model token ceiling for embedding requests.
-        embedder.max_total_input_length_per_request = 30000
-
-
 async def longmemeval_ingest(
     dataset: list[dict[str, Any]],
     config_path: str,
@@ -134,7 +119,6 @@ async def longmemeval_ingest(
         resource_manager=resource_manager,
         session_id=session_id,
     )
-    _set_safe_embedder_request_limits(memory)
 
     all_content: list[str] = []
     for sample in dataset:
@@ -158,7 +142,7 @@ async def longmemeval_ingest(
         if added_content % per_batch == 0 or content == all_content[-1]:
             print(f"Adding batch of {len(episodes)} episodes...")
             t = time.perf_counter()
-            await memory.add_memory_episodes(episodes=episodes)
+            await agent_utils.add_episodes(resource_manager, memory, episodes)
             print(
                 f"Gathered and added {len(episodes)} episodes in {(time.perf_counter() - t):.3f}s"
             )
@@ -199,7 +183,6 @@ async def longmemeval_search(
         session_id=session_id,
         agent_name=agent_name,
     )
-    _set_safe_embedder_request_limits(memory)
 
     for sample in dataset:
         question = str(sample.get("question", "")).strip()

@@ -183,10 +183,6 @@ export interface SearchMemoriesResult {
       long_term_memory: {
         episodes: EpisodicMemory[]
       }
-      short_term_memory: {
-        episodes: EpisodicMemory[]
-        episode_summary: string[]
-      }
     } | null
     semantic_memory?: SemanticMemory[] | null
   }
@@ -196,8 +192,8 @@ export interface SearchMemoriesResult {
  * Represents the result of listing memories in MemMachine.
  *
  * Unlike {@link SearchMemoriesResult}, list results contain flat arrays
- * of episodes and semantic memories rather than a nested long-term /
- * short-term structure.
+ * of episodes and semantic memories rather than a nested long-term
+ * memory structure.
  *
  * @property status - Status code of the list operation result.
  * @property content - Content of the list result, including episodic and semantic memories.

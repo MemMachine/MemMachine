@@ -53,13 +53,10 @@ Every store a server can open under the configuration:
   the episode store;
 - event memory's segment store, vector store, and partition registry, the
   deployment's, when it configures event memory;
-- every NebulaGraph graph store (a Neo4j graph store creates its indexes as
-  its labels grow);
 - semantic memory's storage and config store, each when configured, whether
   or not semantic memory is enabled; for the vector store backend, that is
   its vector store, its partition registry, and its one partition.
 
 Some creation stays on the request path, as data-plane work rather than
-schema: a SQLite vector store's tables for each partition, Neo4j and
-NebulaGraph indexes and types for each session, and Neo4j semantic memory's
-index for each set.
+schema: a SQLite vector store's tables for each partition, and Neo4j semantic
+memory's index for each set.

@@ -15,10 +15,6 @@ NC='\033[0m' # No Color
 
 is_first_run=false
 
-# COMPOSE_PROFILES from the caller's shell, captured before .env is sourced.
-# It would override .env in Compose, so start_services pins .env's value.
-SHELL_COMPOSE_PROFILES="${COMPOSE_PROFILES-}"
-
 ## Function to run a command with a timeout
 timeout() {
     local duration=$1
@@ -124,63 +120,6 @@ check_env_file() {
     else
         print_success ".env file found"
     fi
-    ensure_compose_profile
-}
-
-# An .env from before the backend profiles has no COMPOSE_PROFILES, which would
-# start neither Neo4j nor Qdrant. Add one matching the existing configuration.yml
-# (an active vector_graph_store means declarative), or event for a fresh setup.
-ensure_compose_profile() {
-    if grep -qE '^COMPOSE_PROFILES=' .env; then
-        return 0
-    fi
-    local profile="event"
-    if [ -f "configuration.yml" ] && grep -qE '^    vector_graph_store:' configuration.yml; then
-        profile="declarative"
-    fi
-    printf '\n# Long-term memory backend (added by memmachine-compose.sh)\nCOMPOSE_PROFILES=%s\n' "$profile" >> .env
-    print_warning ".env had no COMPOSE_PROFILES; set it to '$profile' to match configuration.yml"
-}
-
-# COMPOSE_PROFILES as set in .env, unquoted. Drop an inline comment first, as
-# Compose does (a # after whitespace), so "event # qdrant" reads as "event".
-get_compose_profiles() {
-    grep -E '^COMPOSE_PROFILES=' .env 2>/dev/null | tail -n 1 | cut -d= -f2- \
-        | sed -E 's/[[:space:]]+#.*$//' | tr -d "\"' \r"
-}
-
-# Long-term memory backend selected by COMPOSE_PROFILES in .env: declarative if
-# that profile is listed, otherwise event (the default).
-get_ltm_backend() {
-    local profiles
-    profiles=$(get_compose_profiles)
-    case ",${profiles}," in
-        *,declarative,*) echo "declarative" ;;
-        *) echo "event" ;;
-    esac
-}
-
-# Wire episodic_memory.long_term_memory for the backend. The samples are written
-# for declarative, with the event lines commented out beneath; for event, comment
-# out vector_graph_store and activate backend/vector_store/segment_store/
-# partition_registry.
-set_ltm_backend() {
-    local backend="$1"
-    if [ "$backend" != "event" ]; then
-        return 0
-    fi
-    awk '
-/^  long_term_memory:/ { in_ltm = 1; print; next }
-in_ltm && (/^  [^ #]/ || /^[^ ]/) { in_ltm = 0 }
-in_ltm && /^    vector_graph_store:/ { sub(/^    /, "    # "); print; next }
-in_ltm && /^    # (backend: event|vector_store:|segment_store:|partition_registry:)/ {
-  sub(/^    # /, "    ")
-  sub(/[ \t]+#.*$/, "")
-  print
-  next
-}
-{ print }
-' configuration.yml > configuration.yml.tmp && mv configuration.yml.tmp configuration.yml
 }
 
 # Prompt user for LLM model selection based on provider
@@ -325,7 +264,6 @@ generate_config_for_provider() {
         in_semantic = 0
         in_retrieval = 0
         in_long_term = 0
-        in_short_term = 0
     }
     
     # Track embedders and language_models sections (2 spaces, under resources:)
@@ -377,11 +315,9 @@ generate_config_for_provider() {
         if (current_section == "episodic_memory") {
             in_episodic = 1
             in_long_term = 0
-            in_short_term = 0
         } else {
             in_episodic = 0
             in_long_term = 0
-            in_short_term = 0
         }
         
         if (current_section == "semantic_memory") {
@@ -451,14 +387,6 @@ generate_config_for_provider() {
         # Track long_term_memory subsection
         if (/^  long_term_memory:/) {
             in_long_term = 1
-            in_short_term = 0
-            print
-            next
-        }
-        # Track short_term_memory subsection
-        if (/^  short_term_memory:/) {
-            in_short_term = 1
-            in_long_term = 0
             print
             next
         }
@@ -469,11 +397,6 @@ generate_config_for_provider() {
         }
         # Update llm_model reference in long_term_memory
         if (in_long_term && /^    llm_model:/) {
-            print "    llm_model: " model_name
-            next
-        }
-        # Update llm_model reference in short_term_memory
-        if (in_short_term && /^    llm_model:/) {
             print "    llm_model: " model_name
             next
         }
@@ -516,13 +439,8 @@ AWK_SCRIPT
 set_config_defaults() {
     awk -v pg_user="${POSTGRES_USER:-memmachine}" \
         -v pg_pass="${POSTGRES_PASSWORD:-memmachine_password}" \
-        -v pg_db="${POSTGRES_DB:-memmachine}" \
-        -v neo4j_user="${NEO4J_USER:-neo4j}" \
-        -v neo4j_pass="${NEO4J_PASSWORD:-neo4j_password}" '
-/^storage:/ || /^vector_graph_store:/ {
-  vendor = ""
-}
-/^[a-zA-Z][^:]*:/ && !/^storage:/ && !/^vector_graph_store:/ {
+        -v pg_db="${POSTGRES_DB:-memmachine}" '
+/^[a-zA-Z][^:]*:/ {
   vendor = ""
 }
 
@@ -531,19 +449,12 @@ set_config_defaults() {
   gsub(/^[ \t]+|[ \t]+$/, "", vendor)  # trim whitespace
 }
 
-/provider:/ && /neo4j/ {
-  vendor = "neo4j"
-}
 /provider:/ && /postgres/ {
   vendor = "postgres"
 }
 /provider:/ && /qdrant/ {
   vendor = "qdrant"
 }
-
-vendor == "neo4j" && /host:/ { sub(/localhost/, "neo4j") }
-vendor == "neo4j" && /uri:/ { sub(/localhost/, "neo4j") }
-vendor == "neo4j" && /password:/ { sub(/<YOUR_PASSWORD_HERE>/, neo4j_pass) }
 
 vendor == "qdrant" && /host:/ { sub(/localhost/, "qdrant") }
 
@@ -598,10 +509,6 @@ check_config_file() {
             
             # Generate configuration file with only needed sections for the selected provider
             generate_config_for_provider "$CONFIG_SOURCE" "$provider" "$selected_llm_model" "$selected_embedding_model"
-
-            local ltm_backend=$(get_ltm_backend)
-            set_ltm_backend "$ltm_backend"
-            print_info "Long-term memory backend: $ltm_backend (COMPOSE_PROFILES in .env)"
         else
             print_error "$CONFIG_SOURCE file not found. Please create configuration.yml file manually."
             exit 1
@@ -847,15 +754,6 @@ check_required_config() {
 start_services() {
     local memmachine_image_tmp="${ENV_MEMMACHINE_IMAGE:-}"
 
-    # configuration.yml and the health checks follow .env's backend, so start
-    # exactly those profiles even if the shell exports a different value.
-    local profiles
-    profiles=$(get_compose_profiles)
-    if [ -n "$SHELL_COMPOSE_PROFILES" ] && [ "$SHELL_COMPOSE_PROFILES" != "$profiles" ]; then
-        print_warning "Ignoring COMPOSE_PROFILES='$SHELL_COMPOSE_PROFILES' from the environment; using '$profiles' from .env"
-    fi
-    export COMPOSE_PROFILES="$profiles"
-
     print_info "Pulling and starting MemMachine services..."
     
     # Determine the target image
@@ -910,25 +808,14 @@ wait_for_health() {
         exit 1
     fi
     
-    # Wait for the long-term memory store; only the one COMPOSE_PROFILES
-    # selects was started.
-    if [ "$(get_ltm_backend)" = "declarative" ]; then
-        print_info "Waiting for Neo4j to be ready..."
-        if timeout 120 bash -c "until docker exec memmachine-neo4j cypher-shell -u ${NEO4J_USER:-neo4j} -p ${NEO4J_PASSWORD:-neo4j_password} 'RETURN 1' > /dev/null 2>&1; do sleep 2; done"; then
-            print_success "Neo4j is ready"
-        else
-            print_error "Neo4j failed to become ready in 120 seconds. Check container logs and configuration."
-            exit 1
-        fi
+    # Wait for Qdrant
+    # The Qdrant image has no curl, so probe its published port from the host.
+    print_info "Waiting for Qdrant to be ready..."
+    if timeout 120 bash -c "until curl -fs http://localhost:${QDRANT_PORT:-6333}/healthz > /dev/null 2>&1; do sleep 2; done"; then
+        print_success "Qdrant is ready"
     else
-        # The Qdrant image has no curl, so probe its published port from the host.
-        print_info "Waiting for Qdrant to be ready..."
-        if timeout 120 bash -c "until curl -fs http://localhost:${QDRANT_PORT:-6333}/healthz > /dev/null 2>&1; do sleep 2; done"; then
-            print_success "Qdrant is ready"
-        else
-            print_error "Qdrant failed to become ready in 120 seconds. Check container logs and configuration."
-            exit 1
-        fi
+        print_error "Qdrant failed to become ready in 120 seconds. Check container logs and configuration."
+        exit 1
     fi
     
     # Wait for MemMachine
@@ -943,27 +830,17 @@ wait_for_health() {
 
 # Show service information
 show_service_info() {
-    local backend
-    backend=$(get_ltm_backend)
     print_success "🎉 MemMachine is now running!"
     echo ""
     echo "Service URLs:"
     echo "  📊 MemMachine API Docs: http://localhost:${MEMORY_SERVER_PORT:-8080}/docs"
-    if [ "$backend" = "declarative" ]; then
-        echo "  🗄️  Neo4j Browser: http://localhost:${NEO4J_HTTP_PORT:-7474}"
-    else
-        echo "  🗄️  Qdrant Dashboard: http://localhost:${QDRANT_PORT:-6333}/dashboard"
-    fi
+    echo "  🗄️  Qdrant Dashboard: http://localhost:${QDRANT_PORT:-6333}/dashboard"
     echo "  📈 Readiness Check: http://localhost:${MEMORY_SERVER_PORT:-8080}/api/v2/ready"
     echo "  📊 Metrics: http://localhost:${MEMORY_SERVER_PORT:-8080}/api/v2/metrics"
     echo ""
     echo "Database Access:"
     echo "  🐘 PostgreSQL: localhost:${POSTGRES_PORT:-5432} (user: ${POSTGRES_USER:-memmachine}, db: ${POSTGRES_DB:-memmachine})"
-    if [ "$backend" = "declarative" ]; then
-        echo "  🔗 Neo4j Bolt: localhost:${NEO4J_PORT:-7687} (user: ${NEO4J_USER:-neo4j})"
-    else
-        echo "  🔎 Qdrant: localhost:${QDRANT_PORT:-6333} (REST), localhost:${QDRANT_GRPC_PORT:-6334} (gRPC)"
-    fi
+    echo "  🔎 Qdrant: localhost:${QDRANT_PORT:-6333} (REST), localhost:${QDRANT_GRPC_PORT:-6334} (gRPC)"
     echo ""
     echo "Useful Commands:"
     echo "  📋 View logs: ${COMPOSE_CMD} logs -f"

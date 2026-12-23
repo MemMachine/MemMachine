@@ -16,7 +16,6 @@ from memmachine_server.common.configuration import Configuration, SemanticMemory
 from memmachine_server.common.configuration.episodic_config import (
     EpisodicMemoryConfPartial,
     LongTermMemoryConfPartial,
-    ShortTermMemoryConfPartial,
 )
 from memmachine_server.server.api_v2.config_service import ConfigService
 
@@ -202,14 +201,9 @@ def memory_resource_manager():
         long_term_memory=LongTermMemoryConfPartial(
             embedder="old-embedder",
             reranker="old-reranker",
-            vector_graph_store="old-store",
-        ),
-        short_term_memory=ShortTermMemoryConfPartial(
-            llm_model="old-model",
-            message_capacity=500,
+            vector_store="old-store",
         ),
         long_term_memory_enabled=True,
-        short_term_memory_enabled=True,
         enabled=True,
     )
 
@@ -249,7 +243,7 @@ def test_update_episodic_ltm_multiple_fields(memory_resource_manager):
             "long_term_memory": {
                 "embedder": "new-embedder",
                 "reranker": "new-reranker",
-                "vector_graph_store": "new-store",
+                "vector_store": "new-store",
             }
         }
     )
@@ -258,26 +252,12 @@ def test_update_episodic_ltm_multiple_fields(memory_resource_manager):
 
     assert "embedder=new-embedder" in message
     assert "reranker=new-reranker" in message
-    assert "vector_graph_store=new-store" in message
+    assert "vector_store=new-store" in message
 
     ltm = memory_resource_manager.config.episodic_memory.long_term_memory
     assert ltm.embedder == "new-embedder"
     assert ltm.reranker == "new-reranker"
-    assert ltm.vector_graph_store == "new-store"
-
-
-def test_update_episodic_stm_llm_model(memory_resource_manager):
-    """Test updating the short-term memory LLM model."""
-    spec = UpdateEpisodicMemorySpec.model_validate(
-        {"short_term_memory": {"llm_model": "new-llm"}}
-    )
-    service = ConfigService(memory_resource_manager)
-    message = service.update_memory_config(spec, None)
-
-    assert "llm_model=new-llm" in message
-    stm = memory_resource_manager.config.episodic_memory.short_term_memory
-    assert stm.llm_model == "new-llm"
-    assert stm.message_capacity == 500  # unchanged
+    assert ltm.vector_store == "new-store"
 
 
 def test_update_episodic_enabled_flags(memory_resource_manager):
@@ -285,7 +265,6 @@ def test_update_episodic_enabled_flags(memory_resource_manager):
     spec = UpdateEpisodicMemorySpec.model_validate(
         {
             "long_term_memory_enabled": False,
-            "short_term_memory_enabled": False,
             "enabled": False,
         }
     )
@@ -294,7 +273,6 @@ def test_update_episodic_enabled_flags(memory_resource_manager):
 
     em = memory_resource_manager.config.episodic_memory
     assert em.long_term_memory_enabled is False
-    assert em.short_term_memory_enabled is False
     assert em.enabled is False
     assert "long_term_memory_enabled=False" in message
 
@@ -432,90 +410,6 @@ def test_update_ltm_creates_partial_when_none(memory_resource_manager):
     ltm = memory_resource_manager.config.episodic_memory.long_term_memory
     assert ltm is not None
     assert ltm.embedder == "brand-new-embedder"
-
-
-def test_update_stm_creates_partial_when_none(memory_resource_manager):
-    """Test that STM update creates a partial config when none exists."""
-    memory_resource_manager.config.episodic_memory = EpisodicMemoryConfPartial()
-
-    spec = UpdateEpisodicMemorySpec.model_validate(
-        {"short_term_memory": {"llm_model": "brand-new-model"}}
-    )
-    service = ConfigService(memory_resource_manager)
-    service.update_memory_config(spec, None)
-
-    stm = memory_resource_manager.config.episodic_memory.short_term_memory
-    assert stm is not None
-    assert stm.llm_model == "brand-new-model"
-
-
-def test_backend_flip_declarative_to_event_clears_declarative_fields(
-    memory_resource_manager,
-):
-    """Flipping backend declarative → event must wipe `vector_graph_store`
-    so the new event-backed wire-up doesn't carry stale declarative state."""
-    memory_resource_manager.config.episodic_memory.long_term_memory = (
-        LongTermMemoryConfPartial(
-            backend="declarative",
-            embedder="emb",
-            reranker="rrk",
-            vector_graph_store="legacy-neo4j",
-        )
-    )
-
-    spec = UpdateEpisodicMemorySpec.model_validate(
-        {
-            "long_term_memory": {
-                "backend": "event",
-                "vector_store": "qdrant_vs",
-                "segment_store": "sqlite_db",
-            }
-        }
-    )
-    service = ConfigService(memory_resource_manager)
-    message = service.update_memory_config(spec, None)
-
-    ltm = memory_resource_manager.config.episodic_memory.long_term_memory
-    assert ltm.backend == "event"
-    assert ltm.vector_graph_store is None, "stale declarative field not cleared"
-    assert ltm.vector_store == "qdrant_vs"
-    assert ltm.segment_store == "sqlite_db"
-    assert "vector_graph_store=null" in message
-    assert "backend=event" in message
-
-
-def test_backend_flip_event_to_declarative_clears_event_fields(
-    memory_resource_manager,
-):
-    """Flipping backend event → declarative must wipe event-only state."""
-    memory_resource_manager.config.episodic_memory.long_term_memory = (
-        LongTermMemoryConfPartial(
-            backend="event",
-            embedder="emb",
-            vector_store="qdrant_vs",
-            segment_store="sqlite_db",
-        )
-    )
-
-    spec = UpdateEpisodicMemorySpec.model_validate(
-        {
-            "long_term_memory": {
-                "backend": "declarative",
-                "vector_graph_store": "neo4j",
-                "reranker": "rrk",
-            }
-        }
-    )
-    service = ConfigService(memory_resource_manager)
-    message = service.update_memory_config(spec, None)
-
-    ltm = memory_resource_manager.config.episodic_memory.long_term_memory
-    assert ltm.backend == "declarative"
-    assert ltm.vector_store is None, "stale event field not cleared"
-    assert ltm.segment_store is None, "stale event field not cleared"
-    assert ltm.vector_graph_store == "neo4j"
-    assert "vector_store=null" in message
-    assert "segment_store=null" in message
 
 
 def test_backend_no_flip_preserves_cross_backend_fields(memory_resource_manager):

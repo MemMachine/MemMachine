@@ -23,7 +23,6 @@ from memmachine_server.common.configuration.database_conf import DatabasesConf
 from memmachine_server.common.configuration.episodic_config import (
     EpisodicMemoryConfPartial,
     LongTermMemoryConfPartial,
-    ShortTermMemoryConfPartial,
 )
 from memmachine_server.common.configuration.reranker_conf import RerankersConf
 from memmachine_server.main.memmachine import prepare_memmachine_partition_registry
@@ -176,12 +175,12 @@ def reranker_config(request) -> tuple[str, RerankersConf]:
 
 @pytest.fixture(scope="session")
 def databases_config(
-    pg_server, neo4j_container
+    pg_server, qdrant_container
 ) -> tuple[dict[str, str], DatabasesConf]:
     postgres_id = "postgres_memmachine"
-    neo4j_id = "neo4j_memmachine"
+    qdrant_id = "qdrant_memmachine"
 
-    neo4j_url = urlparse(neo4j_container["uri"])
+    qdrant_url = urlparse(f"http://{qdrant_container.rest_host_address}")
 
     databases = DatabasesConf.parse(
         {
@@ -196,19 +195,17 @@ def databases_config(
                         "db_name": pg_server["database"],
                     },
                 },
-                neo4j_id: {
-                    "provider": "neo4j",
+                qdrant_id: {
+                    "provider": "qdrant",
                     "config": {
-                        "host": neo4j_url.hostname or "localhost",
-                        "port": neo4j_url.port or 7687,
-                        "user": neo4j_container["username"],
-                        "password": neo4j_container["password"],
+                        "host": qdrant_url.hostname or "localhost",
+                        "port": qdrant_url.port or 6333,
                     },
                 },
             }
         }
     )
-    return {"postgres": postgres_id, "neo4j": neo4j_id}, databases
+    return {"postgres": postgres_id, "qdrant": qdrant_id}, databases
 
 
 @pytest.fixture(scope="session")
@@ -245,17 +242,17 @@ def memmachine_config(
     database_ids, _ = databases_config
 
     postgres_db = database_ids["postgres"]
-    neo4j_db = database_ids["neo4j"]
+    qdrant_db = database_ids["qdrant"]
 
     return Configuration(
         episodic_memory=EpisodicMemoryConfPartial(
             long_term_memory=LongTermMemoryConfPartial(
-                vector_graph_store=neo4j_db,
+                backend="event",
+                vector_store=qdrant_db,
+                segment_store=postgres_db,
+                partition_registry=postgres_db,
                 embedder=embedder_id,
                 reranker=reranker_id,
-            ),
-            short_term_memory=ShortTermMemoryConfPartial(
-                llm_model=language_model_id,
             ),
         ),
         retrieval_agent=RetrievalAgentConf(

@@ -11,13 +11,11 @@ from memmachine_common.api.config_spec import (
     LongTermMemoryConfigResponse,
     ResourcesStatus,
     SemanticMemoryConfigResponse,
-    ShortTermMemoryConfigResponse,
     UpdateEpisodicMemorySpec,
     UpdateLongTermMemorySpec,
     UpdateMemoryConfigResponse,
     UpdateResourceResponse,
     UpdateSemanticMemorySpec,
-    UpdateShortTermMemorySpec,
 )
 
 from memmachine_client import Config
@@ -284,7 +282,7 @@ class TestConfig:
             {
                 "embedder": "default-embedder",
                 "reranker": "default-reranker",
-                "vector_graph_store": "neo4j-store",
+                "vector_store": "qdrant-store",
                 "enabled": True,
             }
         )
@@ -292,7 +290,7 @@ class TestConfig:
         assert isinstance(result, LongTermMemoryConfigResponse)
         assert result.embedder == "default-embedder"
         assert result.reranker == "default-reranker"
-        assert result.vector_graph_store == "neo4j-store"
+        assert result.vector_store == "qdrant-store"
         assert result.enabled is True
         mock_client.request.assert_called_once_with(
             "GET",
@@ -305,30 +303,6 @@ class TestConfig:
         with pytest.raises(RuntimeError, match="client has been closed"):
             config.get_long_term_memory_config()
 
-    def test_get_short_term_memory_config(self, config, mock_client):
-        mock_client.request.return_value = _mock_response(
-            {
-                "llm_model": "default-llm",
-                "message_capacity": 100,
-                "enabled": True,
-            }
-        )
-        result = config.get_short_term_memory_config()
-        assert isinstance(result, ShortTermMemoryConfigResponse)
-        assert result.llm_model == "default-llm"
-        assert result.message_capacity == 100
-        assert result.enabled is True
-        mock_client.request.assert_called_once_with(
-            "GET",
-            "http://localhost:8080/api/v2/config/memory/episodic/short_term",
-            timeout=None,
-        )
-
-    def test_get_short_term_memory_config_closed_client(self, config, mock_client):
-        mock_client.closed = True
-        with pytest.raises(RuntimeError, match="client has been closed"):
-            config.get_short_term_memory_config()
-
     def test_update_long_term_memory_config(self, config, mock_client):
         mock_client.request.return_value = _mock_response(
             {"success": True, "message": "Long-term memory configuration updated"}
@@ -336,7 +310,7 @@ class TestConfig:
         result = config.update_long_term_memory_config(
             embedder="new-embedder",
             reranker="new-reranker",
-            vector_graph_store="new-store",
+            vector_store="new-store",
             enabled=False,
         )
         assert isinstance(result, UpdateMemoryConfigResponse)
@@ -349,7 +323,7 @@ class TestConfig:
         body = call_args[1]["json"]
         assert body["embedder"] == "new-embedder"
         assert body["reranker"] == "new-reranker"
-        assert body["vector_graph_store"] == "new-store"
+        assert body["vector_store"] == "new-store"
         assert body["enabled"] is False
 
     def test_update_long_term_memory_config_partial(self, config, mock_client):
@@ -387,45 +361,6 @@ class TestConfig:
         assert body["vector_store"] == "qdrant_vs"
         assert body["segment_store"] == "sqlite_db"
         assert body["embedder"] == "new-embedder"
-        # Untouched declarative-only field must NOT leak into the payload.
-        assert "vector_graph_store" not in body
-
-    def test_update_short_term_memory_config(self, config, mock_client):
-        mock_client.request.return_value = _mock_response(
-            {"success": True, "message": "Short-term memory configuration updated"}
-        )
-        result = config.update_short_term_memory_config(
-            llm_model="new-llm",
-            message_capacity=200,
-            enabled=False,
-        )
-        assert isinstance(result, UpdateMemoryConfigResponse)
-        assert result.success is True
-        call_args = mock_client.request.call_args
-        assert call_args[0] == (
-            "PUT",
-            "http://localhost:8080/api/v2/config/memory/episodic/short_term",
-        )
-        body = call_args[1]["json"]
-        assert body["llm_model"] == "new-llm"
-        assert body["message_capacity"] == 200
-        assert body["enabled"] is False
-
-    def test_update_short_term_memory_config_partial(self, config, mock_client):
-        mock_client.request.return_value = _mock_response(
-            {"success": True, "message": "Short-term memory configuration updated"}
-        )
-        result = config.update_short_term_memory_config(message_capacity=50)
-        assert isinstance(result, UpdateMemoryConfigResponse)
-        assert result.success is True
-        call_args = mock_client.request.call_args
-        body = call_args[1]["json"]
-        assert body == {"message_capacity": 50}
-
-    def test_update_short_term_memory_config_closed_client(self, config, mock_client):
-        mock_client.closed = True
-        with pytest.raises(RuntimeError, match="client has been closed"):
-            config.update_short_term_memory_config(llm_model="x")
 
     def test_get_semantic_memory_config(self, config, mock_client):
         mock_client.request.return_value = _mock_response(
@@ -510,12 +445,7 @@ class TestConfig:
                 "long_term_memory": {
                     "embedder": "default-embedder",
                     "reranker": "default-reranker",
-                    "vector_graph_store": "neo4j-store",
-                    "enabled": True,
-                },
-                "short_term_memory": {
-                    "llm_model": "default-llm",
-                    "message_capacity": 100,
+                    "vector_store": "qdrant-store",
                     "enabled": True,
                 },
                 "enabled": True,
@@ -525,7 +455,6 @@ class TestConfig:
         assert isinstance(result, EpisodicMemoryConfigResponse)
         assert result.enabled is True
         assert result.long_term_memory.embedder == "default-embedder"
-        assert result.short_term_memory.llm_model == "default-llm"
         mock_client.request.assert_called_once_with(
             "GET",
             "http://localhost:8080/api/v2/config/memory/episodic",
@@ -544,7 +473,6 @@ class TestConfig:
         result = config.update_episodic_memory_config(
             enabled=False,
             long_term_memory_enabled=True,
-            short_term_memory_enabled=True,
         )
         assert isinstance(result, UpdateMemoryConfigResponse)
         assert result.success is True
@@ -556,7 +484,6 @@ class TestConfig:
         body = call_args[1]["json"]
         assert body["enabled"] is False
         assert body["long_term_memory_enabled"] is True
-        assert body["short_term_memory_enabled"] is True
 
     def test_update_episodic_memory_config_with_nested_specs(self, config, mock_client):
         mock_client.request.return_value = _mock_response(
@@ -566,17 +493,11 @@ class TestConfig:
             backend=None,
             embedder="new-embedder",
             reranker="new-reranker",
-            vector_graph_store="new-store",
-            vector_store=None,
+            vector_store="new-store",
             segment_store=None,
-        )
-        stm_spec = UpdateShortTermMemorySpec(
-            llm_model="new-llm",
-            message_capacity=200,
         )
         result = config.update_episodic_memory_config(
             long_term_memory=ltm_spec,
-            short_term_memory=stm_spec,
         )
         assert isinstance(result, UpdateMemoryConfigResponse)
         assert result.success is True
@@ -584,9 +505,7 @@ class TestConfig:
         body = call_args[1]["json"]
         assert body["long_term_memory"]["embedder"] == "new-embedder"
         assert body["long_term_memory"]["reranker"] == "new-reranker"
-        assert body["long_term_memory"]["vector_graph_store"] == "new-store"
-        assert body["short_term_memory"]["llm_model"] == "new-llm"
-        assert body["short_term_memory"]["message_capacity"] == 200
+        assert body["long_term_memory"]["vector_store"] == "new-store"
 
     def test_update_episodic_memory_config_partial(self, config, mock_client):
         mock_client.request.return_value = _mock_response(

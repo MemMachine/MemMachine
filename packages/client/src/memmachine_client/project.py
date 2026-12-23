@@ -101,7 +101,6 @@ class Project:
                 backend=None,
                 embedder="",
                 reranker="",
-                vector_graph_store="",
             )
         )
 

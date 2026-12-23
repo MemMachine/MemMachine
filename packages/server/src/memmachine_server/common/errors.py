@@ -28,17 +28,6 @@ class RerankerNotFoundError(ResourceNotFoundError):
         )
 
 
-class EmbedderNotFoundError(ResourceNotFoundError):
-    """Error when a specified embedder is not found."""
-
-    def __init__(self, embedder_name: str) -> None:
-        """Initialize with the name of the missing embedder."""
-        self.embedder_name = embedder_name
-        super().__init__(
-            f"Embedder '{embedder_name}' is not defined in the configuration."
-        )
-
-
 class LanguageModelNotFoundError(ResourceNotFoundError):
     """Error when a specified language model is not found."""
 
@@ -131,15 +120,6 @@ class SessionDeletedError(MemMachineError):
     def __repr__(self) -> str:
         """Return a helpful debug representation."""
         return f"SessionDeletedError('{self.session_key}')"
-
-
-class ShortTermMemoryClosedError(MemMachineError):
-    """Error when trying to access closed short-term memory."""
-
-    def __init__(self, session_key: str) -> None:
-        """Initialize with the session key of the closed short-term memory."""
-        self.session_key = session_key
-        super().__init__(f"Short-term memory for session '{session_key}' is closed.")
 
 
 class InvalidPasswordError(MemMachineError):

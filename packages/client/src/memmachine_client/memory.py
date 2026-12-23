@@ -1782,7 +1782,6 @@ class Memory:
         *,
         enabled: bool | None = None,
         long_term_memory_enabled: bool | None = None,
-        short_term_memory_enabled: bool | None = None,
         timeout: int | None = None,
     ) -> bool:
         """
@@ -1794,7 +1793,6 @@ class Memory:
         Args:
             enabled: Whether episodic memory is enabled overall.
             long_term_memory_enabled: Whether long-term memory is enabled.
-            short_term_memory_enabled: Whether short-term memory is enabled.
             timeout: Request timeout in seconds (uses client default if not provided).
 
         Returns:
@@ -1815,7 +1813,6 @@ class Memory:
             project_id=self.__project_id,
             enabled=enabled,
             long_term_memory_enabled=long_term_memory_enabled,
-            short_term_memory_enabled=short_term_memory_enabled,
         )
         v2_data = spec.model_dump(mode="json", exclude_none=True)
 

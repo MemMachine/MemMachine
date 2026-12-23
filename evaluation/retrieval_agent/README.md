@@ -13,7 +13,7 @@ The file controls every component used during a run:
 
 | Embedder for long-term memory | `episodic_memory.long_term_memory.embedder` |
 | Reranker | `retrieval_agent.reranker` or `episodic_memory.long_term_memory.reranker` |
-| Vector graph store (Neo4j) | `episodic_memory.long_term_memory.vector_graph_store` |
+| Vector store, segment store, and partition registry of long-term memory | `episodic_memory.long_term_memory.vector_store`, `.segment_store`, and `.partition_registry` |
 | All resource definitions | `resources.embedders`, `resources.language_models`, `resources.rerankers`, `resources.databases` |
 
 `run_test.sh` checks for the file at startup and exits with an error if it is
@@ -38,7 +38,7 @@ python -m pip install -r requirements.txt
 ```
 
 `requirements.txt` installs the local MemMachine packages used by these
-scripts, with the server's `postgres` and `bedrock` extras that the sample
+scripts, with the server's `postgres`, `qdrant`, and `bedrock` extras that the sample
 configurations below use, plus `pandas` for `generate_scores.py`. A
 configuration with other providers needs their extras as well (see the
 install guide). `run_test.sh` checks for the
@@ -47,7 +47,14 @@ required modules before starting any search run.
 Existing concurrency controls are exposed as named flags in `run_test.sh`:
 `--ingest-concurrency`, `--search-concurrency`, and `--judge-concurrency`.
 
-4. Run a benchmark:
+4. Prepare the databases that the configuration names:
+
+```sh
+cd evaluation/retrieval_agent
+MEMORY_CONFIG=configuration.yml memmachine-server prepare
+```
+
+5. Run a benchmark:
 
 ```sh
 cd evaluation/retrieval_agent
@@ -71,14 +78,10 @@ episodic_memory:
   long_term_memory:
     embedder: openai_embedder
     reranker: aws_reranker_id
-    vector_graph_store: my_storage_id
+    vector_store: event_vector_store
+    segment_store: profile_storage
+    partition_registry: profile_storage
   long_term_memory_enabled: true
-  short_term_memory:
-    llm_model: openai_model
-    message_capacity: 500
-    summary_prompt_system: "You are an AI agent that can make summary for a list of episodes."
-    summary_prompt_user: "Summarize: {summary}\n{episodes}\nYour summary (under {max_length} words):"
-  short_term_memory_enabled: true
 
 logging:
   level: INFO
@@ -93,12 +96,11 @@ semantic_memory:
 
 resources:
   databases:
-    my_storage_id:
-      provider: neo4j
+    event_vector_store:
+      provider: qdrant
       config:
-        uri: bolt://localhost:7687
-        user: neo4j
-        password: neo4j_password
+        host: localhost
+        port: 6333
 
     profile_storage:
       provider: postgres
@@ -157,14 +159,10 @@ episodic_memory:
   long_term_memory:
     embedder: ollama_embedder
     reranker: bm25_reranker
-    vector_graph_store: my_storage_id
+    vector_store: event_vector_store
+    segment_store: sqlite_db
+    partition_registry: sqlite_db
   long_term_memory_enabled: true
-  short_term_memory:
-    llm_model: ollama_model
-    message_capacity: 500
-    summary_prompt_system: "You are an AI agent that summarizes episodes."
-    summary_prompt_user: "Summarize: {summary}\n{episodes}\nYour summary (under {max_length} words):"
-  short_term_memory_enabled: true
 
 logging:
   level: INFO
@@ -179,12 +177,10 @@ semantic_memory:
 
 resources:
   databases:
-    my_storage_id:
-      provider: neo4j
+    event_vector_store:
+      provider: sqlite_vector_store
       config:
-        uri: bolt://localhost:7687
-        user: neo4j
-        password: neo4j_password
+        path: event_vectors.db
 
     sqlite_db:
       provider: sqlite
@@ -238,14 +234,10 @@ episodic_memory:
   long_term_memory:
     embedder: aws_embedder
     reranker: aws_reranker_id
-    vector_graph_store: my_storage_id
+    vector_store: event_vector_store
+    segment_store: profile_storage
+    partition_registry: profile_storage
   long_term_memory_enabled: true
-  short_term_memory:
-    llm_model: aws_model
-    message_capacity: 500
-    summary_prompt_system: "You are an AI agent that summarizes episodes."
-    summary_prompt_user: "Summarize: {summary}\n{episodes}\nYour summary (under {max_length} words):"
-  short_term_memory_enabled: true
 
 logging:
   level: INFO
@@ -260,12 +252,11 @@ semantic_memory:
 
 resources:
   databases:
-    my_storage_id:
-      provider: neo4j
+    event_vector_store:
+      provider: qdrant
       config:
-        uri: bolt://localhost:7687
-        user: neo4j
-        password: neo4j_password
+        host: localhost
+        port: 6333
 
     profile_storage:
       provider: postgres
@@ -325,14 +316,10 @@ episodic_memory:
   long_term_memory:
     embedder: custom_embedder
     reranker: bm25_reranker
-    vector_graph_store: my_storage_id
+    vector_store: event_vector_store
+    segment_store: sqlite_db
+    partition_registry: sqlite_db
   long_term_memory_enabled: true
-  short_term_memory:
-    llm_model: custom_model
-    message_capacity: 500
-    summary_prompt_system: "You are an AI agent that summarizes episodes."
-    summary_prompt_user: "Summarize: {summary}\n{episodes}\nYour summary (under {max_length} words):"
-  short_term_memory_enabled: true
 
 logging:
   level: INFO
@@ -347,12 +334,10 @@ semantic_memory:
 
 resources:
   databases:
-    my_storage_id:
-      provider: neo4j
+    event_vector_store:
+      provider: sqlite_vector_store
       config:
-        uri: bolt://localhost:7687
-        user: neo4j
-        password: neo4j_password
+        path: event_vectors.db
 
     sqlite_db:
       provider: sqlite
@@ -408,14 +393,10 @@ episodic_memory:
   long_term_memory:
     embedder: custom_embedder
     reranker: bm25_reranker
-    vector_graph_store: my_storage_id
+    vector_store: event_vector_store
+    segment_store: sqlite_db
+    partition_registry: sqlite_db
   long_term_memory_enabled: true
-  short_term_memory:
-    llm_model: custom_model
-    message_capacity: 500
-    summary_prompt_system: "You are an AI agent that summarizes episodes."
-    summary_prompt_user: "Summarize: {summary}\n{episodes}\nYour summary (under {max_length} words):"
-  short_term_memory_enabled: true
 
 logging:
   level: INFO
@@ -434,12 +415,10 @@ semantic_memory:
 
 resources:
   databases:
-    my_storage_id:
-      provider: neo4j
+    event_vector_store:
+      provider: sqlite_vector_store
       config:
-        uri: bolt://localhost:7687
-        user: neo4j
-        password: neo4j_password
+        path: event_vectors.db
 
     sqlite_db:
       provider: sqlite
@@ -512,7 +491,9 @@ session_manager:
 |---|---|
 | `embedder` | ID of the embedder used to index and search episodes. |
 | `reranker` | Fallback reranker if `retrieval_agent.reranker` is not set. |
-| `vector_graph_store` | ID of the Neo4j database used as the vector store. |
+| `vector_store` | ID of the vector store that holds the episodes' embeddings. |
+| `segment_store` | ID of the relational database that holds the episodes' text segments. |
+| `partition_registry` | ID of the relational database that registers each benchmark session. |
 
 ### `resources.language_models` — provider options
 

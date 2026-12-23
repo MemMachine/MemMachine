@@ -732,7 +732,7 @@ let an earlier claim's end take effect after it.
   not started and runs no purge rounds.
 - Event memory's deployment configuration
   (`episodic_memory.long_term_memory`) names the registry's database
-  (`partition_registry`, required for the event backend) and the retention
+  (`partition_registry`, required for event memory) and the retention
   (`tombstone_retention_seconds`), one of each for every session's
   partition. When the deployment's vector store is Qdrant or Milvus, the
   configuration refuses a retention below a floor computed from that store's

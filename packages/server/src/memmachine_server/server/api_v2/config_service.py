@@ -2,7 +2,7 @@
 
 import logging
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from memmachine_server.common.configuration.episodic_config import (
@@ -16,11 +16,9 @@ from memmachine_common.api.config_spec import (
     ResourcesStatus,
     ResourceStatus,
     SemanticMemoryConfigResponse,
-    ShortTermMemoryConfigResponse,
     UpdateEpisodicMemorySpec,
     UpdateLongTermMemorySpec,
     UpdateSemanticMemorySpec,
-    UpdateShortTermMemorySpec,
 )
 from pydantic import SecretStr
 
@@ -57,17 +55,12 @@ def _ltm_config_response_from_partial(
     ltm: LongTermMemoryConfPartial | None,
     enabled: bool | None,
 ) -> LongTermMemoryConfigResponse:
-    """Build a LongTermMemoryConfigResponse from a partial.
-
-    Surfaces both backends' fields. Fields irrelevant to the active backend are
-    left None.
-    """
+    """Build a LongTermMemoryConfigResponse from a partial."""
     if ltm is None:
         return LongTermMemoryConfigResponse(
             backend=None,
             embedder=None,
             reranker=None,
-            vector_graph_store=None,
             vector_store=None,
             segment_store=None,
             enabled=enabled if enabled is not None else True,
@@ -76,7 +69,6 @@ def _ltm_config_response_from_partial(
         backend=ltm.backend,
         embedder=ltm.embedder,
         reranker=ltm.reranker,
-        vector_graph_store=ltm.vector_graph_store,
         vector_store=ltm.vector_store,
         segment_store=ltm.segment_store,
         enabled=enabled if enabled is not None else True,
@@ -171,52 +163,11 @@ def _create_language_model_config(
     raise ValueError(f"Unknown language model provider: {provider}")
 
 
-def _handle_backend_change(
-    ltm: "LongTermMemoryConfPartial",
-    new_backend: Literal["declarative", "event"],
-) -> list[str]:
-    """Apply a backend assignment, clearing stale cross-backend state on flip.
-
-    On a flip away from event (or from unset/declarative-by-default toward
-    event), wipe the OTHER backend's resource-id fields so they don't surface
-    as half-baked state through merge() into the runtime config.
-    """
-    if new_backend == ltm.backend:
-        # Idempotent re-assertion of the same backend; no change to emit.
-        return []
-
-    changes: list[str] = []
-    coming_from_event = ltm.backend == "event"
-    if coming_from_event:
-        # Wipe event-only state when leaving the event backend.
-        if ltm.vector_store is not None:
-            ltm.vector_store = None
-            changes.append("episodic_memory.long_term_memory.vector_store=null")
-        if ltm.segment_store is not None:
-            ltm.segment_store = None
-            changes.append("episodic_memory.long_term_memory.segment_store=null")
-    if new_backend == "event" and ltm.vector_graph_store is not None:
-        # Wipe declarative-only state when arriving at the event backend.
-        ltm.vector_graph_store = None
-        changes.append("episodic_memory.long_term_memory.vector_graph_store=null")
-
-    ltm.backend = new_backend
-    changes.append(f"episodic_memory.long_term_memory.backend={new_backend}")
-    return changes
-
-
 def _apply_ltm_updates(
     em: EpisodicMemoryConfPartial,
     spec_ltm: UpdateLongTermMemorySpec,
 ) -> list[str]:
-    """Apply long-term memory updates and return change descriptions.
-
-    Backend flips clear cross-backend fields. Without this, switching from
-    `declarative` to `event` would leave a stale `vector_graph_store` on the
-    partial (and vice versa), which then surfaces through merge() as a
-    half-baked config that may fail at wire-up or silently still reference a
-    resource the new backend ignores.
-    """
+    """Apply long-term memory updates and return change descriptions."""
     from memmachine_server.common.configuration.episodic_config import (
         LongTermMemoryConfPartial,
     )
@@ -229,7 +180,8 @@ def _apply_ltm_updates(
     changes: list[str] = []
 
     if spec_ltm.backend is not None:
-        changes.extend(_handle_backend_change(ltm, spec_ltm.backend))
+        ltm.backend = spec_ltm.backend
+        changes.append(f"episodic_memory.long_term_memory.backend={spec_ltm.backend}")
 
     if spec_ltm.embedder is not None:
         ltm.embedder = spec_ltm.embedder
@@ -237,11 +189,6 @@ def _apply_ltm_updates(
     if spec_ltm.reranker is not None:
         ltm.reranker = spec_ltm.reranker
         changes.append(f"episodic_memory.long_term_memory.reranker={spec_ltm.reranker}")
-    if spec_ltm.vector_graph_store is not None:
-        ltm.vector_graph_store = spec_ltm.vector_graph_store
-        changes.append(
-            f"episodic_memory.long_term_memory.vector_graph_store={spec_ltm.vector_graph_store}"
-        )
     if spec_ltm.vector_store is not None:
         ltm.vector_store = spec_ltm.vector_store
         changes.append(
@@ -255,34 +202,6 @@ def _apply_ltm_updates(
     return changes
 
 
-def _apply_stm_updates(
-    em: EpisodicMemoryConfPartial,
-    spec_stm: UpdateShortTermMemorySpec,
-) -> list[str]:
-    """Apply short-term memory updates and return change descriptions."""
-    from memmachine_server.common.configuration.episodic_config import (
-        ShortTermMemoryConfPartial,
-    )
-
-    stm = em.short_term_memory
-    if stm is None:
-        stm = ShortTermMemoryConfPartial()
-        em.short_term_memory = stm
-
-    changes: list[str] = []
-    if spec_stm.llm_model is not None:
-        stm.llm_model = spec_stm.llm_model
-        changes.append(
-            f"episodic_memory.short_term_memory.llm_model={spec_stm.llm_model}"
-        )
-    if spec_stm.message_capacity is not None:
-        stm.message_capacity = spec_stm.message_capacity
-        changes.append(
-            f"episodic_memory.short_term_memory.message_capacity={spec_stm.message_capacity}"
-        )
-    return changes
-
-
 def _apply_episodic_memory_updates(
     em: EpisodicMemoryConfPartial,
     spec: UpdateEpisodicMemorySpec,
@@ -292,18 +211,11 @@ def _apply_episodic_memory_updates(
 
     if spec.long_term_memory is not None:
         changes.extend(_apply_ltm_updates(em, spec.long_term_memory))
-    if spec.short_term_memory is not None:
-        changes.extend(_apply_stm_updates(em, spec.short_term_memory))
 
     if spec.long_term_memory_enabled is not None:
         em.long_term_memory_enabled = spec.long_term_memory_enabled
         changes.append(
             f"episodic_memory.long_term_memory_enabled={spec.long_term_memory_enabled}"
-        )
-    if spec.short_term_memory_enabled is not None:
-        em.short_term_memory_enabled = spec.short_term_memory_enabled
-        changes.append(
-            f"episodic_memory.short_term_memory_enabled={spec.short_term_memory_enabled}"
         )
     if spec.enabled is not None:
         em.enabled = spec.enabled
@@ -650,19 +562,8 @@ class ConfigService:
             em.long_term_memory_enabled,
         )
 
-        stm_config = ShortTermMemoryConfigResponse(
-            llm_model=em.short_term_memory.llm_model if em.short_term_memory else None,
-            message_capacity=em.short_term_memory.message_capacity
-            if em.short_term_memory
-            else None,
-            enabled=em.short_term_memory_enabled
-            if em.short_term_memory_enabled is not None
-            else True,
-        )
-
         return EpisodicMemoryConfigResponse(
             long_term_memory=ltm_config,
-            short_term_memory=stm_config,
             enabled=em.enabled if em.enabled is not None else True,
         )
 
@@ -691,21 +592,6 @@ class ConfigService:
             em.long_term_memory_enabled,
         )
 
-    def get_short_term_memory_config(self) -> ShortTermMemoryConfigResponse:
-        """Get the current short-term memory configuration."""
-        config = self._resource_manager.config
-        em = config.episodic_memory
-
-        return ShortTermMemoryConfigResponse(
-            llm_model=em.short_term_memory.llm_model if em.short_term_memory else None,
-            message_capacity=em.short_term_memory.message_capacity
-            if em.short_term_memory
-            else None,
-            enabled=em.short_term_memory_enabled
-            if em.short_term_memory_enabled is not None
-            else True,
-        )
-
     def update_long_term_memory_config(
         self,
         spec: UpdateLongTermMemorySpec,
@@ -726,32 +612,6 @@ class ConfigService:
         if enabled is not None:
             em.long_term_memory_enabled = enabled
             changes.append(f"long_term_memory_enabled={enabled}")
-
-        if changes:
-            self._persist_config()
-            return "Updated: " + ", ".join(changes)
-        return "No changes applied."
-
-    def update_short_term_memory_config(
-        self,
-        spec: UpdateShortTermMemorySpec,
-        enabled: bool | None = None,
-    ) -> str:
-        """
-        Update short-term memory configuration.
-
-        Only supplied (non-None) fields are updated; the rest stay unchanged.
-        Returns a human-readable summary of what was changed.
-        """
-        config = self._resource_manager.config
-        em = config.episodic_memory
-        changes: list[str] = []
-
-        changes.extend(_apply_stm_updates(em, spec))
-
-        if enabled is not None:
-            em.short_term_memory_enabled = enabled
-            changes.append(f"short_term_memory_enabled={enabled}")
 
         if changes:
             self._persist_config()

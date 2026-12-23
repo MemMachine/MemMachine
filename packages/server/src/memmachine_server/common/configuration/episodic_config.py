@@ -1,48 +1,13 @@
 """Episodic memory configuration and merge utilities."""
 
-from typing import Annotated, Any, Literal, Self, cast
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, Discriminator, Field, Tag
+from pydantic import BaseModel, Field
 
 from memmachine_server.common.configuration.mixin_confs import (
     MetricsFactoryIdMixin,
     YamlSerializableMixin,
 )
-
-
-def _long_term_memory_backend_discriminator(value: object) -> str:
-    """
-    Resolve the long-term-memory backend tag for the discriminated union.
-
-    Parse-time default: a missing/None `backend` means the writer predates the
-    discriminator, so deserialize as `"declarative"` (the legacy backend).
-    Code that *creates* new configs is responsible for explicitly setting
-    `backend="event"` if it wants the new default.
-
-    Raises TypeError for inputs that cannot legitimately carry a `backend`
-    discriminator (e.g. an int) or for non-string `backend` values, instead
-    of silently coercing them into a declarative parse attempt that would
-    then fail downstream with a less actionable error.
-    """
-    if isinstance(value, dict):
-        backend = cast(dict[str, Any], value).get("backend")
-    elif isinstance(value, BaseModel):
-        backend = getattr(value, "backend", None)
-    else:
-        raise TypeError(
-            "Cannot determine long-term-memory backend: expected a dict or a "
-            f"LongTermMemoryConf instance, got {type(value).__name__}: "
-            f"{value!r}."
-        )
-
-    if backend is None:
-        return "declarative"
-    if isinstance(backend, str):
-        return backend
-    raise TypeError(
-        "Long-term-memory `backend` discriminator must be a string or omitted "
-        f"(legacy default); got {type(backend).__name__}: {backend!r}."
-    )
 
 
 def merge_partial_configs[TFull: BaseModel, TPartial: BaseModel](
@@ -71,65 +36,7 @@ def merge_partial_configs[TFull: BaseModel, TPartial: BaseModel](
     return full_cls(**data)
 
 
-class ShortTermMemoryConf(BaseModel):
-    """Configuration for short-term memory behavior."""
-
-    session_key: str = Field(..., description="Session identifier", min_length=1)
-    llm_model: str = Field(
-        ...,
-        description="ID of the language model to use for summarization",
-    )
-    summary_prompt_system: str = Field(
-        ...,
-        min_length=1,
-        description="The system prompt for the summarization",
-    )
-    summary_prompt_user: str = Field(
-        ...,
-        min_length=1,
-        description="The user prompt for the summarization",
-    )
-    message_capacity: int = Field(
-        default=64000,
-        gt=0,
-        description="The maximum length of short-term memory",
-    )
-
-
-class ShortTermMemoryConfPartial(BaseModel):
-    """Partial configuration for short-term memory."""
-
-    session_key: str | None = Field(
-        default=None,
-        description="Session identifier",
-        min_length=1,
-    )
-    llm_model: str | None = Field(
-        default=None,
-        description="ID of the language model to use for summarization",
-    )
-    summary_prompt_system: str | None = Field(
-        default=None,
-        min_length=1,
-        description="The system prompt for the summarization",
-    )
-    summary_prompt_user: str | None = Field(
-        default=None,
-        min_length=1,
-        description="The user prompt for the summarization",
-    )
-    message_capacity: int | None = Field(
-        default=None,
-        gt=0,
-        description="The maximum length of short-term memory",
-    )
-
-    def merge(self, other: Self) -> ShortTermMemoryConf:
-        """Merge with another partial into a complete short-term config."""
-        return merge_partial_configs(self, other, ShortTermMemoryConf)
-
-
-# Segmenter / Deriver sub-configurations for the event-backed long-term memory.
+# Segmenter / Deriver sub-configurations for long-term memory.
 
 
 class PassthroughSegmenterConf(BaseModel):
@@ -172,41 +79,14 @@ DeriverConf = Annotated[
 ]
 
 
-class DeclarativeLongTermMemoryConf(BaseModel):
-    """Declarative-backend long-term memory (VectorGraphStore)."""
-
-    backend: Literal["declarative"] = "declarative"
-    session_id: str = Field(
-        ...,
-        description="Session identifier",
-    )
-    vector_graph_store: str = Field(
-        ...,
-        description="ID of the VectorGraphStore instance for storing and retrieving memories",
-    )
-    embedder: str = Field(
-        ...,
-        description="ID of the Embedder instance for creating embeddings",
-    )
-    reranker: str = Field(
-        ...,
-        description="ID of the Reranker instance for reranking search results",
-    )
-    message_sentence_chunking: bool = Field(
-        False,
-        description="Whether to chunk message episodes into sentences for embedding",
-    )
-
-
-class EventLongTermMemoryConf(BaseModel):
+class LongTermMemoryConf(BaseModel):
     """
-    A session's event-backend long-term memory (VectorStore + SegmentStore).
+    A session's long-term memory, held in event memory (VectorStore + SegmentStore).
 
     Its vector store, segment store, partition registry, and embedder are the
     deployment's.
     """
 
-    backend: Literal["event"] = "event"
     session_id: str = Field(
         ...,
         description="Session identifier",
@@ -228,59 +108,31 @@ class EventLongTermMemoryConf(BaseModel):
     )
 
 
-LongTermMemoryConf = Annotated[
-    Annotated[DeclarativeLongTermMemoryConf, Tag("declarative")]
-    | Annotated[EventLongTermMemoryConf, Tag("event")],
-    Discriminator(_long_term_memory_backend_discriminator),
-]
-
-
 class LongTermMemoryConfPartial(BaseModel):
-    """
-    Partial configuration for long-term memory.
+    """Partial configuration for long-term memory."""
 
-    A flat partial that can describe either backend. `merge()` resolves the
-    discriminator (None -> declarative for backwards compat) and produces the
-    appropriate full conf variant.
-    """
-
-    backend: Literal["declarative", "event"] | None = Field(
+    backend: Literal["event"] | None = Field(
         default=None,
-        description=(
-            "Long-term memory backend. None or 'declarative' uses the legacy "
-            "VectorGraphStore-backed declarative memory. 'event' uses the "
-            "VectorStore + SegmentStore event memory."
-        ),
+        description="Long-term memory backend. None is the same as 'event'.",
     )
     session_id: str | None = Field(
         default=None,
         description="Session identifier",
     )
 
-    # Declarative-backend fields.
-    vector_graph_store: str | None = Field(
-        default=None,
-        description="ID of the VectorGraphStore (declarative backend only)",
-    )
-    message_sentence_chunking: bool | None = Field(
-        default=None,
-        description="Sentence-chunk message episodes (declarative backend only)",
-    )
-
-    # Event-backend fields.
     vector_store: str | None = Field(
         default=None,
-        description="ID of the VectorStore (event backend only)",
+        description="ID of the VectorStore",
     )
     segment_store: str | None = Field(
         default=None,
-        description="ID of the SQL engine resource for the segment store (event backend only)",
+        description="ID of the SQL engine resource for the segment store",
     )
     partition_registry: str | None = Field(
         default=None,
         description=(
             "ID of the SQL engine resource that holds the registry of event "
-            "memory's partitions (event backend only)"
+            "memory's partitions"
         ),
     )
     tombstone_retention_seconds: int = Field(
@@ -289,19 +141,18 @@ class LongTermMemoryConfPartial(BaseModel):
         description=(
             "Seconds a deleted partition's records are kept before its purge "
             "starts, so every write in flight at the deletion has landed and is "
-            "reclaimed (event backend only)"
+            "reclaimed"
         ),
     )
     segmenter: SegmenterConf | None = Field(
         default=None,
-        description="Segmenter sub-configuration (event backend only)",
+        description="Segmenter sub-configuration",
     )
     deriver: DeriverConf | None = Field(
         default=None,
-        description="Deriver sub-configuration (event backend only)",
+        description="Deriver sub-configuration",
     )
 
-    # Shared fields.
     embedder: str | None = Field(
         default=None,
         description="ID of the Embedder instance for creating embeddings",
@@ -312,38 +163,8 @@ class LongTermMemoryConfPartial(BaseModel):
     )
 
     def merge(self, other: Self) -> LongTermMemoryConf:
-        """Merge with another partial into a complete long-term config.
-
-        Resolution rule for the backend discriminator:
-        - if either side sets `backend` explicitly, that value wins (primary first).
-        - if neither side sets `backend`, default to `declarative` (the legacy
-          shape, for backwards compatibility with pre-discriminator configs).
-          Callers that want event-memory should set `backend="event"`
-          explicitly at creation time (e.g. wizard, project-creation API).
-        """
-        backend = self.backend if self.backend is not None else other.backend
-        if backend is None:
-            backend = "declarative"
-
-        if backend == "declarative":
-            return merge_partial_configs(self, other, DeclarativeLongTermMemoryConf)
-
-        # Event backend: synthesize defaults for sub-configs that the flat partial
-        # leaves None.
-        merged = merge_partial_configs(
-            LongTermMemoryConfPartial._force_backend(self, "event"),
-            LongTermMemoryConfPartial._force_backend(other, "event"),
-            EventLongTermMemoryConf,
-        )
-        return merged
-
-    @staticmethod
-    def _force_backend(
-        partial: "LongTermMemoryConfPartial",
-        backend: Literal["declarative", "event"],
-    ) -> "LongTermMemoryConfPartial":
-        """Return a copy of the partial with `backend` explicitly set."""
-        return partial.model_copy(update={"backend": backend})
+        """Merge with another partial into a complete long-term config."""
+        return merge_partial_configs(self, other, LongTermMemoryConf)
 
 
 class EpisodicMemoryConf(MetricsFactoryIdMixin, YamlSerializableMixin):
@@ -362,17 +183,9 @@ class EpisodicMemoryConf(MetricsFactoryIdMixin, YamlSerializableMixin):
         default=None,
         description="The long-term memory configuration",
     )
-    short_term_memory: ShortTermMemoryConf | None = Field(
-        default=None,
-        description="The short-term memory configuration",
-    )
     long_term_memory_enabled: bool = Field(
         default=True,
         description="Whether the long-term memory is enabled",
-    )
-    short_term_memory_enabled: bool = Field(
-        default=True,
-        description="Whether the short-term memory is enabled",
     )
     enabled: bool = Field(
         default=True,
@@ -396,17 +209,9 @@ class EpisodicMemoryConfPartial(YamlSerializableMixin):
         default=None,
         description="Partial configuration for long-term memory in episodic memory",
     )
-    short_term_memory: ShortTermMemoryConfPartial | None = Field(
-        default=None,
-        description="Partial configuration for session memory in episodic memory",
-    )
     long_term_memory_enabled: bool | None = Field(
         default=None,
         description="Whether the long-term memory is enabled",
-    )
-    short_term_memory_enabled: bool | None = Field(
-        default=None,
-        description="Whether the short-term memory is enabled",
     )
     enabled: bool | None = Field(
         default=True,
@@ -420,9 +225,6 @@ class EpisodicMemoryConfPartial(YamlSerializableMixin):
 
         # ---- Step 2: normalize partial nested configs ----
         # Convert None -> empty partial so merge() always works
-        stm_self = self.short_term_memory or ShortTermMemoryConfPartial()
-        stm_other = other.short_term_memory or ShortTermMemoryConfPartial()
-
         ltm_self = self.long_term_memory or LongTermMemoryConfPartial()
         ltm_other = other.long_term_memory or LongTermMemoryConfPartial()
 
@@ -431,9 +233,7 @@ class EpisodicMemoryConfPartial(YamlSerializableMixin):
         if session_key is None:
             raise ValueError("EpisodicMemoryConfPartial.merge() requires session_key")
 
-        stm_self.session_key = session_key
         ltm_self.session_id = session_key
-        stm_merged = stm_self.merge(stm_other)
         ltm_merged = ltm_self.merge(ltm_other)
 
         # ---- Step 4: update nested configuration in the base result ----
@@ -442,13 +242,9 @@ class EpisodicMemoryConfPartial(YamlSerializableMixin):
             metrics_factory_id=merged.metrics_factory_id
             if merged.metrics_factory_id is not None
             else "prometheus",
-            short_term_memory=stm_merged,
             long_term_memory=ltm_merged,
             long_term_memory_enabled=True
-            if merged.long_term_memory_enabled is None and ltm_merged is not None
+            if merged.long_term_memory_enabled is None
             else merged.long_term_memory_enabled,
-            short_term_memory_enabled=True
-            if merged.short_term_memory_enabled is None and stm_merged is not None
-            else merged.short_term_memory_enabled,
             enabled=True if merged.enabled is None else merged.enabled,
         )
