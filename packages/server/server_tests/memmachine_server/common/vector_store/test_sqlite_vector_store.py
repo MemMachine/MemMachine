@@ -2181,3 +2181,36 @@ class TestMoreRecordsThanOneStatementCanBind:
 
         assert await _stored(partition) == {}
         assert await _unapplied_pending_count(engine) == 0
+
+
+@pytest.mark.asyncio
+async def test_restart_in_memory_index_preserves_exact_matches(tmp_path):
+    import numpy as np
+
+    url = f"sqlite+aiosqlite:///{tmp_path / 'replay.db'}"
+    vectors = np.random.default_rng(2087).normal(size=(960, 256)).tolist()
+    records = [_make_record(vector=v) for v in vectors]
+    key = uuid4()
+    for restart in (False, True):
+        engine = create_async_engine(url)
+        enable_sqlite_explicit_begin(engine)
+        enable_sqlite_foreign_keys(engine)
+        store = SQLiteVectorStore(
+            _params(engine, store_schema=_schema(vector_dimensions=256))
+        )
+        await store.prepare()
+        await store.startup()
+        try:
+            if not restart:
+                await store.create_partition(key)
+            partition = await store.get_partition(key)
+            if not restart:
+                for i in range(0, len(records), 16):
+                    await partition.upsert(records=records[i : i + 16])
+            results = await partition.query(query_vectors=vectors, limit=1)
+            assert [r.matches[0].record_uuid for r in results] == [
+                r.uuid for r in records
+            ], f"{restart=}"
+        finally:
+            await store.shutdown()
+            await engine.dispose()
