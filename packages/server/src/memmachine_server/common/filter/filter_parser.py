@@ -130,9 +130,11 @@ _TOKEN_SPEC = [
     ("EQ", r"="),
     ("GT", r">"),
     ("LT", r"<"),
-    ("STRING", r"'[^']*'"),
+    ("STRING", r"'(?:[^']|'')*'"),
+    ("SIGNED_NUMBER", r"[+-][0-9]+(?:\.[0-9]+)?"),
     ("IDENT", r"[A-Za-z0-9_\.]+"),
-    ("WS", r"\s+"),
+    ("WS", r"(?a:\s+)"),
+    ("INVALID", r"."),
 ]
 
 _TOKEN_RE = re.compile(
@@ -147,11 +149,15 @@ def _tokenize(s: str) -> list[Token]:
         if kind is None:
             continue
         value = m.group()
+        if kind == "INVALID":
+            raise FilterParseError(
+                f"Unexpected character {value!r} at position {m.start()}"
+            )
         if kind == "WS":
             continue
         if kind == "STRING":
             # Strip quotes from string literals
-            tokens.append(Token("STRING", value[1:-1]))
+            tokens.append(Token("STRING", value[1:-1].replace("''", "'")))
         elif kind == "IDENT":
             upper = value.upper()
             if upper in ("AND", "OR", "IN", "IS", "NOT"):
@@ -298,8 +304,10 @@ class _Parser:
         return value
 
     def _parse_value(self) -> PropertyValue:
-        tok = self._expect("IDENT", "STRING")
+        tok = self._expect("IDENT", "STRING", "SIGNED_NUMBER")
         raw = tok.value
+        if tok.type == "SIGNED_NUMBER":
+            return float(raw) if "." in raw else int(raw)
         # If it's a string literal, return it as-is
         if tok.type == "STRING":
             return raw
@@ -446,9 +454,6 @@ def _extract_filter(
 def parse_filter(spec: str | None) -> FilterExpr | None:
     """Parse the given textual filter specification."""
     if spec is None:
-        return None
-    spec = spec.strip()
-    if not spec:
         return None
     tokens = _tokenize(spec)
     return _Parser(tokens).parse()
