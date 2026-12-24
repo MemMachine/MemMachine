@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 
 import numpy as np
 import pytest
-from sqlalchemy import insert
+from sqlalchemy import insert, text
 
 from memmachine_server.common.data_types import SimilarityMetric
 from memmachine_server.common.filter.filter_parser import parse_filter
@@ -500,6 +500,128 @@ async def test_deleting_more_features_than_sqlite_binds_removes_every_vector_rec
             )
 
         assert vector_store_partition.records == {}
+    finally:
+        await storage.delete_all()
+        await storage.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_deleted_feature_id_is_not_reused_on_sqlite(
+    sqlalchemy_sqlite_engine,
+    vector_store_partition: InMemoryVectorStorePartition,
+):
+    """A deleted feature's id must not be handed to the next feature.
+
+    Without AUTOINCREMENT, SQLite assigns max(rowid) + 1, so deleting the
+    highest-id feature and adding another reissues the deleted id and a
+    client's stale id then names a different feature.
+    """
+    storage = VectorStoreSemanticStorage(
+        sqlalchemy_sqlite_engine, vector_store_partition
+    )
+    await storage.prepare()
+    await storage.startup()
+    try:
+        first_id = await storage.add_feature(
+            set_id="user",
+            category_name="default",
+            feature="likes",
+            value="pizza",
+            tag="food",
+            embedding=np.array([1.0, 0.0], dtype=float),
+        )
+        await storage.delete_features([first_id])
+
+        second_id = await storage.add_feature(
+            set_id="user",
+            category_name="default",
+            feature="likes",
+            value="sushi",
+            tag="food",
+            embedding=np.array([0.0, 1.0], dtype=float),
+        )
+        assert int(second_id) > int(first_id)
+    finally:
+        await storage.delete_all()
+        await storage.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_prepare_migrates_pre_autoincrement_sqlite_table(
+    sqlalchemy_sqlite_engine,
+    vector_store_partition: InMemoryVectorStorePartition,
+):
+    """prepare() rebuilds a feature table created without AUTOINCREMENT.
+
+    Existing rows and their citations survive, and ids continue past the
+    migrated maximum instead of being reused after a delete.
+    """
+    legacy_uuid = uuid4()
+    async with sqlalchemy_sqlite_engine.begin() as conn:
+        await conn.execute(
+            text(
+                "CREATE TABLE vector_semantic_feature ("
+                "id INTEGER PRIMARY KEY, "
+                "vector_uuid CHAR(32) NOT NULL UNIQUE, "
+                "set_id VARCHAR NOT NULL, "
+                "semantic_category_id VARCHAR NOT NULL, "
+                "tag_id VARCHAR NOT NULL, "
+                "feature VARCHAR NOT NULL, "
+                "value VARCHAR NOT NULL, "
+                "created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, "
+                "updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, "
+                "metadata JSON DEFAULT '{}' NOT NULL)"
+            )
+        )
+        await conn.execute(
+            text(
+                "CREATE TABLE vector_semantic_citations ("
+                "feature_id INTEGER NOT NULL "
+                "REFERENCES vector_semantic_feature(id) "
+                "ON DELETE CASCADE ON UPDATE CASCADE, "
+                "history_id VARCHAR NOT NULL, "
+                "PRIMARY KEY (feature_id, history_id))"
+            )
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO vector_semantic_feature "
+                "(id, vector_uuid, set_id, semantic_category_id, tag_id, "
+                "feature, value) VALUES "
+                "(7, :uuid, 'user', 'default', 'food', 'likes', 'pizza')"
+            ),
+            {"uuid": legacy_uuid.hex},
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO vector_semantic_citations "
+                "(feature_id, history_id) VALUES (7, '550e8400-e29b-41d4-a716-446655440001')"
+            )
+        )
+
+    storage = VectorStoreSemanticStorage(
+        sqlalchemy_sqlite_engine, vector_store_partition
+    )
+    await storage.prepare()
+    await storage.startup()
+    try:
+        feature = await storage.get_feature("7", load_citations=True)
+        assert feature is not None
+        assert feature.value == "pizza"
+        assert feature.metadata.citations == [
+            UUID("550e8400-e29b-41d4-a716-446655440001")
+        ]
+
+        await storage.delete_features(["7"])
+        new_id = await storage.add_feature(
+            set_id="user",
+            category_name="default",
+            feature="likes",
+            value="sushi",
+            tag="food",
+            embedding=np.array([0.0, 1.0], dtype=float),
+        )
+        assert int(new_id) > 7
     finally:
         await storage.delete_all()
         await storage.cleanup()
