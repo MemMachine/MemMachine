@@ -784,6 +784,7 @@ async def test_get_vector_store_builds_a_milvus_store(tmp_path):
     conf.milvus_confs["milvus1"] = MilvusConf(
         request_timeout_seconds=7,
         max_varchar_length=2048,
+        max_top_k=8192,
         purge_batch_size=500,
     )
 
@@ -810,6 +811,7 @@ async def test_get_vector_store_builds_a_milvus_store(tmp_path):
         store_schema=_SCHEMA,
         request_timeout_seconds=7,
         max_varchar_length=2048,
+        max_top_k=8192,
         purge_batch_size=500,
         metrics_factory=conf.milvus_confs["milvus1"].get_metrics_factory(),
     )

@@ -304,6 +304,11 @@ class MilvusConf(MetricsFactoryIdMixin, YamlSerializableMixin, WithValueFromEnv)
             "A native collection keeps the length it was created with."
         ),
     )
+    max_top_k: int = Field(
+        default=16384,
+        gt=0,
+        description="Maximum search limit. Match Milvus quotaAndLimits.limits.topK.",
+    )
     purge_batch_size: int = Field(
         default=10000,
         gt=0,

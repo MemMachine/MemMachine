@@ -857,6 +857,7 @@ class DatabaseManager:
                 store_schema=store_schema,
                 request_timeout_seconds=conf.request_timeout_seconds,
                 max_varchar_length=conf.max_varchar_length,
+                max_top_k=conf.max_top_k,
                 purge_batch_size=conf.purge_batch_size,
                 metrics_factory=conf.get_metrics_factory(),
             )

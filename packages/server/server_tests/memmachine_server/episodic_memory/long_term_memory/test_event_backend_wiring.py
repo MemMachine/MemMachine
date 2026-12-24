@@ -275,6 +275,44 @@ async def test_add_then_search_returns_full_episodes(long_term_memory, episodes)
         assert ep.content  # round-tripped from the episode store
 
 
+class TestEventSearchWindow:
+    @pytest.fixture
+    def vector_store_partition(self, store_schema):
+        class BoundedPartition(InMemoryVectorStorePartition):
+            last_limit: int | None = None
+
+            @property
+            @override
+            def max_query_limit(self) -> int:
+                return 16384
+
+            @override
+            async def query(self, **kwargs):
+                self.last_limit = kwargs.get("limit")
+                return await super().query(**kwargs)
+
+        return BoundedPartition(store_schema=store_schema)
+
+    @pytest.mark.parametrize(
+        ("top_k", "window"), [(10, 40), (4096, 16384), (4097, 16384), (16384, 16384)]
+    )
+    async def test_search_window(
+        self, long_term_memory, vector_store_partition, episodes, top_k, window
+    ):
+        await long_term_memory.add_episodes(episodes)
+        results = await long_term_memory.query("powerhouse", num_episodes_limit=top_k)
+        assert vector_store_partition.last_limit == window
+        assert len(results) == len(episodes)
+        assert {episode.uid for _, episode in results} == {ep.uid for ep in episodes}
+
+    async def test_search_window_rejects_excess_before_query(
+        self, long_term_memory, vector_store_partition
+    ):
+        with pytest.raises(ValueError, match=r"top_k.*16384"):
+            await long_term_memory.query("powerhouse", num_episodes_limit=16385)
+        assert vector_store_partition.last_limit is None
+
+
 async def test_search_dedupes_by_episode_uid(
     long_term_memory,
     fake_episode_storage,

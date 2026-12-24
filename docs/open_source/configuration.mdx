@@ -434,6 +434,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
       | `config.request_timeout_seconds` | Qdrant and Milvus: whole seconds a request to the vector store may take before the client gives up; must be positive. | `30` |
       | `config.pool_size` | Qdrant: most connections each client opens to a remote Qdrant (requests beyond it wait for a free one); idle connections are kept up to this number instead of 20. Over HTTP, no effect on localhost; must be positive. Unset keeps the client's defaults. | unset |
       | `config.max_varchar_length` | Milvus: bytes a declared string property can hold, at most the server's `proxy.maxVarCharLength`. A native collection keeps the length it was created with. | `65535` |
+      | `config.max_top_k` | Milvus: set this to the server's `quotaAndLimits.limits.topK`. Event search caps extra candidates for deduplication at this limit and rejects requests above it with HTTP 422. | `16384` |
       | `config.purge_batch_size` | Milvus: the most entities one purge round lists and deletes, at most the server's `quotaAndLimits.limits.maxQueryResultWindow`. | `10000` |
       | `config.path`  | The database file's path. A relative `config.path` or `config.index_directory` is relative to the configuration file's directory. | Depends on provider |
       | `config.username` | Username for internal graph store authentication.                | Depends on provider |
