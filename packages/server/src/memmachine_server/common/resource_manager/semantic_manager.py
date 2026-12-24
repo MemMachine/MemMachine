@@ -249,7 +249,9 @@ class SemanticResourceManager:
             feature_store_name,
             validate=True,
         )
-        await VectorStoreSemanticStorage(sql_engine, partition).prepare()
+        await VectorStoreSemanticStorage(
+            sql_engine, partition, vector_dimensions=store_schema.vector_dimensions
+        ).prepare()
 
     async def _get_vector_store_semantic_storage(self) -> SemanticStorage:
         (
@@ -286,7 +288,9 @@ class SemanticResourceManager:
             ),
             vector_store,
         )
-        storage = VectorStoreSemanticStorage(sql_engine, partition)
+        storage = VectorStoreSemanticStorage(
+            sql_engine, partition, vector_dimensions=store_schema.vector_dimensions
+        )
         await storage.startup()
         return storage
 

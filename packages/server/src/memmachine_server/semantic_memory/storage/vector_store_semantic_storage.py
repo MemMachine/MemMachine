@@ -186,8 +186,11 @@ class VectorStoreSemanticStorage(SemanticStorage):
         self,
         sqlalchemy_engine: AsyncEngine,
         vector_partition: VectorStorePartition,
+        *,
+        vector_dimensions: int | None = None,
     ) -> None:
         """Initialize storage with an async SQLAlchemy engine and a vector store partition."""
+        self.vector_dimensions = vector_dimensions
         self._engine = sqlalchemy_engine
         self._vector_partition = vector_partition
         self._session_factory = async_sessionmaker(
@@ -253,14 +256,17 @@ class VectorStoreSemanticStorage(SemanticStorage):
             .returning(VectorSemanticFeature.id)
         )
 
-        async with write_session(self._session_factory) as session:
-            result = await session.execute(stmt)
-        feature_id = FeatureIdT(str(result.scalar_one()))
-
+        # The vector store can share the SQLite database and needs its own write lock.
         await self._vector_partition.upsert(
             records=[Record(uuid=vector_uuid, vector=embedding.tolist())]
         )
-        return feature_id
+        try:
+            async with write_session(self._session_factory) as session:
+                result = await session.execute(stmt)
+                return FeatureIdT(str(result.scalar_one()))
+        except Exception:
+            await self._vector_partition.delete(record_uuids=[vector_uuid])
+            raise
 
     async def update_feature(
         self,
