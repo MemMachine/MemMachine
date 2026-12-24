@@ -568,18 +568,33 @@ def test_map_filter_fields_nested() -> None:
 
 
 def test_parse_filter_in_rejects_bool() -> None:
-    with pytest.raises(FilterParseError, match="IN lists only support int and str"):
+    with pytest.raises(
+        FilterParseError, match="Field 'flag': IN lists only support int and str"
+    ):
         parse_filter("flag IN (true, false)")
 
 
 def test_parse_filter_in_rejects_float() -> None:
-    with pytest.raises(FilterParseError, match="IN lists only support int and str"):
+    with pytest.raises(
+        FilterParseError, match="Field 'x': IN lists only support int and str"
+    ):
         parse_filter("x IN (1.5, 2.5)")
 
 
 def test_parse_filter_in_rejects_mixed_types() -> None:
-    with pytest.raises(FilterParseError, match="Mixed types in IN list"):
-        parse_filter("x IN (1, 'two')")
+    with pytest.raises(
+        FilterParseError, match="Field 'producer_id': Mixed types in IN list"
+    ):
+        parse_filter("producer_id IN ('a', 5)")
+
+
+def test_parse_filter_in_rejects_date_naming_field() -> None:
+    with pytest.raises(
+        FilterParseError,
+        match=r"Field 'metadata\.k': IN lists only support int and str values, "
+        "got datetime",
+    ):
+        parse_filter("metadata.k IN ('v', date('2026-01-01T00:00:00+00:00'))")
 
 
 def test_map_filter_fields_with_normalize() -> None:
