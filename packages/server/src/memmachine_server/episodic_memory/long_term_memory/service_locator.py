@@ -1,6 +1,5 @@
 """Helpers for building long-term memory from configuration."""
 
-import asyncio
 import hashlib
 import logging
 
@@ -22,10 +21,6 @@ from memmachine_server.common.data_types import PropertyType
 from memmachine_server.common.embedder import Embedder
 from memmachine_server.common.errors import ConfigurationError
 from memmachine_server.common.partition_registry import (
-    PartitionAlreadyExistsError,
-    PartitionCreateAttemptsExhaustedError,
-    PartitionDeletedError,
-    PartitionPendingError,
     PartitionRegistry,
     validate_partition_name,
 )
@@ -44,7 +39,6 @@ from memmachine_server.episodic_memory.event_memory.deriver.text_deriver import 
 from memmachine_server.episodic_memory.event_memory.event_memory import (
     EventMemory,
     EventMemoryParams,
-    EventMemoryPartition,
 )
 from memmachine_server.episodic_memory.event_memory.segment_store import (
     SegmentStore,
@@ -75,18 +69,25 @@ _EVENT_MEMORY_PARTITION_NAMESPACE = "event_memory"
 Fixed, because the namespace locates the partitions' registrations.
 """
 
-# The attempts `_get_or_create_event_memory_partition` makes,
-# _GET_OR_CREATE_RETRY_DELAY_SECONDS apart, before giving up on a partition
-# that stays pending or a name other creators keep taking.
-_MAX_GET_OR_CREATE_ATTEMPTS = 10
-_GET_OR_CREATE_RETRY_DELAY_SECONDS = 1
-
 
 async def long_term_memory_from_config(
     config: LongTermMemoryConf,
     resource_manager: InstanceOf[CommonResourceManager],
 ) -> LongTermMemory:
-    """Build a session's LongTermMemory from its configuration and the deployment's resources."""
+    """
+    Build a session's LongTermMemory from its configuration and the deployment's resources.
+
+    Raises:
+        ConfigurationError:
+            If the session's long-term memory is event memory and the
+            deployment configures no event memory.
+        EventMemoryPartitionMissingError:
+            If the session's long-term memory is event memory and event memory
+            holds no partition under the session's partition name.
+        PartitionPendingError:
+            If the session's event memory partition is pending.
+
+    """
     match config:
         case DeclarativeLongTermMemoryConf():
             return LongTermMemory(await _declarative_memory(config, resource_manager))
@@ -99,10 +100,16 @@ async def long_term_memory_from_config(
             event_memory = await _event_memory(
                 config, resource_manager, reranker=reranker
             )
+            # The partition is created with the session, so a session without
+            # it is broken, not new.
+            partition_name = partition_name_for_session(config.session_id)
+            partition = await event_memory.get_partition(partition_name)
+            if partition is None:
+                raise EventMemoryPartitionMissingError(
+                    config.session_id, partition_name
+                )
             return LongTermMemory(
-                await _get_or_create_event_memory_partition(
-                    event_memory, partition_name_for_session(config.session_id)
-                ),
+                partition,
                 episode_storage=await resource_manager.get_episode_storage(),
                 reranker=reranker,
             )
@@ -112,55 +119,17 @@ async def long_term_memory_from_config(
             )
 
 
-async def _get_or_create_event_memory_partition(
-    event_memory: EventMemory, partition_name: str
-) -> EventMemoryPartition:
-    """
-    Get the live event memory partition under a name, creating it if no partition holds the name.
+class EventMemoryPartitionMissingError(RuntimeError):
+    """Event memory holds no partition under the name of a session whose long-term memory is event memory."""
 
-    Read-then-create, retried a bounded number of times: a live partition is
-    returned; a pending one is another creator's, which the call waits for;
-    no partition means create, then read again. The call retries when the
-    creation finds the name taken or the partition deleted while the stores
-    created it, and when the partition is deleted before the read after the
-    creation.
-
-    Raises:
-        PartitionPendingError:
-            If the partition was another creator's and still pending at the
-            last attempt.
-        PartitionCreateAttemptsExhaustedError:
-            If the attempts ran out with the last one losing the name to
-            another creator or deleter, or if the registry gave up after
-            repeated attempts to reserve the free name failed.
-    """
-    pending_error: PartitionPendingError | None = None
-    lost_race: PartitionAlreadyExistsError | PartitionDeletedError | None = None
-    for attempt in range(_MAX_GET_OR_CREATE_ATTEMPTS):
-        if attempt:
-            await asyncio.sleep(_GET_OR_CREATE_RETRY_DELAY_SECONDS)
-        try:
-            partition = await event_memory.get_partition(partition_name)
-            if partition is None:
-                await event_memory.create_partition(partition_name)
-                partition = await event_memory.get_partition(partition_name)
-        except PartitionPendingError as err:
-            pending_error = err
-            continue
-        except (PartitionAlreadyExistsError, PartitionDeletedError) as err:
-            pending_error = None
-            lost_race = err
-            continue
-        pending_error = None
-        if partition is not None:
-            return partition
-    # The last lookup found the partition pending.
-    if pending_error is not None:
-        raise pending_error
-    raise PartitionCreateAttemptsExhaustedError(
-        f"Getting or creating partition {partition_name!r} made no progress "
-        f"after {_MAX_GET_OR_CREATE_ATTEMPTS} attempts"
-    ) from lost_race
+    def __init__(self, session_id: str, partition_name: str) -> None:
+        """Initialize with the session and its event memory partition's name."""
+        self.session_id = session_id
+        self.partition_name = partition_name
+        super().__init__(
+            f"Session {session_id!r} has no event memory partition "
+            f"{partition_name!r}: it was never created, or has been deleted"
+        )
 
 
 async def delete_long_term_memory_storage(
