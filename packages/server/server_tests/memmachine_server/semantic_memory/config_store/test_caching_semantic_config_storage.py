@@ -43,6 +43,15 @@ class DummySemanticConfigStorage:
         self.get_category_calls += 1
         return
 
+    async def create_category(self, **_) -> str:
+        return "new-id"
+
+    async def clone_category(self, **_) -> str:
+        return "new-id"
+
+    async def create_set_type_category(self, **_) -> str:
+        return "new-id"
+
     async def register_set_id_set_type(self, *, set_id: str, set_type_id: str) -> None:
         self.register_set_id_set_type_calls += 1
         return
@@ -78,6 +87,29 @@ async def test_get_category_negative_cached() -> None:
     assert await storage.get_category(category_id="missing") is None
 
     assert wrapped.get_category_calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("create", "kwargs"),
+    [
+        ("create_category", {"set_id": "s", "category_name": "c", "prompt": "p"}),
+        ("clone_category", {"category_id": "x", "new_set_id": "s", "new_name": "c"}),
+        (
+            "create_set_type_category",
+            {"set_type_id": "t", "category_name": "c", "prompt": "p"},
+        ),
+    ],
+)
+async def test_create_forgets_cached_category_miss(create: str, kwargs: dict) -> None:
+    wrapped = DummySemanticConfigStorage()
+    storage = CachingSemanticConfigStorage(wrapped)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+    await storage.get_category(category_id="new-id")
+
+    await getattr(storage, create)(**kwargs)
+    await storage.get_category(category_id="new-id")
+
+    assert wrapped.get_category_calls == 2
 
 
 @pytest.mark.asyncio
