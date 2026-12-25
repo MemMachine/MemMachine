@@ -881,13 +881,52 @@ class Configuration(BaseModel):
         except Exception as err:
             raise RuntimeError(f"Failed to load config file {config_file}") from err
 
-        def config_to_lowercase(data: YamlValue) -> YamlValue:
-            """Recursively convert dictionary keys in a nested structure to lowercase."""
+        # Keys whose values are free-form maps forwarded to a provider as
+        # written; the keys inside them are data, not field names.
+        provider_field_maps = {
+            "additional_body_parameters",
+            "additional_model_request_fields",
+            "cross_encoder_kwargs",
+            "extra_kwargs",
+        }
+        resource_sections = {
+            "databases",
+            "embedders",
+            "language_models",
+            "rerankers",
+        }
+
+        def config_to_lowercase(
+            data: YamlValue, path: tuple[str, ...] = ()
+        ) -> YamlValue:
+            """Lowercase field-name keys, keeping data keys as written.
+
+            Resource IDs under ``resources.<section>`` and the keys inside
+            free-form provider maps are data: references and providers see
+            them exactly as written, so their case is preserved.
+            """
             if isinstance(data, dict):
-                return {k.lower(): config_to_lowercase(v) for k, v in data.items()}
+                is_resource_ids = (
+                    len(path) == 2
+                    and path[0] == "resources"
+                    and path[1] in resource_sections
+                )
+                lowered: dict[str, YamlValue] = {}
+                for key, value in data.items():
+                    field_name = key.lower()
+                    if field_name in provider_field_maps:
+                        lowered[field_name] = value
+                    elif is_resource_ids:
+                        lowered[key] = config_to_lowercase(value, (*path, key))
+                    else:
+                        lowered[field_name] = config_to_lowercase(
+                            value, (*path, field_name)
+                        )
+                return lowered
             if isinstance(data, list):
-                return [config_to_lowercase(i) for i in data]
+                return [config_to_lowercase(item, path) for item in data]
             return data
+
 
         yaml_config = config_to_lowercase(yaml_config)
 

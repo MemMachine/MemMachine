@@ -887,3 +887,37 @@ def test_an_id_shared_by_a_required_and_an_optional_store_is_in_both_sets():
 
     assert "db_sessions" in configuration.required_database_ids()
     assert "db_sessions" in configuration.optional_database_ids()
+
+
+def test_load_yml_file_preserves_resource_id_and_provider_field_case(tmp_path):
+    """Data keys keep their case; field names still match regardless of case."""
+    config_path = find_config_file("episodic_memory_config.cpu.sample")
+    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+
+    embedders = config["resources"]["embedders"]
+    embedders["OpenAIEmbedder"] = embedders.pop("openai_embedder")
+    # A field name written with capitals still matches its model field.
+    embedder_config = embedders["OpenAIEmbedder"]["config"]
+    embedder_config["Model"] = embedder_config.pop("model")
+    # IDs that differ only in case stay distinct.
+    embedders["Emb"] = embedders["OpenAIEmbedder"]
+    embedders["emb"] = embedders["OpenAIEmbedder"]
+    config["episodic_memory"]["long_term_memory"]["embedder"] = "OpenAIEmbedder"
+    config["semantic_memory"]["embedding_model"] = "OpenAIEmbedder"
+
+    reranker_config = config["resources"]["rerankers"]["aws_reranker_id"]["config"]
+    reranker_config["additional_model_request_fields"] = {
+        "inferenceConfig": {"topK": 20}
+    }
+
+    written_path = tmp_path / "configuration.yml"
+    written_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    conf = Configuration.load_yml_file(str(written_path))
+
+    assert set(conf.resources.embedders.openai) >= {"OpenAIEmbedder", "Emb", "emb"}
+    assert conf.resources.embedders.openai["OpenAIEmbedder"].model == (
+        "text-embedding-3-small"
+    )
+    assert conf.resources.rerankers.amazon_bedrock[
+        "aws_reranker_id"
+    ].additional_model_request_fields == {"inferenceConfig": {"topK": 20}}
