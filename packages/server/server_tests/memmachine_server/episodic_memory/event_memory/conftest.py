@@ -68,6 +68,8 @@ class InMemorySegmentStorePartition(SegmentStorePartition):
         self.segment_order: list[UUID] = []
         self.event_to_segments: dict[UUID, list[UUID]] = defaultdict(list)
         self.segment_to_derivatives: dict[UUID, list[UUID]] = {}
+        # The derivative UUIDs kept for events whose segments were deleted.
+        self.kept_derivatives: dict[UUID, set[UUID]] = defaultdict(set)
 
     @override
     @property
@@ -80,6 +82,8 @@ class InMemorySegmentStorePartition(SegmentStorePartition):
         segments_to_derivative_uuids: Mapping[Segment, Iterable[UUID]],
     ) -> None:
         for segment, derivative_uuids in segments_to_derivative_uuids.items():
+            if segment.uuid in self.segments:
+                continue
             self.segments[segment.uuid] = segment
             self.segment_order.append(segment.uuid)
             self.event_to_segments[segment.event_uuid].append(segment.uuid)
@@ -187,6 +191,40 @@ class InMemorySegmentStorePartition(SegmentStorePartition):
             for derivative_uuid in owned
             if derivative_uuid in wanted
         }
+
+    @override
+    async def get_derivative_uuids_by_event_uuids(
+        self,
+        event_uuids: Iterable[UUID],
+    ) -> set[UUID]:
+        result: set[UUID] = set()
+        for event_uuid in event_uuids:
+            for segment_uuid in self.event_to_segments.get(event_uuid, []):
+                result.update(self.segment_to_derivatives.get(segment_uuid, []))
+            result.update(self.kept_derivatives.get(event_uuid, set()))
+        return result
+
+    @override
+    async def delete_events(
+        self,
+        event_uuids: Iterable[UUID],
+        *,
+        keep_derivative_uuids: bool,
+    ) -> set[UUID]:
+        event_uuids = set(event_uuids)
+        result: set[UUID] = set()
+        for event_uuid in event_uuids:
+            linked: set[UUID] = set()
+            segment_uuids = list(self.event_to_segments.get(event_uuid, []))
+            for segment_uuid in segment_uuids:
+                linked.update(self.segment_to_derivatives.get(segment_uuid, []))
+            result |= linked | self.kept_derivatives.get(event_uuid, set())
+            await self.delete_segments(segment_uuids)
+            if keep_derivative_uuids:
+                self.kept_derivatives[event_uuid] |= linked
+            else:
+                self.kept_derivatives.pop(event_uuid, None)
+        return result
 
     @override
     async def delete_segments(

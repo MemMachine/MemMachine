@@ -328,6 +328,47 @@ class TestEncodeEvents:
                 deriver=WholeTextDeriver(),
             )
 
+    async def test_encoding_an_event_again_stores_nothing_twice(
+        self,
+        event_memory_partition: EventMemoryPartition,
+        fake_segment_store_partition: InMemorySegmentStorePartition,
+        fake_vector_store_partition: InMemoryVectorStorePartition,
+    ):
+        event = _make_event("hello world")
+        await event_memory_partition.encode_events([event])
+        segments = dict(fake_segment_store_partition.segments)
+        records = set(fake_vector_store_partition.records)
+
+        await event_memory_partition.encode_events([event])
+
+        assert fake_segment_store_partition.segments == segments
+        assert set(fake_vector_store_partition.records) == records
+
+    async def test_only_the_events_before_write_returns_are_stored(
+        self,
+        event_memory_partition: EventMemoryPartition,
+        fake_segment_store_partition: InMemorySegmentStorePartition,
+        fake_vector_store_partition: InMemoryVectorStorePartition,
+    ):
+        stored, dropped = _make_event("stored"), _make_event("dropped")
+        calls: list[int] = []
+
+        async def before_write() -> set:
+            calls.append(len(fake_vector_store_partition.records))
+            return {stored.uuid}
+
+        await event_memory_partition.encode_events(
+            [stored, dropped], before_write=before_write
+        )
+
+        # Called once, before any write.
+        assert calls == [0]
+        assert {
+            segment.event_uuid
+            for segment in fake_segment_store_partition.segments.values()
+        } == {stored.uuid}
+        assert len(fake_vector_store_partition.records) == 1
+
     async def test_empty_events(
         self,
         event_memory_partition: EventMemoryPartition,
@@ -472,6 +513,30 @@ class TestForgetEvents:
         await event_memory_partition.encode_events([_make_event("keep me")])
         await event_memory_partition.forget_events([uuid4()])
         assert len(fake_segment_store_partition.segments) == 1
+
+    async def test_a_forget_that_is_not_final_leaves_the_last_to_one_that_is(
+        self,
+        event_memory_partition: EventMemoryPartition,
+        fake_segment_store_partition: InMemorySegmentStorePartition,
+        fake_vector_store_partition: InMemoryVectorStorePartition,
+    ):
+        event = _make_event("forget me")
+        await event_memory_partition.encode_events([event])
+        vectors = dict(fake_vector_store_partition.records)
+
+        await event_memory_partition.forget_events([event.uuid], final=False)
+
+        assert fake_segment_store_partition.segments == {}
+        assert fake_vector_store_partition.records == {}
+        # The vectors of a write whose segments the first forget deleted land
+        # after it, and the final forget finds them by the kept UUIDs.
+        await fake_vector_store_partition.upsert(records=vectors.values())
+
+        await event_memory_partition.forget_events([event.uuid])
+
+        assert fake_segment_store_partition.segments == {}
+        assert fake_vector_store_partition.records == {}
+        assert dict(fake_segment_store_partition.kept_derivatives) == {}
 
 
 # ===================================================================

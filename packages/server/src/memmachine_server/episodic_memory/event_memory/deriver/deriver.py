@@ -22,6 +22,11 @@ class Deriver(ABC):
         """
         Derive derivatives from a segment.
 
+        The same segment, with the same options, gives the same derivatives in
+        the same order: event memory names each derivative by its segment's
+        UUID and its position, so encoding an event again stores nothing
+        twice.
+
         Args:
             segment (Segment): The segment to derive from.
             format_options (FormatOptions | None):
