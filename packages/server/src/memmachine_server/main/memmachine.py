@@ -703,7 +703,8 @@ class MemMachine:
         Creates the session's partition and writes the session's record
         under the partition key. If a live partition already has the session
         key, the existing session is returned when `user_conf` resolves to
-        the configuration in its stored record.
+        the configuration in its stored record and `description` matches
+        the stored description.
 
         Args:
             session_key: Unique identifier for the session.
@@ -725,7 +726,8 @@ class MemMachine:
                 If the registry gave up reserving the session key.
             SessionAlreadyExistsError:
                 If a live partition has the session key and its stored
-                configuration differs from the one `user_conf` resolves to.
+                configuration differs from the one `user_conf` resolves to,
+                or its stored description differs from `description`.
             SessionNotFoundError:
                 If the session was deleted while it was being created.
             Exception:
@@ -823,7 +825,8 @@ class MemMachine:
         Raises:
             SessionAlreadyExistsError:
                 If a record is already stored and its configuration differs
-                from the one `user_conf` resolves to.
+                from the one `user_conf` resolves to, or its description
+                differs from `description`.
 
         """
         session_data_manager = await self._resources.get_session_data_manager()
