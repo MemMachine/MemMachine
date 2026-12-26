@@ -1,11 +1,12 @@
 """Unit tests for the Embedder base class."""
 
+import asyncio
 from typing import Any
 
 import pytest
 
 from memmachine_server.common.data_types import SimilarityMetric
-from memmachine_server.common.embedder.embedder import Embedder
+from memmachine_server.common.embedder.embedder import Embedder, gather_or_cancel
 
 
 class MockEmbedder(Embedder):
@@ -76,6 +77,78 @@ async def test_embedder_batching() -> None:
     assert len(embedder.search_calls) == 2
     assert embedder.search_calls[0] == ["q1", "q2"]
     assert embedder.search_calls[1] == ["q3"]
+
+
+class _OneFailingBatchEmbedder(MockEmbedder):
+    """Fails the batch holding "bad"; the other batches run until cancelled."""
+
+    def __init__(self) -> None:
+        super().__init__(batch_size=1)
+        self.cancelled: list[Any] = []
+
+    async def _embed(self, inputs: list[Any]) -> list[list[float]]:
+        if inputs == ["bad"]:
+            await asyncio.sleep(0.01)
+            raise ValueError("bad input")
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            self.cancelled.extend(inputs)
+            raise
+        return [[0.1, 0.2] for _ in inputs]
+
+    async def _ingest_embed(
+        self, inputs: list[Any], max_attempts: int = 1
+    ) -> list[list[float]]:
+        return await self._embed(inputs)
+
+    async def _search_embed(
+        self, queries: list[Any], max_attempts: int = 1
+    ) -> list[list[float]]:
+        return await self._embed(queries)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("embed", ["ingest_embed", "search_embed"])
+async def test_a_failed_batch_cancels_the_other_batches(embed) -> None:
+    """A batch that fails ends the call, and the other batches end with it."""
+    embedder = _OneFailingBatchEmbedder()
+
+    with pytest.raises(ValueError, match="bad input"):
+        await getattr(embedder, embed)(["a", "bad", "c"])
+
+    # Cancelled and finished before the error reached the caller.
+    assert sorted(embedder.cancelled) == ["a", "c"]
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_call_lets_every_batch_finish_its_cleanup() -> None:
+    """Cancelling the caller cancels each batch once, so each cleans up in full."""
+    cleaned: list[str] = []
+    interrupted: list[str] = []
+
+    async def batch(name: str, cleanup_seconds: float) -> list[list[float]]:
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            try:
+                await asyncio.sleep(cleanup_seconds)
+                cleaned.append(name)
+            except asyncio.CancelledError:
+                interrupted.append(name)
+            raise
+        return []
+
+    caller = asyncio.create_task(
+        gather_or_cancel(batch("quick", 0.01), batch("slow", 0.1))
+    )
+    await asyncio.sleep(0.01)
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+
+    assert interrupted == []
+    assert sorted(cleaned) == ["quick", "slow"]
 
 
 @pytest.mark.asyncio
