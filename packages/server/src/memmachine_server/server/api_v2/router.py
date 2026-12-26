@@ -77,6 +77,7 @@ from memmachine_server.common.configuration.episodic_config import (
     EventLongTermMemoryConf,
     LongTermMemoryConfPartial,
 )
+from memmachine_server.common.data_types import ExternalServiceAPIError
 from memmachine_server.common.errors import (
     ConfigurationError,
     InvalidArgumentError,
@@ -367,6 +368,18 @@ async def search_memories(
         if "No session info found for session" in str(e):
             raise RestError(code=404, message="Project does not exist", ex=e) from e
         raise
+    except ExternalServiceAPIError as e:
+        raise RestError(code=500, message="Unable to search memories", ex=e) from e
+    except ExceptionGroup as eg:
+        # Searches that embed in a task group raise the provider's error
+        # wrapped in an ExceptionGroup.
+        provider_errors, rest = eg.split(ExternalServiceAPIError)
+        if provider_errors is None or rest is not None:
+            raise
+        first = provider_errors.exceptions[0]
+        while isinstance(first, ExceptionGroup):
+            first = first.exceptions[0]
+        raise RestError(code=500, message="Unable to search memories", ex=first) from eg
 
 
 @router.post(
