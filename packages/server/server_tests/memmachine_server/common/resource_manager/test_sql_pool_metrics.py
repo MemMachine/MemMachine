@@ -39,7 +39,8 @@ def _sample(name: str, labels: dict[str, str]) -> float:
     return value
 
 
-async def _select_one(engine: AsyncEngine) -> None:
+async def _select_one(engine: AsyncEngine, checkout_started: asyncio.Event) -> None:
+    checkout_started.set()
     async with engine.connect() as connection:
         await connection.execute(text("SELECT 1"))
 
@@ -64,11 +65,13 @@ async def test_a_checkout_reports_how_long_it_waited_for_a_connection(tmp_path):
     labels = {"pool_name": pool_name}
     engine = await manager.async_get_sql_engine(pool_name)
     try:
-        held = await engine.connect()
-        waiting = asyncio.create_task(_select_one(engine))
-        await asyncio.sleep(0.2)
-        assert not waiting.done()
-        await held.close()
+        async with engine.connect():
+            checkout_started = asyncio.Event()
+            waiting = asyncio.create_task(_select_one(engine, checkout_started))
+            # Scheduling the waiting task does not start the pool's checkout timer.
+            await checkout_started.wait()
+            await asyncio.sleep(0.2)
+            assert not waiting.done()
         await waiting
 
         assert _sample("db_client_connection_wait_time_seconds_count", labels) == 2
