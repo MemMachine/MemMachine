@@ -88,7 +88,7 @@ behind its choices.
 
 | Store | Processes that may serve a partition | Queries reflect a write | Deletion reclaims |
 |---|---|---|---|
-| SQLite (engine-backed) | one | as soon as it returns | by purge rounds, after the retention |
+| SQLite (engine-backed) | one | not stated; a write returns once the search engine has applied it | by purge rounds, after the retention |
 | sqlite-vec | any on one node | as soon as it returns | by purge rounds, after the retention |
 | Qdrant | any, sharing the owner's registry | not stated; on one node as soon as it returns, since the store waits for each write; replicated, with no bound that Qdrant documents | by purge rounds, after the retention |
 | Milvus | any, sharing the owner's registry | within the server's `common.gracefulTime` (5 s by default) at Bounded | by purge rounds, after the retention |
