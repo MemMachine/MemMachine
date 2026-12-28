@@ -15,8 +15,8 @@ them:
 ## Scope
 
 This design covers the HTTP API's shape: its paths, methods, statuses, and
-errors, and how the server composes them. It also covers which MCP tools exist.
-It says what it needs from the event model
+errors, and how the server composes them. It also covers the MCP server, which is
+a client of this API. It says what it needs from the event model
 ([#1909](https://github.com/MemMachine/MemMachine/issues/1909)) and the ingot
 store ([#2025](https://github.com/MemMachine/MemMachine/pull/2025)), and leaves
 how to them.
@@ -93,7 +93,6 @@ A component is defined in one place and registered once, under one name:
 | Routes | Mounts them at `/partitions/{partition}/{component}` |
 | Storage for each partition | Creates and purges it with the partition, through the partition registry |
 | An ingot consumer, if it derives data from events | Registers it with the ingot store, and runs its jobs |
-| MCP tools, if it has any | Mounts them at `/partitions/{partition}/{component}/mcp` |
 
 This works like mounting file systems. The server owns the partition's path and
 knows nothing of what is below a component's. A component sees only its own
@@ -112,6 +111,10 @@ What follows:
   models. They share the partition, the error type, and the paging form, and
   nothing else.
 
+A memory that a deployment turns off is therefore not served by any route, which
+v2's `semantic_memory.enabled` doesn't ensure
+([#1600](https://github.com/MemMachine/MemMachine/issues/1600)).
+
 The event store is a component that has no consumer: it is the source that the
 consumers read.
 
@@ -121,9 +124,40 @@ first event. A path can therefore be renamed only if the consumer's name stays.
 Turning a memory off has the same weight: the store keeps work for a registered
 consumer until it is done, and an unregistered one that returns starts over.
 
+## Two planes
+
+The *control plane* decides what exists and how it behaves. The *data plane* puts
+events in and gets them, and what is derived from them, out.
+
+| Plane | Routes |
+|---|---|
+| Control | Partitions; semantic memory's set types, templates, sets, categories, and tags |
+| Data | Events; episodic memory's `search` and `expand`; semantic memory's `search` and features |
+
+An application needs the control plane when it sets a partition up, and the data
+plane from then on. The client libraries keep them apart: the client manages
+partitions, and gives out a *handle* on one partition, which has that
+partition's data plane and no way to name another. Code that is given a handle
+can't create, delete, or change to a partition.
+
+This limits what code can do by mistake. It isn't access control: the server
+authenticates no one, and a deployment that needs that puts a gateway in front of
+it. With the partition in the path, a gateway can limit a credential to one
+partition.
+
 ## Routes
 
 All paths are under `/api/v3`.
+
+Three rules hold for every route:
+
+- **An unknown field is refused** with 422. v2 ignores one, so a misspelled id
+  silently selects another project
+  ([#2069](https://github.com/MemMachine/MemMachine/issues/2069)).
+- **There is no default partition.**
+- **A partition in the path that doesn't exist answers 404. Deleting something
+  else that doesn't exist answers 204,** so a deletion can be repeated after a
+  lost answer.
 
 ### Partitions
 
@@ -172,6 +206,9 @@ An event's fields are the event model's (#1909). As an example:
 }
 ```
 
+Property values keep their types: strings, numbers, and booleans
+([#2068](https://github.com/MemMachine/MemMachine/issues/2068)). Their keys follow the [property key rule](property_keys.md).
+
 **Adding.** A batch is accepted or refused whole, on what it carries alone.
 Once the request answers, the events are stored, and every memory will process
 them, whatever fails later. An event may be readable before a memory's search
@@ -186,9 +223,10 @@ duplicates on a retry and not notice. The client libraries make ids for callers
 that have none.
 
 **Deleting.** When a deletion answers, no read returns the event. Each memory
-then removes what it derived from the event alone. A memory that combines many
-events into one piece of data decides for itself what a deletion does to it, and
-offers its own route to delete that data, as semantic memory does for features.
+then removes what it derived from the event alone. Semantic memory doesn't do
+this today ([#2005](https://github.com/MemMachine/MemMachine/issues/2005)). A memory that combines many events into one
+piece of data decides for itself what a deletion does to it, and offers its own
+route to delete that data, as semantic memory does for features.
 
 **Finding events.** A list is ordered by the events' own timestamps, then by id,
 which is the order episodic memory's timeline uses. It takes `since`, `until`,
@@ -295,9 +333,17 @@ the principles above. All are under `.../semantic-memory`.
 | `semantic/category/tag` | `POST /categories/{category_id}/tags` |
 | `semantic/category/tag/delete` | `DELETE /tags/{tag_id}` |
 
-One behavior has to change. The path names a partition, so an id that belongs to
-neither the partition nor its organization answers 404. In v2, 15 routes ignore
-the project, and these are among them.
+Two behaviors have to change to follow the rules for every route:
+
+- **An id that belongs to neither the partition nor its organization answers
+  404.** In v2, 15 routes ignore the project, and these are among them. A stored
+  set doesn't record its project
+  ([#2004](https://github.com/MemMachine/MemMachine/issues/2004)), so semantic memory has to start recording it.
+- **`limit` is the most that a search returns.** v2 applies it to each set
+  ([#1979](https://github.com/MemMachine/MemMachine/issues/1979)).
+
+No route deletes a set, in v2 or in this table (#2004). `DELETE /sets/{set_id}`
+is the natural place for it, once semantic memory can do it.
 
 Semantic memory shares organization-level sets between projects, so a partition
 needs an organization for as long as it does. See [Open
@@ -305,24 +351,55 @@ questions](#open-questions).
 
 ## MCP
 
-Each memory defines its own tools and mounts them beside its routes. Episodic
-memory has two, `search` and `expand`, which do what the routes of those names
-do. They differ from the routes where a model is the caller:
+The MCP server is a client of this API. It is a small program over the Python
+client library. Whoever configures the agent gives it a server's address and one
+partition, and it holds a handle on that partition, not the client.
 
-- **The partition is in the server's URL,** which the person who configures the
-  agent sets. The model can't choose it. Today the model can pass any
-  `org_id` and `proj_id`.
-- **The tools have no size parameters.** A model can't know how much it will need
-  to read. It can judge, after reading, whether to go on.
-- **The answer is text to read,** with a segment id on each line to expand from.
-- **No tool writes.** The application adds events as they happen, rather than the
-  model choosing what to remember
+- **The model never sees a partition.** No tool takes one, and no answer or error
+  asks for one. In v2 the model can pass any `org_id` and `proj_id`, which makes
+  it an administrator instead of a user of memory
+  ([#1278](https://github.com/MemMachine/MemMachine/issues/1278)).
+- **It has no control plane.** The handle has none, so no tool can offer it, now
+  or later.
+- **It offers less than the data plane.** It only reads. The application adds
+  events as they happen, and deletes them, rather than the model choosing what
+  to remember or forget
   ([#1910](https://github.com/MemMachine/MemMachine/issues/1910)).
-- **Failures are MCP errors,** not successful results that contain a status.
+- **Without a partition it doesn't start.** v2 makes one up from the host's MAC
+  address ([#1750](https://github.com/MemMachine/MemMachine/issues/1750)).
 
-A FastMCP application can be mounted under a path with a parameter, and its tools
-can read the parameter from the request. This was checked with fastmcp 4.0.3 and
-Starlette 1.6.0.
+The tools for episodic memory:
+
+| Tool | Takes | Answers with |
+|---|---|---|
+| `search` | `query` | Text: the hits, each with its time, author, and segment id |
+| `expand` | `segment_id`, `direction` | Text: the timeline around the segment, with the ids to continue from |
+
+- **A tool takes only what the model can judge.** A model can't know how much it
+  will need to read, so sizes are set by whoever configures the server. It can
+  judge, after reading, whether to go on. A time range is a likely addition to
+  `search`.
+- **The answer is text to read, not the route's JSON.** The client library makes
+  the text, so an application without MCP can give a model the same.
+- **Both tools are marked read-only,** and a failure is an MCP error, not a
+  successful result that contains a status.
+- **It keeps no state between requests,** so any number of copies can serve one
+  agent.
+
+**Where it runs.** Beside the agent, over stdio, it needs an address and nothing
+else. Today `memmachine-mcp-stdio` runs a whole MemMachine in its own process,
+which needs the server's configuration file and access to its databases. An agent
+that can only reach remote MCP servers needs the same program served over HTTP,
+with the partition in its URL. This is possible: a FastMCP application mounted
+under a path with a parameter can read it (checked with fastmcp 4.0.3 and
+Starlette 1.6.0).
+
+Two costs come with being a client:
+
+- Each call is one more request between two processes. Embedding the query takes
+  far longer than that.
+- The Python client blocks while it waits for an answer, so an MCP server that
+  serves many agents needs an asynchronous one.
 
 ## Errors
 
@@ -395,6 +472,11 @@ things are separate:
   ready.
 - **Call it v1,** as #1690 does. An earlier v1 API was removed, and a v1 that is
   newer than v2 misleads.
+- **Serve the MCP tools from inside the server,** mounted beside each memory's
+  routes, as #1691 does. It saves a request. The tools would then hold the
+  server's own objects, so only care would keep them from other partitions and
+  from the control plane, and running MCP beside an agent would still take a
+  whole server.
 - **Put the partition in a header.** Access logs and gateways see paths, and a
   missing header needs a rule of its own.
 
@@ -411,12 +493,13 @@ Each step is a pull request or a short stack, and leaves the server working.
    and the partition routes.
 5. The event routes, with episodic memory as the first consumer
    ([#2041](https://github.com/MemMachine/MemMachine/pull/2041)).
-6. Episodic memory's `search` and `expand`, then its MCP tools.
-7. Semantic memory's routes.
-8. The Python and TypeScript clients, and the documentation.
-9. Remove v2 and the MCP server at `/mcp`.
+6. Episodic memory's `search` and `expand`.
+7. The Python client for the routes so far, then the MCP server over it.
+8. Semantic memory's routes.
+9. The TypeScript client, the rest of the Python client, and the documentation.
+10. Remove v2 and the MCP server at `/mcp`.
 
-From step 5 until step 9, both versions are served. They don't share data: a v2
+From step 5 until step 10, both versions are served. They don't share data: a v2
 project isn't visible as a v3 partition, and a client moves by adding its events
 to a new partition.
 
@@ -438,3 +521,7 @@ to a new partition.
 5. **Does semantic memory become an ingot consumer,** or keep its own queue? If it
    keeps its queue, an event's `processing` can't report on it.
 6. **What form does `filter` take?** A JSON tree, as in #1579, or v2's string.
+7. **Does the server also host the MCP server over HTTP,** in its own process, so
+   that a deployment runs one program? The MCP server would still go through the
+   client.
+8. **Does semantic memory get an MCP tool?** If it does, it is a tool of its own.
