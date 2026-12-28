@@ -15,8 +15,8 @@ them:
 ## Scope
 
 This design covers the HTTP API's shape: its paths, methods, statuses, and
-errors, and how the server composes them. It also covers the MCP server, which is
-a client of this API. It says what it needs from the event model
+errors, and how the server composes them. It also covers the MCP tools. It says
+what it needs from the event model
 ([#1909](https://github.com/MemMachine/MemMachine/issues/1909)) and the ingot
 store ([#2025](https://github.com/MemMachine/MemMachine/pull/2025)), and leaves
 how to them.
@@ -40,6 +40,9 @@ References are to `main` at `520308d0c`.
   nothing to semantic memory, and `set_metadata` means nothing to episodic
   memory. If one memory fails, the whole search fails
   ([#2086](https://github.com/MemMachine/MemMachine/issues/2086)).
+- **The API is defined apart from the memories it serves.** Whoever changes a
+  shared route has to know every memory's parameters, and a memory's owner can't
+  change its interface without changing everyone's.
 - **`/memories/list` lists two unrelated things.** It returns raw episodes under
   `episodic_memory` and derived features under `semantic_memory`, paged by the
   same page number.
@@ -73,7 +76,7 @@ References are to `main` at `520308d0c`.
 ## Words
 
 - **Partition:** an isolated scope that holds many conversations. Nothing
-  crosses from one to another, except semantic memory's organization-level sets.
+  crosses from one to another.
   It is what v2 calls a project and what the server's code calls a session. The
   word is a placeholder, taken from the [partition registry](partition_registry.md):
   [#1812](https://github.com/MemMachine/MemMachine/issues/1812) decides the
@@ -93,6 +96,7 @@ A component is defined in one place and registered once, under one name:
 | Routes | Mounts them at `/partitions/{partition}/{component}` |
 | Storage for each partition | Creates and purges it with the partition, through the partition registry |
 | An ingot consumer, if it derives data from events | Registers it with the ingot store, and runs its jobs |
+| MCP tools, if it has any | Serves them at `/partitions/{partition}/{component}/mcp` |
 
 This works like mounting file systems. The server owns the partition's path and
 knows nothing of what is below a component's. A component sees only its own
@@ -101,6 +105,8 @@ resolved.
 
 What follows:
 
+- **Whoever owns a memory owns its API:** its routes, parameters, answers, and
+  their compatibility.
 - **Adding a memory changes no existing route,** and neither does removing one.
   A memory that a deployment doesn't enable isn't mounted, so its paths answer
   404.
@@ -126,24 +132,19 @@ consumer until it is done, and an unregistered one that returns starts over.
 
 ## Two planes
 
-The *control plane* decides what exists and how it behaves. The *data plane* puts
-events in and gets them, and what is derived from them, out.
-
-| Plane | Routes |
-|---|---|
-| Control | Partitions; semantic memory's set types, templates, sets, categories, and tags |
-| Data | Events; episodic memory's `search` and `expand`; semantic memory's `search` and features |
+The *control plane* decides which partitions exist: `/partitions`, and
+`/partitions/{partition}` itself. The *data plane* is everything below a partition:
+its events, and what is derived from them.
 
 An application needs the control plane when it sets a partition up, and the data
 plane from then on. The client libraries keep them apart: the client manages
-partitions, and gives out a *handle* on one partition, which has that
-partition's data plane and no way to name another. Code that is given a handle
-can't create, delete, or change to a partition.
+partitions, and gives out a *handle* on one partition, which has that partition's
+data plane and no way to name another.
 
 This limits what code can do by mistake. It isn't access control: the server
 authenticates no one, and a deployment that needs that puts a gateway in front of
-it. With the partition in the path, a gateway can limit a credential to one
-partition.
+it. The planes and the partition are both in the path, so a gateway can limit a
+credential to one partition's data plane by a prefix.
 
 ## Routes
 
@@ -181,7 +182,7 @@ A name can't contain `/`. The server registers a v2 project under
 | Method and path | Effect | Success |
 |---|---|---|
 | `POST .../events` | Add a batch | 201 |
-| `GET .../events` | List, in pages | 200 |
+| `GET .../events` | List in the order of acceptance, in pages | 200 |
 | `GET .../events/{event_id}` | Read one, with its processing status | 200 |
 | `DELETE .../events/{event_id}` | Delete one | 204 |
 | `POST .../events/delete` | Delete a batch, by id | 204 |
@@ -224,14 +225,23 @@ that have none.
 
 **Deleting.** When a deletion answers, no read returns the event. Each memory
 then removes what it derived from the event alone. Semantic memory doesn't do
-this today ([#2005](https://github.com/MemMachine/MemMachine/issues/2005)). A memory that combines many events into one
-piece of data decides for itself what a deletion does to it, and offers its own
-route to delete that data, as semantic memory does for features.
+this today ([#2005](https://github.com/MemMachine/MemMachine/issues/2005)).
+A memory that combines many events into one piece of data decides for itself
+what a deletion does to it, and offers its own route to delete that data, as
+semantic memory does for features.
 
-**Finding events.** A list is ordered by the events' own timestamps, then by id,
-which is the order episodic memory's timeline uses. It takes `since`, `until`,
-and `source_id`. To find an event by what it says, search episodic memory: each
-hit has its event's id. The raw events have no text index of their own.
+**Finding events.** There are three ways, and only the first is the event store's:
+
+- **By id, or by paging through all of them** in the order in which they were
+  accepted. An event is there as soon as its add answers, and new events appear
+  only at the end, so a caller can page to the end and later continue from there.
+- **By what they say:** search a memory. Each of episodic memory's hits has its
+  event's id.
+- **By time, source, or property:** an *event index*, which would be one more
+  component. It would consume events as a memory does, keep only the fields to
+  look up, and define its own routes. It isn't part of the first version. A
+  consumer that is registered later starts from the first event, so nothing is
+  lost by adding it later.
 
 **Processing status.** Reading an event says how far each memory that consumes
 events has got with it:
@@ -245,24 +255,38 @@ A status is `pending`, `retrying` after a failed attempt, or `done`. There is no
 for an add to wait until processing is done can come later without changing
 anything here.
 
-#### What the event routes need from the ingot store
+#### What this asks of the ingot store
 
-The ingot store fits this API. It accepts a batch whole on what the batch
-carries, takes the caller's UUIDs, and knows which consumers still owe work on an
-ingot. Its interface in #2025, at `ea9cba807`, serves consumers, and reads ingots
-only by an id that the store makes. The event routes need four things more:
+The ingot store keeps an ingot's content without interpreting it, and hands each
+ingot to its consumers. This design keeps it that way: whatever needs to look
+inside an event is a consumer. The store then has to offer little to the API, and
+a new way to read events never changes its tables.
 
-1. **Read an ingot by the caller's UUID.**
-2. **List a partition's ingots in the order of event time, in pages, by time
-   range and source.** The store doesn't interpret an ingot's content, so it has
-   to be given the time and the source beside the content, and to index them.
-3. **Say whether each consumer is done with an ingot,** and whether an attempt
-   has failed.
-4. **Accept an identical ingot again.** The store refuses any UUID that a live
-   ingot holds.
+**Needed for the first version.** The interface in #2025, at `ea9cba807`, reads
+ingots only by an id that the store makes. The event routes also need to:
 
-The second changes the store's tables, so it should be settled before the store
-is first released.
+1. **Read ingots by the caller's UUIDs,** as soon as the add has returned.
+2. **Page through a partition's live ingots in the order of acceptance.** The
+   store already numbers them in that order.
+3. **Ask, for given ingots, how far each consumer is:** done, not done, or failed
+   at least once. The store already records this for its own use.
+
+**Met outside the store, or possible later.** Each row says whether it would
+change what the store keeps, since that is what is hard to add afterward:
+
+| Requirement | How it would be met | Changes the store's tables? |
+|---|---|---|
+| Find or count events by time, source, or property | The event index | No |
+| Delete all events of a source, or older than a date | The event index finds the ids, and the store deletes them | No |
+| Wait until an event has been processed | Ask for the status until it is done | No |
+| Add an identical event again and succeed | The event routes compare the refused events with the stored ones, and send the rest | No |
+| Derive one partition again, for a new embedder | One consumer starts one partition over | No, but the store needs an operation for it |
+| Encrypt what an event says | The content is encrypted, and the properties are not, so a name never goes in a property | No |
+| Images, audio, and files | An event refers to them, or the limit on an ingot's size grows | No, if events refer to them |
+| Refuse an add while a partition has too much waiting | A new error, which says to try again | No |
+
+One thing can't be added later: the order of acceptance has to be stored from the
+first release, since it can't be recovered. #2025 stores it.
 
 ### Episodic memory
 
@@ -299,74 +323,66 @@ Choices, each from use of a coding agent's memory built on event memory:
 - **A hit has no score, and a search takes no threshold.** A score depends on the
   query, on what else is stored, and on the ranking configuration, so no fixed
   value marks relevance
-  ([#1880](https://github.com/MemMachine/MemMachine/issues/1880)).
+  ([#1880](https://github.com/MemMachine/MemMachine/issues/1880)). A score can be
+  added if a use justifies it. It could not be taken away.
 
 A search for exact strings, such as an error code or a file name, is a likely
 addition: embeddings rank them poorly. It would be one more optional parameter.
 
 ### Semantic memory
 
-Semantic memory keeps its concepts and its behavior. Its routes change to follow
-the principles above. All are under `.../semantic-memory`.
+Semantic memory has no owner at present, and nothing else in this design depends on
+it, so version 3 can ship without it. This is the least that serves it, under
+`.../semantic-memory`:
 
-| v2, under `/memories` | v3 |
-|---|---|
-| `search`, for semantic memory | `POST /search` |
-| `list`, for semantic memory | `GET /features` |
-| `semantic/feature` | `POST /features` |
-| `semantic/feature/get` | `GET /features/{feature_id}` |
-| `semantic/feature/update` | `PATCH /features/{feature_id}` |
-| `semantic/delete` | `DELETE /features/{feature_id}`, and `POST /features/delete` for a batch |
-| `semantic/set_type` | `POST /set-types` |
-| `semantic/set_type/list` | `GET /set-types` |
-| `semantic/set_type/delete` | `DELETE /set-types/{set_type_id}` |
-| `semantic/category/template` | `POST /set-types/{set_type_id}/category-templates` |
-| `semantic/category/template/list` | `GET /set-types/{set_type_id}/category-templates` |
-| `semantic/set_id/get` | `POST /sets`, since it can register the set |
-| `semantic/set_id/list` | `GET /sets` |
-| `semantic/set/configure` | `PATCH /sets/{set_id}` |
-| `semantic/category` | `POST /sets/{set_id}/categories` |
-| `semantic/category/disable` | `PUT /sets/{set_id}/disabled-categories/{name}` |
-| `semantic/category/get` | `GET /categories/{category_id}` |
-| `semantic/category/delete` | `DELETE /categories/{category_id}` |
-| `semantic/category/set_ids/get` | `GET /categories/{category_id}/sets` |
-| `semantic/category/tag` | `POST /categories/{category_id}/tags` |
-| `semantic/category/tag/delete` | `DELETE /tags/{tag_id}` |
+| Method and path | Effect | Success |
+|---|---|---|
+| `POST /search` | Find features by a query | 200 |
+| `GET /features` | List features, in pages | 200 |
+| `DELETE /features/{feature_id}` | Delete one | 204 |
 
-Two behaviors have to change to follow the rules for every route:
+It works with the categories of the deployment's configuration. v2's other routes,
+for set types, sets, categories, templates, tags, and writing features by hand, have
+no counterpart until somebody owns them. Whoever does can add them under the same
+path.
 
-- **An id that belongs to neither the partition nor its organization answers
-  404.** In v2, 15 routes ignore the project, and these are among them. A stored
-  set doesn't record its project
-  ([#2004](https://github.com/MemMachine/MemMachine/issues/2004)), so semantic memory has to start recording it.
-- **`limit` is the most that a search returns.** v2 applies it to each set
-  ([#1979](https://github.com/MemMachine/MemMachine/issues/1979)).
+Semantic memory itself stays as it is. The component around it does four things:
 
-No route deletes a set, in v2 or in this table (#2004). `DELETE /sets/{set_id}`
-is the natural place for it, once semantic memory can do it.
+1. **It passes the partition's UUID as both the organization and the project.**
+   Semantic memory puts both into its sets' ids as text, which is ambiguous for
+   names ([#1716](https://github.com/MemMachine/MemMachine/issues/1716)) and
+   not for UUIDs. It does not have to record anything new.
+2. **It treats another partition's feature as one that doesn't exist.** A feature
+   has its set's id, and the id shows the partition by its prefix.
+3. **It hands events to semantic memory as the episodes it expects,** and reads
+   their content back from the ingot store. An event's `processing` is then `done`
+   once semantic memory has queued it, not once it has extracted features.
+4. **It deletes a partition's sets by the same prefix,** which v2 can't do reliably
+   ([#1732](https://github.com/MemMachine/MemMachine/issues/1732)).
 
-Semantic memory shares organization-level sets between projects, so a partition
-needs an organization for as long as it does. See [Open
-questions](#open-questions).
+One thing is lost: organization-level sets, such as a user's profile, are no longer
+shared between projects. Sharing can come back as an option if somebody needs it.
 
 ## MCP
 
-The MCP server is a client of this API. It is a small program over the Python
-client library. Whoever configures the agent gives it a server's address and one
-partition, and it holds a handle on that partition, not the client.
+Each memory defines its own MCP tools, and the server serves them under the memory's
+path. Whoever configures the agent gives it that URL, which names one partition.
 
-- **The model never sees a partition.** No tool takes one, and no answer or error
-  asks for one. In v2 the model can pass any `org_id` and `proj_id`, which makes
-  it an administrator instead of a user of memory
+- **The model never sees a partition.** No tool takes one, and no answer asks for
+  one. In v2 the model can pass any `org_id` and `proj_id`, which makes it an
+  administrator instead of a user of memory
   ([#1278](https://github.com/MemMachine/MemMachine/issues/1278)).
-- **It has no control plane.** The handle has none, so no tool can offer it, now
-  or later.
+- **It has no control plane.** A tool belongs to a component, and a component is
+  given one partition, already resolved. The same rule holds for its routes.
+- **A tool and a route call the same function,** so what they do can't diverge. The
+  tool only takes less, and turns the answer into text.
 - **It offers less than the data plane.** It only reads. The application adds
   events as they happen, and deletes them, rather than the model choosing what
   to remember or forget
   ([#1910](https://github.com/MemMachine/MemMachine/issues/1910)).
-- **Without a partition it doesn't start.** v2 makes one up from the host's MAC
-  address ([#1750](https://github.com/MemMachine/MemMachine/issues/1750)).
+- **There is no default partition.** v2 makes one up from the host's MAC address
+  ([#1750](https://github.com/MemMachine/MemMachine/issues/1750)). Here a URL without
+  a partition doesn't exist.
 
 The tools for episodic memory:
 
@@ -376,30 +392,38 @@ The tools for episodic memory:
 | `expand` | `segment_id`, `direction` | Text: the timeline around the segment, with the ids to continue from |
 
 - **A tool takes only what the model can judge.** A model can't know how much it
-  will need to read, so sizes are set by whoever configures the server. It can
-  judge, after reading, whether to go on. A time range is a likely addition to
-  `search`.
-- **The answer is text to read, not the route's JSON.** The client library makes
-  the text, so an application without MCP can give a model the same.
+  will need to read, so the deployment sets the sizes. It can judge, after reading,
+  whether to go on. A time range is a likely addition to `search`.
+- **The answer is text to read, not the route's JSON.** The code that makes the text
+  is shared with the client libraries, so an application without MCP can give a
+  model the same.
 - **Both tools are marked read-only,** and a failure is an MCP error, not a
   successful result that contains a status.
-- **It keeps no state between requests,** so any number of copies can serve one
-  agent.
+- **It keeps no state between requests,** so any replica can answer any of them.
 
-**Where it runs.** Beside the agent, over stdio, it needs an address and nothing
-else. Today `memmachine-mcp-stdio` runs a whole MemMachine in its own process,
-which needs the server's configuration file and access to its databases. An agent
-that can only reach remote MCP servers needs the same program served over HTTP,
-with the partition in its URL. This is possible: a FastMCP application mounted
-under a path with a parameter can read it (checked with fastmcp 4.0.3 and
-Starlette 1.6.0).
+An agent that can only start local MCP servers uses a generic bridge, such as
+`fastmcp run <url>`. Today `memmachine-mcp-stdio` instead runs a whole MemMachine
+beside the agent, with the server's configuration file and access to its databases.
+Version 3 has no such program.
 
-Two costs come with being a client:
+A FastMCP application can be mounted under a path with a parameter, and its tools
+can read the parameter (checked with fastmcp 4.0.3 and Starlette 1.6.0).
 
-- Each call is one more request between two processes. Embedding the query takes
-  far longer than that.
-- The Python client blocks while it waits for an answer, so an MCP server that
-  serves many agents needs an asynchronous one.
+Semantic memory gets a tool when it has an owner and its results are good enough to
+put in front of a model. It is then a tool of its own, under its own path.
+
+## Clients
+
+- **Python has an asynchronous client and a synchronous one,** with the same
+  methods. Today's Python client is only synchronous, so an asynchronous
+  application has to run it in threads. The synchronous client is generated from
+  the asynchronous one, or shares all but its transport, so the two can't drift
+  apart.
+- **TypeScript has one client,** which is asynchronous already.
+- **Both give out handles on a partition** (see [Two planes](#two-planes)), and
+  both can format a memory's answer as text for a model.
+- **Each memory's part of a client belongs to that memory's owner,** as its routes
+  do.
 
 ## Errors
 
@@ -442,22 +466,40 @@ something is added or deleted between two pages.
 | `/projects/episode_count/get` | Nothing in the server needs it. Both clients and the CLI offer it, so if it has users, it can return as a field of the partition. |
 | `agent_mode` | It wraps a search in an LLM's loop. The caller's own agent can do that with `search` and `expand`. |
 
-## Room for choosing models
+## Settings for a partition
 
-Removing `/config` must not prevent a hosted deployment from letting its
-customers choose models, or supply their own keys. That is not part of v3. The
-design leaves room for it, because it needs none of what `/config` did. Three
-things are separate:
+The first version has none. The deployment's configuration decides which memories
+exist and how each works, and every partition gets the same. Episodic memory's
+segmenter and deriver in particular are not for a shared service to vary; an
+application that needs another uses MemMachine as a library.
+
+If a component needs a setting for each partition, the mount already says where it
+goes:
+
+- **Each component keeps its own settings** in its own storage for the partition,
+  and is the only one that reads them. v2 has one record that several components
+  read, so a change for one touches all.
+- **At creation,** `POST /partitions` would take a section for each component,
+  under the component's name. The server gives each component its section, and
+  refuses a name that no component has. Everything is created in one step, so no
+  partition is left half configured.
+- **Afterward,** the component's own routes would change the settings that can
+  change. One that shapes stored data can't.
+
+### Choosing models, and bringing keys
+
+A hosted deployment may want its customers to choose models, or to supply their own
+keys. That isn't part of the first version, and removing `/config` doesn't prevent
+it. Three things are separate:
 
 - **Which models exist** is the deployment's configuration.
-- **Which model a partition uses** would be a field of the component's settings
-  for that partition, naming one of those models. A language model can change at
-  any time. An embedder is fixed once a partition has vectors: vectors of two
-  models can't be compared, so a change means deriving them all again from the
-  events.
-- **Whose key pays** doesn't affect stored data. Processing runs after the add
-  has answered, so a key can't come with a request. It has to be found again
-  from the partition whenever a job runs.
+- **Which model a partition uses** is a setting of the component that uses it, and
+  names one of those models. A language model can change at any time. An embedder
+  is fixed at creation: vectors of two models can't be compared, so a change means
+  deriving them all again from the events.
+- **Whose key pays** doesn't affect stored data. Processing runs after the add has
+  answered, so a key can't come with a request. It has to be found from the
+  partition whenever a job runs.
 
 ## Alternatives considered
 
@@ -470,13 +512,16 @@ things are separate:
 - **Change v2 in place.** Nearly every path, method, body, and error changes, so
   every client breaks either way. A new version lets each one move when it is
   ready.
+- **Let the ingot store list events by time and source.** It would have to be given
+  those fields beside the content, keep them in its tables, and index them, and
+  every further field would change its tables again.
 - **Call it v1,** as #1690 does. An earlier v1 API was removed, and a v1 that is
   newer than v2 misleads.
-- **Serve the MCP tools from inside the server,** mounted beside each memory's
-  routes, as #1691 does. It saves a request. The tools would then hold the
-  server's own objects, so only care would keep them from other partitions and
-  from the control plane, and running MCP beside an agent would still take a
-  whole server.
+- **Make the MCP server a client of the REST API,** in a program of its own. That
+  gives it one partition and no control plane, which the mount gives too. It adds a
+  request to every call, another program to run and release, and a second place
+  where parameters and errors are defined. It would be worth it if agents needed a
+  local program, but they can reach the server over HTTP or through a bridge.
 - **Put the partition in a header.** Access logs and gateways see paths, and a
   missing header needs a rule of its own.
 
@@ -487,41 +532,37 @@ Each step is a pull request or a short stack, and leaves the server working.
 1. Agree on this document.
 2. Remove `/config`, and the settings routes under `/memory`. This breaks v2
    clients that use them.
-3. The event model (#1909), and the ingot store (#2025) with the four additions
-   above.
+3. The event model (#1909), and the ingot store (#2025) with the three reads above.
 4. The mount: a component's registration, partition resolution, errors, paging,
    and the partition routes.
 5. The event routes, with episodic memory as the first consumer
    ([#2041](https://github.com/MemMachine/MemMachine/pull/2041)).
-6. Episodic memory's `search` and `expand`.
-7. The Python client for the routes so far, then the MCP server over it.
-8. Semantic memory's routes.
-9. The TypeScript client, the rest of the Python client, and the documentation.
-10. Remove v2 and the MCP server at `/mcp`.
+6. Episodic memory's `search` and `expand`, and the MCP tools for them.
+7. The Python and TypeScript clients, and the documentation.
+8. Semantic memory's three routes, if they are wanted.
+9. Remove v2 and the MCP server at `/mcp`. This also removes semantic memory's other
+   routes, unless somebody has taken them over by then.
 
-From step 5 until step 10, both versions are served. They don't share data: a v2
-project isn't visible as a v3 partition, and a client moves by adding its events
-to a new partition.
+From step 5 until step 9, both versions are served. They don't share data,
+because the data model changes too much: a v2 project isn't visible as a v3
+partition, and a client moves by adding its events to a new partition.
 
 ## Open questions
 
-1. **What is a partition called in public?** (#1812) "Project" is familiar, and
-   has been read as one conversation or one body of work. "Partition" says what
-   it does, and is the word the code uses.
-2. **Where does the organization go?** Only semantic memory uses it. The proposal
-   is an optional `org_id` on a partition, set at creation and never changed. The
-   alternative is a path level, `/orgs/{org_id}/partitions/{partition}`, which
-   every caller would pay for.
+1. **What is a partition called in public?** (#1812) "Project" is what callers know
+   from v2. "Partition" is the word the code uses, where it also names the parts
+   that a memory divides its own storage into. The confusion on record comes from
+   "session", and from the lack of any definition, so either word needs one.
+2. **Does anybody need semantic memory to share data between projects?** If not, v3
+   has no organizations at all.
 3. **Is the conversation an event belongs to a field of the event?** (#1909,
-   [#1715](https://github.com/MemMachine/MemMachine/pull/1715)) If it is, listing
-   events, `search`, and `expand` each take it as a filter.
+   [#1715](https://github.com/MemMachine/MemMachine/pull/1715)) If it is,
+   episodic memory's `search` and `expand` take it as a filter.
 4. **Are search hits ordered by rank or by time?** Rank serves a caller choosing
    what to expand. Time serves a caller that gives the hits to a model as they
    are.
-5. **Does semantic memory become an ingot consumer,** or keep its own queue? If it
-   keeps its queue, an event's `processing` can't report on it.
-6. **What form does `filter` take?** A JSON tree, as in #1579, or v2's string.
-7. **Does the server also host the MCP server over HTTP,** in its own process, so
-   that a deployment runs one program? The MCP server would still go through the
-   client.
-8. **Does semantic memory get an MCP tool?** If it does, it is a tool of its own.
+5. **What form does `filter` take?** A JSON tree, as in #1579, or v2's string.
+6. **Is the reranker the deployment's, or a partition's?** v2 lets each project
+   choose one at creation and never change it
+   ([#2071](https://github.com/MemMachine/MemMachine/issues/2071)). It affects no
+   stored data, so it can start as the deployment's and become a setting later.
