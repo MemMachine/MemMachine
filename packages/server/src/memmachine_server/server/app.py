@@ -24,6 +24,7 @@ import uvicorn
 from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
+from pydantic import TypeAdapter
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ExceptionHandler, Lifespan
@@ -47,12 +48,17 @@ logger = logging.getLogger(__name__)
 
 
 def _env_flag(name: str) -> bool:
-    """Read an environment flag the way operators expect.
+    """Read a boolean environment variable. Unset or empty is False.
 
-    Unset, empty, and the common off spellings ("0", "false", "no", "off",
-    case-insensitive) count as off; anything else counts as on.
+    The value is parsed with pydantic's boolean rules, so an unrecognized
+    value raises and stops the server from starting instead of silently
+    turning the API on.
+
+    Raises:
+        pydantic.ValidationError: If pydantic cannot parse the value as a boolean.
+
     """
-    return os.getenv(name, "").strip().lower() not in {"", "0", "false", "no", "off"}
+    return TypeAdapter(bool).validate_python(os.getenv(name) or False)
 
 
 class MemMachineAPI(FastAPI):

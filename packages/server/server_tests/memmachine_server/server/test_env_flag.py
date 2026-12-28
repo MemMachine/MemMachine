@@ -1,11 +1,11 @@
 """Tests for the MEMMACHINE_CONFIG_API environment flag parsing.
 
-Operators write ``0``, ``false``, ``no`` or ``off`` (in any case) when they
-mean off. The flag used to be read with plain truthiness, so every non-empty
-spelling mounted the configuration API, which can change the running server's
-configuration. These tests pin the accepted spellings on both sides.
+pydantic parses the value, so the accepted spellings are pydantic's boolean
+words and anything unrecognized raises pydantic.ValidationError, which stops
+the server from starting rather than silently mounting the configuration API.
 """
 
+import pydantic
 import pytest
 
 from memmachine_server.server.app import _env_flag
@@ -31,7 +31,6 @@ def clean_env(monkeypatch):
         ("No", False),
         ("off", False),
         ("OFF", False),
-        (" 0 ", False),
         ("1", True),
         ("true", True),
         ("True", True),
@@ -43,3 +42,17 @@ def test_env_flag(monkeypatch, value, expected):
     if value is not None:
         monkeypatch.setenv(ENV_VAR, value)
     assert _env_flag(ENV_VAR) is expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        " 0 ",  # pydantic does not strip whitespace
+        "disabled",
+        "flase",
+    ],
+)
+def test_env_flag_unrecognized_value_is_an_error(monkeypatch, value):
+    monkeypatch.setenv(ENV_VAR, value)
+    with pytest.raises(pydantic.ValidationError):
+        _env_flag(ENV_VAR)
