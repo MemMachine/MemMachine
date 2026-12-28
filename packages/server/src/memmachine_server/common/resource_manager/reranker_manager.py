@@ -8,6 +8,7 @@ from collections.abc import Callable
 from typing import Protocol, runtime_checkable
 
 import boto3
+from botocore.config import Config
 from pydantic import InstanceOf, SecretStr
 
 from memmachine_server.common.configuration.reranker_conf import RerankersConf
@@ -225,12 +226,20 @@ class RerankerManager(BaseResourceManager[Reranker]):
                 return None
             return secret.get_secret_value()
 
+        # botocore defaults to 60-second connect/read timeouts and standard
+        # retries, so one slow Bedrock endpoint held the whole search; pin
+        # both to the configured timeout with a single attempt.
         client = boto3.client(
             "bedrock-agent-runtime",
             region_name=conf.region,
             aws_access_key_id=_get_secret_value(conf.aws_access_key_id),
             aws_secret_access_key=_get_secret_value(conf.aws_secret_access_key),
             aws_session_token=_get_secret_value(conf.aws_session_token),
+            config=Config(
+                read_timeout=conf.request_timeout_seconds,
+                connect_timeout=conf.request_timeout_seconds,
+                retries={"total_max_attempts": 1, "mode": "standard"},
+            ),
         )
         params = AmazonBedrockRerankerParams(
             client=client,

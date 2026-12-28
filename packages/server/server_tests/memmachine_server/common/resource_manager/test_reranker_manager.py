@@ -17,6 +17,9 @@ from memmachine_server.common.configuration.reranker_conf import (
 from memmachine_server.common.data_types import SimilarityMetric
 from memmachine_server.common.embedder import Embedder
 from memmachine_server.common.errors import InvalidRerankerError
+from memmachine_server.common.reranker.amazon_bedrock_reranker import (
+    AmazonBedrockReranker,
+)
 from memmachine_server.common.reranker.cohere_reranker import CohereReranker
 from memmachine_server.common.resource_manager.reranker_manager import (
     EmbedderFactory,
@@ -199,6 +202,44 @@ async def test_build_cohere_reranker_omits_base_url_when_not_configured(monkeypa
 
     assert isinstance(reranker, CohereReranker)
     assert captured_kwargs == {"api_key": "test-cohere-key", "timeout": 30.0}
+
+
+@pytest.mark.asyncio
+async def test_build_amazon_bedrock_reranker_passes_bounded_timeout(monkeypatch):
+    captured_kwargs = {}
+
+    def fake_boto3_client(service_name, **kwargs):
+        captured_kwargs.update(kwargs)
+        return AsyncMock()
+
+    monkeypatch.setattr(
+        "memmachine_server.common.resource_manager.reranker_manager.boto3.client",
+        fake_boto3_client,
+    )
+
+    conf = RerankersConf(
+        amazon_bedrock={
+            "aws_reranker_id": AmazonBedrockRerankerConf(
+                model_id="amazon.rerank-v1:0",
+                aws_access_key_id=SecretStr("<AWS_ACCESS_KEY_ID>"),
+                aws_secret_access_key=SecretStr("<AWS_SECRET_ACCESS_KEY>"),
+                region="us-west-2",
+                request_timeout_seconds=45.0,
+            ),
+        },
+    )
+    reranker_manager = RerankerManager(
+        conf=conf,
+        embedder_factory=cast(EmbedderFactory, FakeEmbedderFactory()),
+    )
+
+    reranker = await reranker_manager.get_reranker("aws_reranker_id")
+
+    assert isinstance(reranker, AmazonBedrockReranker)
+    botocore_config = captured_kwargs["config"]
+    assert botocore_config.read_timeout == 45.0
+    assert botocore_config.connect_timeout == 45.0
+    assert botocore_config.retries == {"total_max_attempts": 1, "mode": "standard"}
 
 
 @requires_sentence_transformers

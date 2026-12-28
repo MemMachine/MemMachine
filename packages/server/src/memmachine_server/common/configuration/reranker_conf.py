@@ -52,6 +52,17 @@ class AmazonBedrockRerankerConf(MetricsFactoryIdMixin, YamlSerializableMixin):
         default_factory=dict,
         description="Additional fields to include in the Bedrock model request",
     )
+    request_timeout_seconds: float = Field(
+        default=30.0,
+        description=(
+            "Timeout in seconds for a single rerank request. Applied as"
+            " botocore's read and connect timeout with retries pinned to a"
+            " single attempt, so a slow or hung endpoint fails the rerank"
+            " within this bound instead of holding the search through"
+            " botocore's 60-second defaults and retry attempts"
+        ),
+        gt=0,
+    )
 
 
 class CohereRerankerConf(YamlSerializableMixin):
