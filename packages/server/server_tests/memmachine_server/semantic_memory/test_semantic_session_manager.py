@@ -301,6 +301,29 @@ async def test_search_returns_relevant_features(
     assert matches[0].set_id in {profile_id, session_id}
 
 
+async def test_search_limits_results_across_sets(
+    session_manager: SemanticSessionManager,
+    semantic_service: SemanticService,
+    session_data,
+):
+    for feature_set in await session_manager.list_sets(session_data=session_data):
+        await semantic_service.add_new_feature(
+            set_id=feature_set.id,
+            category_name="Profile",
+            feature="alpha_fact",
+            value="Alpha likes tea"
+            if feature_set.is_org_level
+            else "Alpha likes coffee",
+            tag="facts",
+        )
+
+    matches = await _collect_async(
+        session_manager.search(message="Alpha", session_data=session_data, limit=1)
+    )
+
+    assert len(matches) == 1
+
+
 async def test_add_feature_isolation(
     session_manager: SemanticSessionManager,
     semantic_storage: SemanticStorage,

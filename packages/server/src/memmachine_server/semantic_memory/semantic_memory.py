@@ -16,7 +16,6 @@ from collections.abc import (
     Awaitable,
     Callable,
     Mapping,
-    MutableMapping,
     Sequence,
 )
 from datetime import datetime, timedelta
@@ -192,10 +191,10 @@ class SemanticService:
         await self._ingestion_task
         self._ingestion_task = None
 
-    async def _set_id_search(
+    async def _search_sets(
         self,
         *,
-        set_id: str,
+        set_ids: Sequence[SetIdT],
         embedding: Sequence[float],
         min_distance: float | None = None,
         limit: int | None = 30,
@@ -203,7 +202,7 @@ class SemanticService:
         filter_expr: FilterExpr | None = None,
     ) -> AsyncIterator[SemanticFeature]:
         filter_expr = with_has_set_ids(
-            set_ids=[set_id],
+            set_ids=set_ids,
             filter_expr=filter_expr,
         )
 
@@ -230,28 +229,28 @@ class SemanticService:
     ) -> AsyncIterator[SemanticFeature]:
         logger.debug("Searching for %s in set ids %s", query, set_ids)
 
-        embeddings: Mapping[str, Sequence[float]] = await self._set_ids_embed(
+        groups = await self._embed_search_groups(
             set_ids=set_ids,
             query=query,
         )
 
-        assert set(set_ids) == set(embeddings.keys())
-
-        # Create iterators for each set_id search (parallel)
+        # Let storage rank all sets sharing a query vector before applying the limit.
         iterators = [
-            self._set_id_search(
-                set_id=set_id,
-                embedding=embeddings[set_id],
+            self._search_sets(
+                set_ids=group_set_ids,
+                embedding=embedding,
                 min_distance=min_distance,
                 limit=limit,
                 load_citations=load_citations,
                 filter_expr=filter_expr,
             )
-            for set_id in set_ids
+            for group_set_ids, embedding in groups
         ]
 
-        # Merge and yield results as they become available
-        async for feature in merge_async_iterators(iterators):
+        results = (
+            iterators[0] if len(iterators) == 1 else merge_async_iterators(iterators)
+        )
+        async for feature in results:
             yield feature
 
     async def add_messages(self, set_id: SetIdT, history_ids: Sequence[UUID]) -> None:
@@ -473,76 +472,42 @@ class SemanticService:
             ),
         )
 
-    async def _set_ids_embed(
+    async def _embed_search_groups(
         self,
         *,
         set_ids: Sequence[SetIdT],
         query: str,
-    ) -> Mapping[str, Sequence[float]]:
-        set_id_embedders: Mapping[str, str | None]
-        embedders: Mapping[str, Embedder]
-        has_default_embedder: bool
+    ) -> list[tuple[list[SetIdT], Sequence[float]]]:
+        """Pair each embedder's sets with the query vector for their embedding space."""
+        async with asyncio.TaskGroup() as group:
+            configs = {
+                set_id: group.create_task(self.get_set_id_config(set_id=set_id))
+                for set_id in dict.fromkeys(set_ids)
+            }
 
-        (
-            set_id_embedders,
-            embedders,
-            has_default_embedder,
-        ) = await self._set_ids_embedders(set_ids=set_ids)
+        sets_by_embedder: dict[str, list[SetIdT]] = {}
+        for set_id, task in configs.items():
+            name = task.result().embedder_name
+            if name is None:
+                name = self._default_embedder_name
+            sets_by_embedder.setdefault(name, []).append(set_id)
 
-        tasks: MutableMapping[str, asyncio.Task[Sequence[Sequence[float]]]] = {}
-        default_task: asyncio.Task[Sequence[Sequence[float]]] | None = None
-        async with asyncio.TaskGroup() as tg:
-            for e_str, e_cls in embedders.items():
-                tasks[e_str] = tg.create_task(e_cls.search_embed(queries=[query]))
+        embedders = {
+            name: self._default_embedder
+            if name == self._default_embedder_name
+            else await self._resource_manager.get_embedder(name)
+            for name in sets_by_embedder
+        }
+        async with asyncio.TaskGroup() as group:
+            embeddings = {
+                name: group.create_task(embedder.search_embed(queries=[query]))
+                for name, embedder in embedders.items()
+            }
 
-            if has_default_embedder:
-                default_task = tg.create_task(
-                    self._default_embedder.search_embed(queries=[query])
-                )
-
-        results: MutableMapping[str, Sequence[float]] = {}
-        for set_id in set_ids:
-            embedder_str = set_id_embedders[set_id]
-
-            if embedder_str is None:
-                assert default_task is not None
-
-                results[set_id] = default_task.result()[0]
-            else:
-                results[set_id] = tasks[embedder_str].result()[0]
-
-        return results
-
-    async def _set_ids_embedders(
-        self,
-        *,
-        set_ids: Sequence[SetIdT],
-    ) -> tuple[Mapping[str, str | None], Mapping[str, Embedder], bool]:
-        async def _get_embedder_name(s_id: SetIdT) -> str | None:
-            cfg = await self._semantic_config_storage.get_setid_config(set_id=s_id)
-            return cfg.embedder_name
-
-        tasks: MutableMapping[str, asyncio.Task[str | None]] = {}
-        async with asyncio.TaskGroup() as tg:
-            for s_id in set_ids:
-                tasks[s_id] = tg.create_task(_get_embedder_name(s_id))
-
-        set_id_embedders = {s_id: task.result() for s_id, task in tasks.items()}
-
-        embedders: MutableMapping[str, Embedder] = {}
-        has_default_embedder = False
-        for embedder_name in set_id_embedders.values():
-            if embedder_name is None:
-                has_default_embedder = True
-                continue
-
-            if embedder_name in embedders:
-                continue
-
-            embed = await self._resource_manager.get_embedder(embedder_name)
-            embedders[embedder_name] = embed
-
-        return set_id_embedders, embedders, has_default_embedder
+        return [
+            (group_set_ids, embeddings[name].result()[0])
+            for name, group_set_ids in sets_by_embedder.items()
+        ]
 
     async def _set_id_resource(
         self,

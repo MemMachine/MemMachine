@@ -1,7 +1,7 @@
 """Unit tests for the SemanticService using an in-memory storage backend."""
 
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
 import pytest
@@ -466,6 +466,68 @@ async def test_search_returns_matching_features(
     assert spy_embedder.search_calls == [["Why does alpha prefer quiet chats?"]]
     assert len(results) == 1
     assert results[0].feature_name == "alpha_fact"
+
+
+async def test_search_ranks_sets_together_before_applying_limit(
+    semantic_service: SemanticService,
+    semantic_storage: SemanticStorage,
+    spy_embedder: SpyEmbedder,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    for set_id, value in [("org", "Other"), ("project", "Alpha")]:
+        await semantic_service.add_new_feature(
+            set_id=set_id,
+            category_name="Profile",
+            feature="topic",
+            value=value,
+            tag="facts",
+        )
+
+    get_features = Mock(wraps=semantic_storage.get_feature_set)
+    monkeypatch.setattr(semantic_storage, "get_feature_set", get_features)
+    matches = await _collect_async(
+        semantic_service.search(
+            set_ids=["org", "project", "unconfigured"], query="Alpha", limit=1
+        )
+    )
+
+    assert [match.set_id for match in matches] == ["project"]
+    assert spy_embedder.search_calls == [["Alpha"]]
+    get_features.assert_called_once()
+
+
+async def test_search_groups_by_embedder_name_even_for_identical_vectors(
+    semantic_service: SemanticService,
+    semantic_storage: SemanticStorage,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # The test resource manager supplies the same vectors for both names.
+    await semantic_service.set_set_id_config(set_id="user", embedder_name="custom")
+    get_features = Mock(wraps=semantic_storage.get_feature_set)
+    monkeypatch.setattr(semantic_storage, "get_feature_set", get_features)
+
+    await _collect_async(
+        semantic_service.search(set_ids=["org", "user", "project"], query="Alpha")
+    )
+
+    queried_sets = [
+        call.kwargs["filter_expr"].values for call in get_features.call_args_list
+    ]
+    assert sorted(queried_sets) == [["org", "project"], ["user"]]
+
+
+async def test_search_without_sets_skips_storage(
+    semantic_service: SemanticService,
+    semantic_storage: SemanticStorage,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    get_features = Mock(wraps=semantic_storage.get_feature_set)
+    monkeypatch.setattr(semantic_storage, "get_feature_set", get_features)
+
+    matches = await _collect_async(semantic_service.search(set_ids=[], query="Alpha"))
+
+    assert matches == []
+    get_features.assert_not_called()
 
 
 async def test_delete_category_deletes_underlying_features(
