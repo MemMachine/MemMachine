@@ -45,7 +45,6 @@ from memmachine_server.common.session_manager.session_data_manager import (
 from memmachine_server.common.session_manager.session_data_manager_sql_impl import (
     SessionDataManagerSQL,
 )
-from memmachine_server.common.sql_lease_lock import SQLLeaseLockService
 from memmachine_server.common.vector_graph_store import VectorGraphStore
 from memmachine_server.common.vector_store import VectorStore, VectorStoreSchema
 from memmachine_server.episodic_memory.episodic_memory_manager import (
@@ -121,7 +120,6 @@ class ResourceManagerImpl:
         )
 
         self._session_data_manager: SessionDataManager | None = None
-        self._sql_lock_service: SQLLeaseLockService | None = None
         self._episodic_memory_manager: EpisodicMemoryManager | None = None
 
         self._episode_storage: EpisodeStorage | None = None
@@ -133,7 +131,6 @@ class ResourceManagerImpl:
         self._partition_registry_purge_tasks: list[asyncio.Task[None]] = []
 
         self._session_data_manager_lock = Lock()
-        self._sql_lock_service_lock = Lock()
         self._episodic_memory_manager_lock = Lock()
         self._episode_storage_lock = Lock()
         self._semantic_manager_lock = Lock()
@@ -162,7 +159,6 @@ class ResourceManagerImpl:
         stores semantic memory opens to create its own partition.
         """
         await (await self._build_session_data_manager()).prepare()
-        await (await self._build_sql_lock_service()).prepare()
         await (await self._build_episode_storage()).prepare()
         await prepare_event_memory_storage(self)
         await self._database_manager.prepare_graph_stores()
@@ -351,22 +347,6 @@ class ResourceManagerImpl:
         return SessionDataManagerSQL(
             await self.get_sql_engine(self._conf.session_manager.database),
             metrics_factory=await ResourceManagerImpl.get_metrics_factory("prometheus"),
-        )
-
-    async def get_sql_lock_service(self) -> SQLLeaseLockService:
-        """Return the SQL lock service backed by the session database."""
-        if self._sql_lock_service is None:
-            async with self._sql_lock_service_lock:
-                if self._sql_lock_service is None:
-                    service = await self._build_sql_lock_service()
-                    await service.startup()
-                    self._sql_lock_service = service
-        assert self._sql_lock_service is not None
-        return self._sql_lock_service
-
-    async def _build_sql_lock_service(self) -> SQLLeaseLockService:
-        return SQLLeaseLockService(
-            await self.get_sql_engine(self._conf.session_manager.database)
         )
 
     async def get_episodic_memory_manager(self) -> EpisodicMemoryManager:

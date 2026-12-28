@@ -99,9 +99,7 @@ def test_prepare_command_creates_every_selectable_store(
     app.main()
 
     directory = configuration_path.parent
-    assert {"sessions", "lease_lock", "partition_registry_pt"} <= _tables(
-        directory / "sessions.db"
-    )
+    assert {"sessions", "partition_registry_pt"} <= _tables(directory / "sessions.db")
     relational = _tables(directory / "memmachine.db")
     assert {
         "episodestore",
@@ -137,7 +135,6 @@ async def test_stores_start_on_what_prepare_created_without_ddl(configuration_pa
         resource_manager = ResourceManagerImpl(load_configuration())
         try:
             await resource_manager.get_session_data_manager()
-            await resource_manager.get_sql_lock_service()
             await resource_manager.get_episode_storage()
             await resource_manager.get_segment_store("local_sql")
             semantic_manager = await resource_manager.get_semantic_manager()
