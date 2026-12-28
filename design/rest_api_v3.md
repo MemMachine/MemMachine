@@ -187,8 +187,9 @@ A name can't contain `/`. The server registers a v2 project under
 | `DELETE .../events/{event_id}` | Delete one | 204 |
 | `POST .../events/delete` | Delete a batch, by id | 204 |
 
-There is no update. A stored event is immutable, because every memory derives
-data from it. To change one, delete it and add it again.
+There is no update. Deleting an event and adding it again does the same, and keeps
+the logic simple for the store and for every memory, which then only ever see an
+event appear or disappear. An update can be added if it turns out to be necessary.
 
 An event's fields are the event model's (#1909). As an example:
 
@@ -210,7 +211,9 @@ An event's fields are the event model's (#1909). As an example:
 Property values keep their types: strings, numbers, and booleans
 ([#2068](https://github.com/MemMachine/MemMachine/issues/2068)). Their keys follow the [property key rule](property_keys.md).
 
-**Adding.** A batch is accepted or refused whole, on what it carries alone.
+**Adding.** A batch is accepted or refused whole, on what it carries alone. The
+event model's rules are strict enough for every memory, so an event that one of
+them could not hold is refused here, and not later by that memory.
 Once the request answers, the events are stored, and every memory will process
 them, whatever fails later. An event may be readable before a memory's search
 finds it.
@@ -306,7 +309,7 @@ matching block, and properties.
 **Expand** takes a `segment_id`, a `direction` (`around`, `earlier`, or
 `later`), a `limit`, and the same filters. It returns segments in timeline
 order, and the ids to continue from in each direction. An id is absent where the
-timeline ends.
+timeline ends. An expansion stays within the conversation of its segment.
 
 Choices, each from use of a coding agent's memory built on event memory:
 
@@ -360,8 +363,8 @@ Semantic memory itself stays as it is. The component around it does four things:
 4. **It deletes a partition's sets by the same prefix,** which v2 can't do reliably
    ([#1732](https://github.com/MemMachine/MemMachine/issues/1732)).
 
-One thing is lost: organization-level sets, such as a user's profile, are no longer
-shared between projects. Sharing can come back as an option if somebody needs it.
+One thing is lost: sets at the level of an organization, such as a user's profile,
+are no longer shared between projects (see [No organizations](#no-organizations)).
 
 ## MCP
 
@@ -463,8 +466,30 @@ something is added or deleted between two pages.
 | `/memory/episodic/...` (6 routes) | They set three switches for each project. The deployment decides which memories exist. |
 | `config` in `POST /projects` | It exposes the backend and the ids of resources. |
 | `/memories/search`, `/memories/list` | Each memory defines its own routes for the data it derives. Listing raw events is the event store's. |
+| Organizations | See [No organizations](#no-organizations). |
 | `/projects/episode_count/get` | Nothing in the server needs it. Both clients and the CLI offer it, so if it has users, it can return as a field of the partition. |
 | `agent_mode` | It wraps a search in an LLM's loop. The caller's own agent can do that with `search` and `expand`. |
+
+### No organizations
+
+In v2, an organization is a string that comes before a project's id. It can't be
+created, read, configured, or deleted, and has no permissions. It does two things:
+
+- **It is part of the project's name,** and lists projects by it. A prefix of the
+  partition's name does the same.
+- **It lets semantic memory share sets between the organization's projects.** By
+  default these sets have no categories, so nothing is extracted into them.
+
+The sharing also doesn't suit a large organization. Semantic memory works through a
+set's messages one after another for each category, with a call to a language model
+for each, because each call needs the result of the one before. A set for a whole
+organization therefore processes all of its messages in a single line. The model is
+given only a message's text, without its author, so one set mixes what many people
+said about themselves. For a single user, an organization is one more id to fill in.
+
+If a level above partitions is needed later, for permissions, billing, or deleting
+many partitions at once, it should be a thing of its own with those operations, and
+not a part of a name.
 
 ## Settings for a partition
 
@@ -553,16 +578,15 @@ partition, and a client moves by adding its events to a new partition.
    from v2. "Partition" is the word the code uses, where it also names the parts
    that a memory divides its own storage into. The confusion on record comes from
    "session", and from the lack of any definition, so either word needs one.
-2. **Does anybody need semantic memory to share data between projects?** If not, v3
-   has no organizations at all.
-3. **Is the conversation an event belongs to a field of the event?** (#1909,
-   [#1715](https://github.com/MemMachine/MemMachine/pull/1715)) If it is,
-   episodic memory's `search` and `expand` take it as a filter.
-4. **Are search hits ordered by rank or by time?** Rank serves a caller choosing
+2. **Where does an event name its conversation?** (#1909,
+   [#1715](https://github.com/MemMachine/MemMachine/pull/1715)) Expansion needs it.
+   A field has one name for everybody. With a property, each caller picks its own
+   name, unless the API takes the conversation and stores it, as #1690 does.
+3. **Are search hits ordered by rank or by time?** Rank serves a caller choosing
    what to expand. Time serves a caller that gives the hits to a model as they
    are.
-5. **What form does `filter` take?** A JSON tree, as in #1579, or v2's string.
-6. **Is the reranker the deployment's, or a partition's?** v2 lets each project
+4. **What form does `filter` take?** A JSON tree, as in #1579, or v2's string.
+5. **Is the reranker the deployment's, or a partition's?** v2 lets each project
    choose one at creation and never change it
    ([#2071](https://github.com/MemMachine/MemMachine/issues/2071)). It affects no
    stored data, so it can start as the deployment's and become a setting later.
