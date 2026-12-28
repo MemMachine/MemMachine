@@ -537,15 +537,23 @@ async def _first_sub_query(
     return metrics["queries"][0]
 
 
-def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
-    return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+def _warnings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
-def test_importing_the_agent_without_spacy_logs_nothing(
+@pytest.mark.parametrize(
+    "spacy_modules",
+    [
+        pytest.param({"spacy": None}, id="spacy-missing"),
+        pytest.param(_fake_spacy(Mock()), id="spacy-installed"),
+    ],
+)
+def test_importing_the_agent_logs_nothing_and_leaves_the_decomposer_out(
+    spacy_modules: dict[str, ModuleType | None],
     install_spacy: Callable[[dict[str, ModuleType | None]], None],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    install_spacy({"spacy": None})
+    install_spacy(spacy_modules)
     spec = importlib.util.find_spec(
         "memmachine_server.retrieval_agent.agents.rarag_query_agent"
     )
@@ -557,6 +565,7 @@ def test_importing_the_agent_without_spacy_logs_nothing(
         spec.loader.exec_module(importlib.util.module_from_spec(spec))
 
     assert caplog.records == []
+    assert DECOMPOSER_MODULE not in sys.modules
 
 
 @pytest.mark.asyncio
@@ -594,8 +603,10 @@ async def test_decomposer_that_cannot_load_warns_once_and_the_llm_splits(
     first_sub_query = await _first_sub_query(agent, query_policy)
 
     (warning,) = _warnings(caplog)
-    assert "multi_hop_decomposer is on" in warning
-    assert reason in warning
+    assert warning.levelno == logging.WARNING
+    assert warning.exc_info is None
+    assert "multi_hop_decomposer is on" in warning.getMessage()
+    assert reason in warning.getMessage()
     assert first_sub_query == "Who founded Versus?"
     assert model.call_count == 1
 

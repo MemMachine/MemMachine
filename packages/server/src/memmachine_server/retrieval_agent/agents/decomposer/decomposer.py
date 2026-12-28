@@ -801,8 +801,3 @@ class MultiHopDecomposer:
         if match:
             return match.group(1)
         return None
-
-
-def decompose(question: str, model: str = "en_core_web_sm") -> DecompositionResult:
-    """Decompose a question using a fresh MultiHopDecomposer instance."""
-    return MultiHopDecomposer(model=model).decompose(question)
