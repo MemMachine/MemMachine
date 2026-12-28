@@ -19,6 +19,7 @@ from collections.abc import (
     Sequence,
 )
 from datetime import datetime, timedelta
+from itertools import islice, zip_longest
 from typing import Any, Protocol, runtime_checkable
 from uuid import UUID
 
@@ -247,10 +248,41 @@ class SemanticService:
             for group_set_ids, embedding in groups
         ]
 
-        results = (
-            iterators[0] if len(iterators) == 1 else merge_async_iterators(iterators)
+        if len(iterators) == 1:
+            async for feature in iterators[0]:
+                yield feature
+            return
+
+        if limit is None:
+            async for feature in merge_async_iterators(iterators):
+                yield feature
+            return
+
+        async def collect(
+            iterator: AsyncIterator[SemanticFeature],
+        ) -> list[SemanticFeature]:
+            return [feature async for feature in iterator]
+
+        # Preserve the original storage error (e.g. ValueError for an invalid
+        # filter) and stop outstanding searches before returning to the caller.
+        searches = [asyncio.create_task(collect(iterator)) for iterator in iterators]
+        try:
+            batches = await asyncio.gather(*searches)
+        except BaseException:
+            for search in searches:
+                search.cancel()
+            await asyncio.gather(*searches, return_exceptions=True)
+            raise
+
+        # Scores from different embedders aren't comparable. Take one hit per
+        # group in first-seen order at each rank, regardless of completion order.
+        ranked = (
+            feature
+            for rank in zip_longest(*batches)
+            for feature in rank
+            if feature is not None
         )
-        async for feature in results:
+        for feature in islice(ranked, limit):
             yield feature
 
     async def add_messages(self, set_id: SetIdT, history_ids: Sequence[UUID]) -> None:

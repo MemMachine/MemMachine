@@ -516,6 +516,73 @@ async def test_search_groups_by_embedder_name_even_for_identical_vectors(
     assert sorted(queried_sets) == [["org", "project"], ["user"]]
 
 
+@pytest.mark.parametrize(
+    ("limit", "expected"),
+    [
+        (1, ["project_first"]),
+        (2, ["project_first", "user_first"]),
+        (3, ["project_first", "user_first", "project_second"]),
+        (5, ["project_first", "user_first", "project_second"]),
+        (None, ["project_first", "project_second", "user_first"]),
+    ],
+)
+async def test_search_limits_results_round_robin_across_embedders(
+    semantic_service: SemanticService,
+    limit: int | None,
+    expected: list[str],
+):
+    await semantic_service.set_set_id_config(set_id="user", embedder_name="custom")
+    await semantic_service.set_set_id_config(set_id="empty", embedder_name="other")
+    for set_id, name, value in [
+        ("project", "project_second", "Other"),
+        ("project", "project_first", "Alpha"),
+        ("user", "user_first", "Alpha"),
+    ]:
+        await semantic_service.add_new_feature(
+            set_id=set_id,
+            category_name="Profile",
+            feature=name,
+            value=value,
+            tag="facts",
+        )
+
+    matches = await _collect_async(
+        semantic_service.search(
+            set_ids=["project", "empty", "user"], query="Alpha", limit=limit
+        )
+    )
+
+    names = [match.feature_name for match in matches]
+    if limit is None:
+        # Unlimited searches stream results in completion order.
+        names.sort()
+    assert names == expected
+
+
+async def test_search_preserves_invalid_filter_error_across_embedders(
+    semantic_service: SemanticService,
+):
+    await semantic_service.set_set_id_config(set_id="user", embedder_name="custom")
+    for set_id in ["project", "user"]:
+        await semantic_service.add_new_feature(
+            set_id=set_id,
+            category_name="Profile",
+            feature="topic",
+            value="Alpha",
+            tag="facts",
+        )
+
+    with pytest.raises(ValueError, match="unknown_field"):
+        await _collect_async(
+            semantic_service.search(
+                set_ids=["project", "user"],
+                query="Alpha",
+                filter_expr=parse_filter("unknown_field = 'facts'"),
+                limit=2,
+            )
+        )
+
+
 async def test_search_without_sets_skips_storage(
     semantic_service: SemanticService,
     semantic_storage: SemanticStorage,
