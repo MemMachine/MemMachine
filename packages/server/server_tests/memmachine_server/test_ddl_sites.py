@@ -51,7 +51,7 @@ _PREPARE = {
         "common/session_manager/session_data_manager_sql_impl.py",
         "SessionDataManagerSQL._migrate_pickle_to_json",
     ),
-    ("common/sql_lease_lock/_store.py", "SQLLeaseStore.prepare"),
+    ("common/sql_lease_lock/store.py", "SQLLeaseStore.prepare"),
     ("common/vector_store/sqlite_vector_store.py", "SQLiteVectorStore.prepare"),
     (
         "episodic_memory/event_memory/segment_store/sqlalchemy_segment_store.py",

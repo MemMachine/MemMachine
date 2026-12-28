@@ -21,7 +21,7 @@ from memmachine_server.common.sql_lease_lock import (
     SQLLeaseLockService,
 )
 from memmachine_server.common.sql_lease_lock import service as lease_service_module
-from memmachine_server.common.sql_lease_lock._store import SQLLeaseStore, StoredLease
+from memmachine_server.common.sql_lease_lock.store import SQLLeaseStore, StoredLease
 
 
 @asynccontextmanager

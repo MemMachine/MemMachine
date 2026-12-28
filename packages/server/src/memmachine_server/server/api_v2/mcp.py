@@ -34,9 +34,9 @@ from memmachine_server.common.resource_manager.resource_manager import (
 )
 from memmachine_server.main.memmachine import ALL_MEMORY_TYPES, MemMachine
 from memmachine_server.server.api_v2.service import (
-    _add_messages_to,
-    _delete_memories,
-    _search_target_memories,
+    add_messages_to,
+    delete_memories,
+    search_target_memories,
 )
 from memmachine_server.server.diagnostics import (
     dump_traceback,
@@ -480,7 +480,7 @@ async def mcp_add_memory(
             user_id=user_id,
         )
         spec = param.to_add_memories_spec(content)
-        await _add_messages_to(
+        await add_messages_to(
             target_memories=ALL_MEMORY_TYPES, spec=spec, memmachine=mem_machine
         )
     except Exception as e:
@@ -540,7 +540,7 @@ async def mcp_search_memory(
             user_id=user_id,
         )
         spec = param.to_search_memories_spec(query, top_k)
-        return await _search_target_memories(
+        return await search_target_memories(
             target_memories=ALL_MEMORY_TYPES, spec=spec, memmachine=mem_machine
         )
     except Exception as e:
@@ -588,7 +588,7 @@ async def mcp_delete_memory(
             episodic_memory_uids=episodic_memory_uids,
             semantic_memory_uids=semantic_memory_uids,
         )
-        await _delete_memories(spec, mem_machine)
+        await delete_memories(spec, mem_machine)
     except Exception as e:
         status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
         logger.exception("Failed to delete memory")
