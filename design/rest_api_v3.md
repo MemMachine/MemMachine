@@ -251,8 +251,8 @@ An event's fields are the event model's (#1909). As an example of an add:
     {
       "external_id": "support-chat/8841/message/12",
       "timestamp": "2026-12-28T14:35:27-08:00",
+      "timestamp_tiebreaker": 12,
       "stream_id": "7d1f0c52-3c0e-4c55-9a55-1f3b8a0f6c21",
-      "stream_position": 12,
       "source_id": "u_8f3a",
       "context": {"author": {"name": "Caroline"}},
       "blocks": [{"kind": "text", "text": "I joined a support group."}],
@@ -322,30 +322,32 @@ store and its indexes stay as they are, whatever length the string has.
 In the API, an `id` is a string that a caller doesn't interpret, so that its form can
 change.
 
-**Order within a stream.** A memory orders a stream's events by:
+**Order.** A memory orders events by:
 
 1. `timestamp`, when the event happened.
-2. `stream_position`, the event's place in its source, such as the line of a transcript
-   or the number that a harness gives its messages. It is an optional integer, 0 if it
-   is missing, and may have gaps.
+2. `timestamp_tiebreaker`, a number that grows from one event of a stream to the next,
+   such as the line of a transcript or the number that a harness gives its messages. It
+   is an optional integer, 0 if it is missing, and may have gaps.
 3. The server's id, so that the order is always the same.
 
-Only events of one stream are compared by position. Where a result mixes streams, such
-as a search ordered by time, events of the same time are grouped by stream first.
+The order means something only within a stream. Events of two streams at the same time
+are concurrent, so either may come first.
 
-The second step is needed because ties are common and can matter. Some agents record
+The tiebreaker is needed because ties are common and can matter. Some agents record
 whole seconds, so a prompt and its answer can carry the same time, and only the source
-knows which came first. With the position on the event, its place doesn't depend on how
-it arrived: adds can run at once, a failed one can be sent again late, and an event can
-be deleted and added again.
+knows which came first. With the tiebreaker on the event, its place doesn't depend on
+how it arrived: adds can run at once, a failed one can be sent again late, and an event
+can be deleted and added again. Elasticsearch [breaks ties between
+timestamps](https://www.elastic.co/docs/explore-analyze/query-filter/languages/eql) in
+the same way, with a field that the caller picks.
 
-Events with the same time and position are in the order of the request's list, since the
-server gives the events of one add ids that sort in that order, as v2 does. So one line
-of a transcript that becomes several events needs no numbering of its own. A caller that
-sends no positions still keeps the order within each add. Between two adds, its events
+Events that are equal in both are in the order of the request's list, since the server
+gives the events of one add ids that sort in that order, as v2 does. So one line of a
+transcript that becomes several events needs no numbering of its own. A caller that
+sends no tiebreaker still keeps the order within each add. Between two adds, its events
 of the same time have a fixed but arbitrary order.
 
-The position is a part of the event, so sending an event again with another one is a
+The tiebreaker is a part of the event, so sending an event again with another one is a
 conflict. An integration has to take it from something that doesn't change.
 
 **Deleting.** When a deletion answers, no read returns the event. Each memory
