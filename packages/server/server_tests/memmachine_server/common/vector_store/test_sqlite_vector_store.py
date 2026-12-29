@@ -54,6 +54,9 @@ from memmachine_server.common.vector_store.vector_search_engine.vector_search_en
 from server_tests.memmachine_server.common.vector_store.declared_schema_contract import (
     DeclaredSchemaContract,
 )
+from server_tests.memmachine_server.common.vector_store.upsert_contract import (
+    UpsertContract,
+)
 
 VECTOR_STORE_NAME = "test_vector_store"
 VECTOR_DIM = 3
@@ -420,6 +423,15 @@ class TestUpsertAndQuery:
         finally:
             holder.execute("ROLLBACK")
             holder.close()
+
+
+class TestUpsertContract(UpsertContract):
+    """The contract of `upsert`, against this store."""
+
+    @staticmethod
+    async def settle(partition) -> None:
+        # A write commits before it returns, so reads reflect it already.
+        pass
 
 
 # ── Filters ──

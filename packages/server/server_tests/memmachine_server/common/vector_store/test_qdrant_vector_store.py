@@ -47,6 +47,9 @@ from server_tests.memmachine_server.common.vector_store.declared_schema_contract
 from server_tests.memmachine_server.common.vector_store.partition_lifecycle_contract import (
     PartitionLifecycleContract,
 )
+from server_tests.memmachine_server.common.vector_store.upsert_contract import (
+    UpsertContract,
+)
 
 VECTOR_STORE_NAME = "test_vector_store"
 VECTOR_DIM = 3
@@ -494,6 +497,15 @@ async def test_a_purge_raises_a_delete_error(error: Exception):
 
     with pytest.raises(type(error)):
         await store.purge_partition(uuid4())
+
+
+class TestUpsertContract(UpsertContract):
+    """The contract of `upsert`, against this store."""
+
+    @staticmethod
+    async def settle(partition) -> None:
+        # A Qdrant write returns once applied, so reads reflect it already.
+        pass
 
 
 # ── Filters ──
