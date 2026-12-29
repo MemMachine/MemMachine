@@ -342,8 +342,9 @@ timestamps](https://www.elastic.co/docs/explore-analyze/query-filter/languages/e
 the same way, with a field that the caller picks.
 
 Events that are equal in both are in the order of the request's list, since the server
-gives the events of one add ids that sort in that order, as v2 does. So one line of a
-transcript that becomes several events needs no numbering of its own. A caller that
+gives the events of one add ids that sort in that order, as v2 does. So when one line
+of a transcript becomes several events, they can share its number, and only need an
+`external_id` each. A caller that
 sends no tiebreaker still keeps the order within each add. Between two adds, its events
 of the same time have a fixed but arbitrary order.
 
