@@ -14,14 +14,12 @@ from memmachine_common.api.config_spec import (
     ResourcesStatus,
     ResourceStatus,
     SemanticMemoryConfigResponse,
-    ShortTermMemoryConfigResponse,
     UpdateEpisodicMemorySpec,
     UpdateLongTermMemorySpec,
     UpdateMemoryConfigResponse,
     UpdateMemoryConfigSpec,
     UpdateResourceResponse,
     UpdateSemanticMemorySpec,
-    UpdateShortTermMemorySpec,
 )
 from memmachine_common.api.doc import RouterDoc
 
@@ -139,26 +137,8 @@ async def get_long_term_memory_config(
     return service.get_long_term_memory_config()
 
 
-@config_router.get(
-    "/memory/episodic/short_term",
-    description=RouterDoc.GET_STM_CONFIG,
-    tags=["Configuration"],
-)
-async def get_short_term_memory_config(
-    service: Annotated[ConfigService, Depends(get_config_service)],
-) -> ShortTermMemoryConfigResponse:
-    """Get current short-term memory configuration."""
-    return service.get_short_term_memory_config()
-
-
 class UpdateLongTermMemoryConfigSpec(UpdateLongTermMemorySpec):
     """Specification for updating long-term memory configuration with enabled flag."""
-
-    enabled: bool | None = None
-
-
-class UpdateShortTermMemoryConfigSpec(UpdateShortTermMemorySpec):
-    """Specification for updating short-term memory configuration with enabled flag."""
 
     enabled: bool | None = None
 
@@ -188,30 +168,6 @@ async def update_long_term_memory_config(
     except Exception as e:
         raise RestError(
             code=500, message="Failed to update long-term memory configuration", ex=e
-        ) from e
-
-
-@config_router.put(
-    "/memory/episodic/short_term",
-    description=RouterDoc.UPDATE_STM_CONFIG,
-    tags=["Configuration"],
-)
-async def update_short_term_memory_config(
-    spec: UpdateShortTermMemoryConfigSpec,
-    service: Annotated[ConfigService, Depends(get_config_service)],
-) -> UpdateMemoryConfigResponse:
-    """Update short-term memory configuration."""
-    try:
-        # Create a base spec without the enabled field
-        base_spec = UpdateShortTermMemorySpec(
-            llm_model=spec.llm_model,
-            message_capacity=spec.message_capacity,
-        )
-        message = service.update_short_term_memory_config(base_spec, spec.enabled)
-        return UpdateMemoryConfigResponse(success=True, message=message)
-    except Exception as e:
-        raise RestError(
-            code=500, message="Failed to update short-term memory configuration", ex=e
         ) from e
 
 

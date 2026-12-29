@@ -119,7 +119,7 @@
           "Configuration"
         ],
         "summary": "Get Episodic Memory Config",
-        "description": "Get episodic memory configuration.\n\n    Returns the current episodic memory configuration including both\n    long-term and short-term memory settings, and the overall enabled status.",
+        "description": "Get episodic memory configuration.\n\n    Returns the current episodic memory configuration including long-term\n    memory settings and the overall enabled status.",
         "operationId": "get_episodic_memory_config_configuration",
         "responses": {
           "200": {
@@ -139,7 +139,7 @@
           "Configuration"
         ],
         "summary": "Update Episodic Memory Config",
-        "description": "Update episodic memory configuration.\n\n    This endpoint updates the episodic memory configuration at runtime,\n    including both long-term and short-term memory settings.\n    Only the fields you supply are modified; omitted fields retain their\n    current values.\n\n    The configuration includes:\n    - long_term_memory: Long-term memory settings (embedder, reranker, vector_graph_store)\n    - short_term_memory: Short-term memory settings (llm_model, message_capacity)\n    - long_term_memory_enabled: Whether long-term memory is enabled\n    - short_term_memory_enabled: Whether short-term memory is enabled\n    - enabled: Whether episodic memory is enabled overall",
+        "description": "Update episodic memory configuration.\n\n    This endpoint updates the episodic memory configuration at runtime,\n    including long-term memory settings.\n    Only the fields you supply are modified; omitted fields retain their\n    current values.\n\n    The configuration includes:\n    - long_term_memory: Long-term memory settings (embedder, reranker, vector_graph_store)\n    - long_term_memory_enabled: Whether long-term memory is enabled\n    - enabled: Whether episodic memory is enabled overall",
         "operationId": "update_episodic_memory_config",
         "requestBody": {
           "content": {
@@ -208,68 +208,6 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/UpdateLongTermMemoryConfigSpec"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UpdateMemoryConfigResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v2/config/memory/episodic/short_term": {
-      "get": {
-        "tags": [
-          "Configuration"
-        ],
-        "summary": "Get Short Term Memory Config",
-        "description": "Get short-term memory configuration.\n\n    Returns the current short-term memory configuration including LLM model,\n    message capacity, and enabled status.",
-        "operationId": "get_short_term_memory_config_configuration",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ShortTermMemoryConfigResponse"
-                }
-              }
-            }
-          }
-        }
-      },
-      "put": {
-        "tags": [
-          "Configuration"
-        ],
-        "summary": "Update Short Term Memory Config",
-        "description": "Update short-term memory configuration.\n\n    This endpoint updates the short-term memory configuration at runtime.\n    Only the fields you supply are modified; omitted fields retain their\n    current values.\n\n    The configuration includes:\n    - llm_model: The language model to use for summarization\n    - message_capacity: Maximum message capacity in characters\n    - enabled: Whether short-term memory is enabled",
-        "operationId": "update_short_term_memory_config",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UpdateShortTermMemoryConfigSpec"
               }
             }
           },
@@ -389,7 +327,7 @@
           "Episodic Configuration"
         ],
         "summary": "Configure Episodic Memory",
-        "description": "Configure episodic memory for a project.\n\n    Allows enabling or disabling episodic memory components for a specific\n    project session. You can independently control:\n\n    - **enabled**: Master switch for all episodic memory. When disabled,\n      no episodic memories will be stored or retrieved.\n    - **long_term_memory_enabled**: Controls long-term memory storage.\n      Long-term memory provides persistent storage with summarization\n      and vector search capabilities.\n    - **short_term_memory_enabled**: Controls short-term memory storage.\n      Short-term memory maintains recent context for the current session.\n\n    Only provided (non-null) values are updated. Fields not specified\n    in the request retain their current values.\n\n    Returns 404 if the project does not exist.",
+        "description": "Configure episodic memory for a project.\n\n    Allows enabling or disabling episodic memory components for a specific\n    project session. You can independently control:\n\n    - **enabled**: Master switch for all episodic memory. When disabled,\n      no episodic memories will be stored or retrieved.\n    - **long_term_memory_enabled**: Controls long-term memory storage.\n      Long-term memory provides persistent storage and vector search\n      capabilities.\n\n    Only provided (non-null) values are updated. Fields not specified\n    in the request retain their current values.\n\n    Returns 404 if the project does not exist.",
         "operationId": "configure_episodic_memory",
         "requestBody": {
           "content": {
@@ -424,7 +362,7 @@
           "Episodic Configuration"
         ],
         "summary": "Get Episodic Memory Config",
-        "description": "Get episodic memory configuration for a project.\n\n    Returns the current episodic memory configuration for the specified\n    project, including whether episodic memory, long-term memory, and\n    short-term memory are enabled.\n\n    Returns 404 if the project does not exist.",
+        "description": "Get episodic memory configuration for a project.\n\n    Returns the current episodic memory configuration for the specified\n    project, including whether episodic memory and long-term memory are\n    enabled.\n\n    Returns 404 if the project does not exist.",
         "operationId": "get_episodic_memory_config_episodic_configuration",
         "requestBody": {
           "content": {
@@ -466,7 +404,7 @@
           "Episodic Configuration"
         ],
         "summary": "Configure Long Term Memory",
-        "description": "Configure long-term memory for a project.\n\n    Allows enabling or disabling long-term episodic memory for a specific\n    project session. Long-term memory provides persistent storage with\n    summarization and vector search capabilities.\n\n    Returns 404 if the project does not exist.",
+        "description": "Configure long-term memory for a project.\n\n    Allows enabling or disabling long-term episodic memory for a specific\n    project session. Long-term memory provides persistent storage and\n    vector search capabilities.\n\n    Returns 404 if the project does not exist.",
         "operationId": "configure_long_term_memory",
         "requestBody": {
           "content": {
@@ -520,83 +458,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/LongTermMemoryConfigEntry"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v2/memory/episodic/short_term/config": {
-      "post": {
-        "tags": [
-          "Episodic Configuration"
-        ],
-        "summary": "Configure Short Term Memory",
-        "description": "Configure short-term memory for a project.\n\n    Allows enabling or disabling short-term episodic memory for a specific\n    project session. Short-term memory maintains recent context for the\n    current session.\n\n    Returns 404 if the project does not exist.",
-        "operationId": "configure_short_term_memory",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ConfigureShortTermMemorySpec"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "Successful Response"
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v2/memory/episodic/short_term/config/get": {
-      "post": {
-        "tags": [
-          "Episodic Configuration"
-        ],
-        "summary": "Get Short Term Memory Config",
-        "description": "Get short-term memory configuration for a project.\n\n    Returns whether short-term episodic memory is enabled for the specified\n    project.\n\n    Returns 404 if the project does not exist.",
-        "operationId": "get_short_term_memory_config_episodic_configuration",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/GetShortTermMemoryConfigSpec"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ShortTermMemoryConfigEntry"
                 }
               }
             }
@@ -816,7 +677,7 @@
           "Projects"
         ],
         "summary": "Create Project",
-        "description": "Create a new project.\n\n    This endpoint creates a project under the specified organization using the\n    provided identifiers and configuration. Both `org_id` and `project_id`\n    follow the rules: no slashes; only letters, numbers, underscores,\n    hyphens, colon, and Unicode characters.\n\n    Each project acts as an isolated memory namespace. All memories (episodes)\n    inserted into a project belong exclusively to that project. Queries,\n    listings, and any background operations such as memory summarization or\n    knowledge extraction only access data within the same project. No\n    cross-project memory access is allowed.\n\n    If a project with the same ID already exists within the organization\n    with the same configuration, the request succeeds and returns the\n    existing project, with its stored description; the requested description\n    is not applied. If the existing project's configuration differs, or its\n    creation has not completed, the request fails with 409.\n\n    Returns the fully resolved project record, including configuration defaults\n    applied by the system.",
+        "description": "Create a new project.\n\n    This endpoint creates a project under the specified organization using the\n    provided identifiers and configuration. Both `org_id` and `project_id`\n    follow the rules: no slashes; only letters, numbers, underscores,\n    hyphens, colon, and Unicode characters.\n\n    Each project acts as an isolated memory namespace. All memories (episodes)\n    inserted into a project belong exclusively to that project. Queries,\n    listings, and any background operations such as knowledge extraction only\n    access data within the same project. No cross-project memory access is\n    allowed.\n\n    If a project with the same ID already exists within the organization\n    with the same configuration, the request succeeds and returns the\n    existing project, with its stored description; the requested description\n    is not applied. If the existing project's configuration differs, or its\n    creation has not completed, the request fails with 409.\n\n    Returns the fully resolved project record, including configuration defaults\n    applied by the system.",
         "operationId": "create_project",
         "requestBody": {
           "content": {
@@ -944,7 +805,7 @@
           "Projects"
         ],
         "summary": "Get Project",
-        "description": "Retrieve a project.\n\n    Returns the project identified by `org_id` and `project_id`, following\n    the same rules as project creation.\n\n    Each project acts as an isolated memory namespace. Queries and operations\n    only access memories (episodes) stored within this project. No data from\n    other projects is visible or included in any background processing, such as\n    memory summarization or knowledge extraction.\n\n    The response includes the project's description and effective configuration,\n    and whether the project is live. A project whose creation has not completed\n    is returned with `live` false, with the description and configuration its\n    creation has recorded, or empty ones if it has recorded none yet. If the\n    project does not exist, a not-found error is returned.",
+        "description": "Retrieve a project.\n\n    Returns the project identified by `org_id` and `project_id`, following\n    the same rules as project creation.\n\n    Each project acts as an isolated memory namespace. Queries and operations\n    only access memories (episodes) stored within this project. No data from\n    other projects is visible or included in any background processing, such as\n    knowledge extraction.\n\n    The response includes the project's description and effective configuration,\n    and whether the project is live. A project whose creation has not completed\n    is returned with `live` false, with the description and configuration its\n    creation has recorded, or empty ones if it has recorded none yet. If the\n    project does not exist, a not-found error is returned.",
         "operationId": "get_project",
         "requestBody": {
           "content": {
@@ -986,7 +847,7 @@
           "Projects"
         ],
         "summary": "List Projects",
-        "description": "List projects in the specified organization.\n\n    Requires `org_id` in the request body. Returns only projects belonging to\n    that organization, each with its `org_id`, `project_id`, and `live`.\n    Identifiers follow the standard rules: no slashes; only letters, numbers,\n    underscores, hyphens, colon, and Unicode characters.\n\n    Projects are isolated memory namespaces. Memories (episodes) belong\n    exclusively to their project. All project operations, including queries and\n    any background processes (e.g., memory summarization or knowledge\n    extraction), only operate within the project's own data. No cross-project\n    access is allowed.",
+        "description": "List projects in the specified organization.\n\n    Requires `org_id` in the request body. Returns only projects belonging to\n    that organization, each with its `org_id`, `project_id`, and `live`.\n    Identifiers follow the standard rules: no slashes; only letters, numbers,\n    underscores, hyphens, colon, and Unicode characters.\n\n    Projects are isolated memory namespaces. Memories (episodes) belong\n    exclusively to their project. All project operations, including queries and\n    any background processes (e.g., knowledge extraction), only operate within\n    the project's own data. No cross-project access is allowed.",
         "operationId": "list_projects",
         "requestBody": {
           "content": {
@@ -2614,18 +2475,6 @@
             ],
             "title": "Long Term Memory Enabled",
             "description": "\n    Whether long-term episodic memory is enabled."
-          },
-          "short_term_memory_enabled": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Short Term Memory Enabled",
-            "description": "\n    Whether short-term episodic memory is enabled."
           }
         },
         "type": "object",
@@ -2731,46 +2580,6 @@
         ],
         "title": "ConfigureSemanticSetSpec",
         "description": "Specification model for configuring a semantic set."
-      },
-      "ConfigureShortTermMemorySpec": {
-        "properties": {
-          "org_id": {
-            "type": "string",
-            "title": "Org Id",
-            "description": "\n    The unique identifier of the organization.\n\n    - Must not contain slashes (`/`).\n    - Must contain only letters, numbers, underscores, hyphens, colon, and Unicode\n      characters (e.g., Chinese/Japanese/Korean). No slashes or other symbols\n      are allowed.\n\n    This value determines the namespace the project belongs to.\n    ",
-            "default": "universal",
-            "examples": [
-              "MemVerge",
-              "AI_Labs"
-            ]
-          },
-          "project_id": {
-            "type": "string",
-            "title": "Project Id",
-            "description": "\n    The identifier of the project.\n\n    - Must be unique within the organization.\n    - Must not contain slashes (`/`).\n    - Must contain only letters, numbers, underscores, hyphens, colon, and Unicode\n      characters (e.g., Chinese/Japanese/Korean). No slashes or other symbols\n      are allowed.\n\n    This ID is used in API paths and resource locations.\n    ",
-            "default": "universal",
-            "examples": [
-              "memmachine",
-              "research123",
-              "qa_pipeline"
-            ]
-          },
-          "enabled": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Enabled",
-            "description": "\n    Whether short-term episodic memory is enabled."
-          }
-        },
-        "type": "object",
-        "title": "ConfigureShortTermMemorySpec",
-        "description": "Specification model for configuring short-term memory for a session."
       },
       "ContentType": {
         "type": "string",
@@ -3481,14 +3290,14 @@
           "short_term_memory_enabled": {
             "type": "boolean",
             "title": "Short Term Memory Enabled",
-            "description": "\n    Whether short-term episodic memory is enabled."
+            "description": "\n    Always false. Present for clients that require the field in a response.",
+            "default": false
           }
         },
         "type": "object",
         "required": [
           "enabled",
-          "long_term_memory_enabled",
-          "short_term_memory_enabled"
+          "long_term_memory_enabled"
         ],
         "title": "EpisodicMemoryConfigEntry",
         "description": "Response model for episodic memory configuration."
@@ -3498,10 +3307,6 @@
           "long_term_memory": {
             "$ref": "#/components/schemas/LongTermMemoryConfigResponse",
             "description": "\n    Current long-term memory configuration."
-          },
-          "short_term_memory": {
-            "$ref": "#/components/schemas/ShortTermMemoryConfigResponse",
-            "description": "\n    Current short-term memory configuration."
           },
           "enabled": {
             "type": "boolean",
@@ -3540,13 +3345,12 @@
           },
           "short_term_memory": {
             "$ref": "#/components/schemas/EpisodicSearchShortTermMemory",
-            "description": "Short-term episodic search results."
+            "description": "Always empty. Present for clients that require the field in a response."
           }
         },
         "type": "object",
         "required": [
-          "long_term_memory",
-          "short_term_memory"
+          "long_term_memory"
         ],
         "title": "EpisodicSearchResult",
         "description": "Episodic payload returned by `/memories/search`."
@@ -3559,7 +3363,7 @@
             },
             "type": "array",
             "title": "Episodes",
-            "description": "Matched short-term episodic entries."
+            "description": "Always empty."
           },
           "episode_summary": {
             "items": {
@@ -3567,16 +3371,12 @@
             },
             "type": "array",
             "title": "Episode Summary",
-            "description": "Summaries of matched short-term episodes."
+            "description": "Always empty."
           }
         },
         "type": "object",
-        "required": [
-          "episodes",
-          "episode_summary"
-        ],
         "title": "EpisodicSearchShortTermMemory",
-        "description": "Short-term episodic memory search results."
+        "description": "Empty search results, for clients that require the short-term fields."
       },
       "GetConfigResponse": {
         "properties": {
@@ -3586,7 +3386,7 @@
           },
           "episodic_memory": {
             "$ref": "#/components/schemas/EpisodicMemoryConfigResponse",
-            "description": "\n    Current episodic memory configuration including both long-term and short-term memory."
+            "description": "\n    Current episodic memory configuration."
           },
           "semantic_memory": {
             "$ref": "#/components/schemas/SemanticMemoryConfigResponse",
@@ -3892,34 +3692,6 @@
         ],
         "title": "GetSemanticSetIdSpec",
         "description": "Specification model for getting a semantic set ID."
-      },
-      "GetShortTermMemoryConfigSpec": {
-        "properties": {
-          "org_id": {
-            "type": "string",
-            "title": "Org Id",
-            "description": "\n    The unique identifier of the organization.\n\n    - Must not contain slashes (`/`).\n    - Must contain only letters, numbers, underscores, hyphens, colon, and Unicode\n      characters (e.g., Chinese/Japanese/Korean). No slashes or other symbols\n      are allowed.\n\n    This value determines the namespace the project belongs to.\n    ",
-            "default": "universal",
-            "examples": [
-              "MemVerge",
-              "AI_Labs"
-            ]
-          },
-          "project_id": {
-            "type": "string",
-            "title": "Project Id",
-            "description": "\n    The identifier of the project.\n\n    - Must be unique within the organization.\n    - Must not contain slashes (`/`).\n    - Must contain only letters, numbers, underscores, hyphens, colon, and Unicode\n      characters (e.g., Chinese/Japanese/Korean). No slashes or other symbols\n      are allowed.\n\n    This ID is used in API paths and resource locations.\n    ",
-            "default": "universal",
-            "examples": [
-              "memmachine",
-              "research123",
-              "qa_pipeline"
-            ]
-          }
-        },
-        "type": "object",
-        "title": "GetShortTermMemoryConfigSpec",
-        "description": "Specification model for getting short-term memory configuration."
       },
       "HTTPValidationError": {
         "properties": {
@@ -5218,58 +4990,6 @@
         "title": "SemanticSetTypeEntry",
         "description": "A semantic set type entry."
       },
-      "ShortTermMemoryConfigEntry": {
-        "properties": {
-          "enabled": {
-            "type": "boolean",
-            "title": "Enabled",
-            "description": "\n    Whether short-term episodic memory is enabled."
-          }
-        },
-        "type": "object",
-        "required": [
-          "enabled"
-        ],
-        "title": "ShortTermMemoryConfigEntry",
-        "description": "Response model for short-term memory configuration."
-      },
-      "ShortTermMemoryConfigResponse": {
-        "properties": {
-          "llm_model": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Llm Model",
-            "description": "\n    ID of the language model used for short-term memory summarization."
-          },
-          "message_capacity": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Message Capacity",
-            "description": "\n    Maximum message capacity for short-term memory, in characters."
-          },
-          "enabled": {
-            "type": "boolean",
-            "title": "Enabled",
-            "description": "\n    Whether short-term memory is enabled.",
-            "default": true
-          }
-        },
-        "type": "object",
-        "title": "ShortTermMemoryConfigResponse",
-        "description": "Response model for short-term memory configuration."
-      },
       "UpdateEpisodicMemorySpec": {
         "properties": {
           "long_term_memory": {
@@ -5283,17 +5003,6 @@
             ],
             "description": "\n    Partial update for long-term memory settings. Only supplied fields\n    are updated; omitted fields remain unchanged."
           },
-          "short_term_memory": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/UpdateShortTermMemorySpec"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "\n    Partial update for short-term memory settings. Only supplied fields\n    are updated; omitted fields remain unchanged."
-          },
           "long_term_memory_enabled": {
             "anyOf": [
               {
@@ -5305,18 +5014,6 @@
             ],
             "title": "Long Term Memory Enabled",
             "description": "\n    Whether long-term episodic memory is enabled."
-          },
-          "short_term_memory_enabled": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Short Term Memory Enabled",
-            "description": "\n    Whether short-term episodic memory is enabled."
           },
           "enabled": {
             "anyOf": [
@@ -5822,81 +5519,6 @@
         "type": "object",
         "title": "UpdateSemanticMemorySpec",
         "description": "Partial update for semantic memory configuration."
-      },
-      "UpdateShortTermMemoryConfigSpec": {
-        "properties": {
-          "llm_model": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Llm Model",
-            "description": "\n    The ID of the language model to use for short-term memory summarization.\n    Must reference a language model configured in the resources section."
-          },
-          "message_capacity": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "exclusiveMinimum": 0.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Message Capacity",
-            "description": "\n    The maximum message capacity for short-term memory, in characters.\n    When exceeded, older messages are summarized."
-          },
-          "enabled": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Enabled"
-          }
-        },
-        "type": "object",
-        "title": "UpdateShortTermMemoryConfigSpec",
-        "description": "Specification for updating short-term memory configuration with enabled flag."
-      },
-      "UpdateShortTermMemorySpec": {
-        "properties": {
-          "llm_model": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Llm Model",
-            "description": "\n    The ID of the language model to use for short-term memory summarization.\n    Must reference a language model configured in the resources section."
-          },
-          "message_capacity": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "exclusiveMinimum": 0.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Message Capacity",
-            "description": "\n    The maximum message capacity for short-term memory, in characters.\n    When exceeded, older messages are summarized."
-          }
-        },
-        "type": "object",
-        "title": "UpdateShortTermMemorySpec",
-        "description": "Partial update for short-term memory configuration."
       },
       "ValidationError": {
         "properties": {
