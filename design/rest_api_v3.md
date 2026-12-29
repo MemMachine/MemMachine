@@ -311,8 +311,16 @@ So the store and its indexes stay as they are, whatever length the string has.
 In the API, an `id` is a string that a caller doesn't interpret, so that its form can
 change.
 
-**Order at the same time.** Events with the same timestamp keep the order in which they
-were added. #1909 orders them by the caller's UUIDs, which no longer reach the memories.
+**Order at the same time.** Events of one add that have the same timestamp keep the
+order in which the request lists them. Between two adds, the order of such events is
+fixed but arbitrary. A caller has nothing to fill in, since the server gives the events
+of a request ids that sort in the order of its list, and every memory orders by the
+time and then by the id. #1909 sorts by the caller's UUIDs instead, which no longer
+reach the memories. v2 already makes sorted ids for each add.
+
+There is no sequence number. It would only mean something between events of the same
+time, but would look like the order of everything, and every caller would have to
+produce it.
 
 **Deleting.** When a deletion answers, no read returns the event. Each memory
 then removes what it derived from the event alone. Semantic memory doesn't do
@@ -363,9 +371,8 @@ ingots only by an id that the store makes. The event routes also need to:
    own design decides this. The alternative is a consumer that keeps ids and times,
    whose list would lag behind the adds.
 
-5. **Give incarnation UUIDs that sort in the order of the adds,** or hand the number of
-   the add to the consumers. Otherwise events with the same timestamp get an arbitrary
-   order.
+5. **Give the ingots of one add incarnation UUIDs that sort in the order of its list.**
+   It makes as many UUIDs as it needs, sorts them, and hands them out in turn.
 
 **Met outside the store, or possible later.** Each row says whether it would
 change what the store keeps, since that is what is hard to add afterward:
