@@ -1,7 +1,7 @@
 # REST API v3: raw events in, one mounted API for each memory
 
-**Status: proposal.** Nothing here is implemented. One [question is
-open](#open-question).
+**Status: proposal.** Nothing here is implemented. [Open
+questions](#open-questions) lists what is undecided.
 
 A caller gives MemMachine *events*, the raw record of what happened, and each
 memory derives data of its own from them. The v2 API presents both as
@@ -255,22 +255,6 @@ An event's fields are the event model's (#1909). As an example of an add:
 }
 ```
 
-**One event for each record of the source.** An event can have several blocks, and a
-block that isn't ordinary content says what it is in its `act`. So a model's response
-that a harness stores as one record stays one event:
-
-```json
-"blocks": [
-  {"kind": "text", "text": "I should look at the change first.",
-   "act": {"kind": "reasoning"}},
-  {"kind": "json", "json": {"command": "gh pr diff 2125"},
-   "act": {"kind": "tool_call", "call_id": "c_41", "name": "run_command"}}
-]
-```
-
-An integration copies the record's id, time, and place, and has nothing to split or
-make up. A source that records a time for each part gives an event for each.
-
 **Two times.** The caller gives `timestamp`, when the event happened. A read also
 answers with `received_at`, when the server stored it, which helps to explain a late or
 imported event. The second isn't called `created_at`. In most APIs that is when the
@@ -435,7 +419,7 @@ Both are read-only. Episodic memory has no other routes: its content comes from
 events, and is deleted by deleting them.
 
 **Search** takes a `query` string, a `limit`, and optional filters: `since`,
-`until`, `stream_ids`, `source_ids`, `acts`, and a `filter` on properties. A hit
+`until`, `stream_ids`, `source_ids`, `block_kinds`, and a `filter` on properties. A hit
 is a segment: its id, its event's two ids, and the event's timestamp, stream, source,
 context, matching block, and properties.
 
@@ -801,9 +785,11 @@ From step 5 until step 9, both versions are served. They don't share data,
 because the data model changes too much: a v2 project isn't visible as a v3
 partition, and a client moves by adding its events to a new partition.
 
-## Open question
+## Open questions
 
-**What is a partition called in public?** (#1812) Not "project", which is what v2 calls
+### What is a partition called in public?
+
+(#1812) Not "project", which is what v2 calls
 it: one user's memory spans projects, and a project can be short. Nor "user" or
 "tenant": a group can have one too, and one customer can have many.
 
@@ -817,3 +803,16 @@ it: one user's memory spans projects, and a project can be short. Nor "user" or
 
 The proposal is to keep "partition", and to say in the first sentence about it that
 nothing is shared or searched across two of them.
+
+### Can an event hold several acts?
+
+(#1909) An *act* says that content is reasoning, a tool call, a tool's result, or text
+that a harness inserted. Some harnesses store a model's whole response as one record,
+with reasoning, text, and calls in it.
+
+- **One act for each event,** in its context, as #1909 has it. Such a record is split
+  into events, and the integration has to make an `external_id` for each part.
+- **An act on each block.** The record stays one event, with its own id. A tool result
+  of several blocks repeats its act on each.
+
+The answer also decides whether a search filters by act or by `block_kinds`.
