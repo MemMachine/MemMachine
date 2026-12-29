@@ -3286,12 +3286,6 @@
             "type": "boolean",
             "title": "Long Term Memory Enabled",
             "description": "\n    Whether long-term episodic memory is enabled."
-          },
-          "short_term_memory_enabled": {
-            "type": "boolean",
-            "title": "Short Term Memory Enabled",
-            "description": "\n    Always false. Present for clients that require the field in a response.",
-            "default": false
           }
         },
         "type": "object",
@@ -3342,10 +3336,6 @@
           "long_term_memory": {
             "$ref": "#/components/schemas/EpisodicSearchLongTermMemory",
             "description": "Long-term episodic search results."
-          },
-          "short_term_memory": {
-            "$ref": "#/components/schemas/EpisodicSearchShortTermMemory",
-            "description": "Always empty. Present for clients that require the field in a response."
           }
         },
         "type": "object",
@@ -3354,29 +3344,6 @@
         ],
         "title": "EpisodicSearchResult",
         "description": "Episodic payload returned by `/memories/search`."
-      },
-      "EpisodicSearchShortTermMemory": {
-        "properties": {
-          "episodes": {
-            "items": {
-              "$ref": "#/components/schemas/EpisodeResponse"
-            },
-            "type": "array",
-            "title": "Episodes",
-            "description": "Always empty."
-          },
-          "episode_summary": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Episode Summary",
-            "description": "Always empty."
-          }
-        },
-        "type": "object",
-        "title": "EpisodicSearchShortTermMemory",
-        "description": "Empty search results, for clients that require the short-term fields."
       },
       "GetConfigResponse": {
         "properties": {

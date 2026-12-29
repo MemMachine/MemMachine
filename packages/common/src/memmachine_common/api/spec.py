@@ -897,19 +897,6 @@ class SearchResult(BaseModel):
     ]
 
 
-class EpisodicSearchShortTermMemory(BaseModel):
-    """Empty search results, for clients that require the short-term fields."""
-
-    episodes: Annotated[
-        list[EpisodeResponse],
-        Field(default_factory=list, description=SpecDoc.EPISODIC_SHORT_EPISODES),
-    ]
-    episode_summary: Annotated[
-        list[str],
-        Field(default_factory=list, description=SpecDoc.EPISODIC_SHORT_SUMMARY),
-    ]
-
-
 class EpisodicSearchLongTermMemory(BaseModel):
     """Long-term episodic memory search results."""
 
@@ -925,13 +912,6 @@ class EpisodicSearchResult(BaseModel):
     long_term_memory: Annotated[
         EpisodicSearchLongTermMemory,
         Field(..., description=SpecDoc.EPISODIC_LONG_TERM),
-    ]
-    short_term_memory: Annotated[
-        EpisodicSearchShortTermMemory,
-        Field(
-            default_factory=EpisodicSearchShortTermMemory,
-            description=SpecDoc.EPISODIC_SHORT_TERM,
-        ),
     ]
 
 
@@ -1590,13 +1570,6 @@ class EpisodicMemoryConfigEntry(BaseModel):
         Field(
             ...,
             description=SpecDoc.EPISODIC_LTM_ENABLED,
-        ),
-    ]
-    short_term_memory_enabled: Annotated[
-        bool,
-        Field(
-            default=False,
-            description=SpecDoc.EPISODIC_STM_ENABLED,
         ),
     ]
 

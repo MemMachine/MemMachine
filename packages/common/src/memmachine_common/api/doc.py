@@ -147,17 +147,9 @@ class SpecDoc:
 
     FEATURE_LOAD_CITATIONS = "Whether to load referenced episode IDs."
 
-    EPISODIC_SHORT_EPISODES = "Always empty."
-
-    EPISODIC_SHORT_SUMMARY = "Always empty."
-
     EPISODIC_LONG_EPISODES = "Matched long-term episodic entries."
 
     EPISODIC_LONG_TERM = "Long-term episodic search results."
-
-    EPISODIC_SHORT_TERM = (
-        "Always empty. Present for clients that require the field in a response."
-    )
 
     SEARCH_EPISODIC_MEMORY = "Episodic memory search results."
 
@@ -467,9 +459,6 @@ class SpecDoc:
 
     EPISODIC_LTM_ENABLED = """
     Whether long-term episodic memory is enabled."""
-
-    EPISODIC_STM_ENABLED = """
-    Always false. Present for clients that require the field in a response."""
 
     EPISODIC_ENABLED = """
     Whether episodic memory as a whole is enabled."""
