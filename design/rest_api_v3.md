@@ -53,20 +53,18 @@ References are to `main` at `520308d0c`.
   ([#2135](https://github.com/MemMachine/MemMachine/issues/2135)). When the memory
   layer raises an invalid-argument error, 1 of the 34 `POST` routes answers 422, and
   33 answer 500.
+- **Routes accept a scope that they don't use.** 15 of the 37 routes outside
+  `/config`, all of them semantic memory's, take `org_id` and `project_id` and act on
+  another id alone. A caller believes that the project limits the request, while one
+  project can delete another's features ([#1921](https://github.com/MemMachine/MemMachine/issues/1921)).
+- **A search can create a project** ([#1576](https://github.com/MemMachine/MemMachine/issues/1576)), so
+  a misspelled name is never reported.
 - **Reads are `POST` requests** with the scope in the body, so proxies, access
   logs, and gateways can't tell a read from a write or one scope from another.
 
-Some faults of v2 are not the interface's, and a new API alone wouldn't fix them:
-
-- **An add can reach one store and not another**
-  ([#1738](https://github.com/MemMachine/MemMachine/issues/1738)). The ingot store
-  fixes this, by making one durable write from which every memory then works.
-- **A handler can ignore its scope.** 15 of the 37 routes outside `/config` accept a
-  project and don't use it, so one project can delete another's features
-  ([#1921](https://github.com/MemMachine/MemMachine/issues/1921)). Resolving the scope
-  in one place, before any component runs, prevents this.
-- **A search can create a project**
-  ([#1576](https://github.com/MemMachine/MemMachine/issues/1576)).
+One fault of v2 is not the interface's, and a new API alone wouldn't fix it: an add
+can reach one store and not another ([#1738](https://github.com/MemMachine/MemMachine/issues/1738)). The ingot
+store fixes this, by making one durable write from which every memory then works.
 
 ## Principles
 
@@ -76,7 +74,8 @@ Some faults of v2 are not the interface's, and a new API alone wouldn't fix them
    component's code runs.
 3. **Each component owns everything under its path.** No route serves two
    components.
-4. **Only an explicit request creates anything.**
+4. **A route does what it says, and takes only what it uses.** Only an explicit
+   request creates anything.
 5. **A request that is safe to send again says so**, and adding events is one.
 
 ## Words
@@ -86,7 +85,8 @@ Some faults of v2 are not the interface's, and a new API alone wouldn't fix them
   placeholder, taken from the [partition registry](partition_registry.md):
   [#1812](https://github.com/MemMachine/MemMachine/issues/1812) decides the public
   one.
-- **Conversation:** one chat, or one run of a coding agent. A partition holds many.
+- **Stream:** events that belong together and follow one another, such as a chat, a
+  run of a coding agent, or the commits of a repository. A partition holds many.
 - **Event:** one thing that happened, as the caller recorded it. It replaces the
   episode.
 - **Component:** a part of the server that is mounted under a partition. The
@@ -105,12 +105,18 @@ of it. Semantic memory treats it as a part of an organization, and keeps a user'
 profile outside of it. Each reading suits another scope, so none of them works well
 together with the others.
 
+Partitions are fully isolated: nothing searches two of them at once, and dividing one
+means adding its events again elsewhere. So a partition should be as wide as what is
+remembered together, and properties narrow a search within it. A project is usually
+too narrow. It can be as short as one pull request, and little is worth remembering
+in a scope that ends so soon.
+
 With one scope that means one memory, each thing has one place:
 
 | | Where it goes |
 |---|---|
 | A user, or a group that shares a memory | The partition |
-| A conversation | The event's `conversation_id` |
+| A chat, an agent's run, or a repository's commits | The event's `stream_id` |
 | A project, a repository, or a channel | A property of the event |
 | Who said something | The event's source and author |
 
@@ -193,14 +199,31 @@ Three rules hold for every route:
 
 | Method and path | Effect | Success |
 |---|---|---|
-| `POST /partitions` | Create, with a `name` and an optional `description` | 201 |
-| `GET /partitions` | List by name, in pages, with an optional `prefix` | 200 |
+| `POST /partitions` | Create, with a `name` and an optional `description` | 202 |
+| `GET /partitions` | List by name, in pages, with an optional `prefix` and `state` | 200 |
 | `GET /partitions/{partition}` | Read | 200 |
 | `PATCH /partitions/{partition}` | Change the `description` | 200 |
 | `DELETE /partitions/{partition}` | Delete it with everything in it | 204 |
 
-Creating a name that is taken answers 409. After a deletion answers, no request
-can reach the partition's data, and its purge continues in the background. A
+**Creating.** The request stores the partition and answers. Its storage is then made in
+the background and retried until it is done, whatever process stops. A partition's
+`state` is `creating` or `ready`, and the client libraries wait for `ready` unless
+told not to. Until then, a request to its data answers 409 `partition_creating`, which
+says that trying again will help. It isn't a 503, since the server works and only this
+partition isn't ready.
+
+There is no cancellation. Whoever doesn't want a partition that is being created
+deletes it, as any other. v2 creates within the request, and cancels when that fails.
+If the cancellation fails too, or the process stops, the partition stays pending and
+nothing finishes it. Two things kept v2 from creating in the background: an add or a
+search could create a project and needed it at once, and the project's settings were
+known only to the request. v3 has neither.
+
+**Listing** is for whatever is built on top, such as a dashboard. With
+`state=creating` and each partition's `created_at`, it finds those that are stuck.
+
+**Names.** Creating a name that is taken answers 409. After a deletion answers, no
+request can reach the partition's data, and its purge continues in the background. A
 partition created again under the name is a new one.
 
 A name can't contain `/`. The server registers a v2 project under
@@ -215,6 +238,7 @@ A name can't contain `/`. The server registers a v2 project under
 | `GET .../events/{event_id}` | Read one, with its processing status | 200 |
 | `DELETE .../events/{event_id}` | Delete one | 204 |
 | `POST .../events/delete` | Delete a batch, by id | 204 |
+| `GET .../citations/{citation_id}` | Read the event that was cited | 200 |
 
 There is no update. Deleting an event and adding it again does the same, and keeps
 the logic simple for the store and for every memory, which then only ever see an
@@ -228,7 +252,7 @@ An event's fields are the event model's (#1909). As an example:
     {
       "id": "0193f0a2-7c1e-7d44-9a53-0d6f3a1f5b11",
       "timestamp": "2026-12-28T14:35:27-08:00",
-      "conversation_id": "7d1f0c52-3c0e-4c55-9a55-1f3b8a0f6c21",
+      "stream_id": "7d1f0c52-3c0e-4c55-9a55-1f3b8a0f6c21",
       "source_id": "u_8f3a",
       "context": {"author": {"name": "Caroline"}},
       "blocks": [{"kind": "text", "text": "I joined a support group."}],
@@ -237,6 +261,9 @@ An event's fields are the event model's (#1909). As an example:
   ]
 }
 ```
+
+A time without an offset from UTC is refused, since nobody can tell afterward which
+moment it meant.
 
 Property values keep their types: strings, numbers, and booleans
 ([#2068](https://github.com/MemMachine/MemMachine/issues/2068)). Their keys follow the [property key rule](property_keys.md).
@@ -256,21 +283,24 @@ required: if the server made one when it is missing, a caller could store
 duplicates on a retry and not notice. The client libraries make ids for callers
 that have none.
 
-**Which id a caller sees.** Only the event's own `id`. It never changes, so a caller
-can record it. Inside the server, the ingot store gives each accepted event an
-*incarnation* id, and consumers use only that. If an event is deleted and another one
-is added under the same id, nothing that a memory derived from the first is taken for
-the second. When a memory cites an event, it stores the incarnation, and the server
-turns it into the event's `id` when it answers. A citation of an event that is gone
-is left out, and never points at its successor.
+**Two ids, for two uses.** An event has:
 
-One case is left to the caller. If it recorded an `id` itself, then deleted the event
-and used the `id` for something else, its record names the new event. So an `id`
-should be used again only for the same event, such as a corrected version of a
-message.
+- **`id`, which the caller chooses,** to add it once and to delete it. The caller may
+  use it again after deleting the event, for anything.
+- **`citation_id`, which the server makes,** to refer to it. It names one event as it
+  was added, is never used again, and never changes. An add answers with it, and so
+  does every search hit.
 
-A segment's id is made from the incarnation. An old one that an agent still has in
-its transcript finds either the same text or nothing.
+Whoever stores a reference to an event stores its `citation_id`. The route for
+citations answers with exactly the event that was cited, or with 404 if it is gone,
+and never with another one that took its `id`. If hits gave only the caller's `id`, a
+stored citation could later name an event that it never meant, and nothing would show
+it. Asking callers not to use an `id` again would be a rule that is easily broken
+unnoticed, and enforcing it would mean remembering every deleted `id` forever.
+
+Inside the server, the `citation_id` is the ingot's *incarnation*, and consumers use
+only that. A segment's id is made from it, so an old one that an agent still has in
+its transcript finds the same text or nothing.
 
 **Deleting.** When a deletion answers, no read returns the event. Each memory
 then removes what it derived from the event alone. Semantic memory doesn't do
@@ -286,7 +316,7 @@ semantic memory does for features.
   only at the end, so a caller can page to the end and later continue from there.
 - **By time:** `since` and `until` list events in the order in which they happened.
 - **By what they say:** search a memory. Each of episodic memory's hits has its
-  event's id.
+  event's `id` and `citation_id`.
 
 **Processing status.** Reading an event says how far each memory that consumes
 events has got with it:
@@ -350,13 +380,19 @@ events, and is deleted by deleting them.
 
 **Search** takes a `query` string, a `limit`, and optional filters: `since`,
 `until`, `source_ids`, `block_kinds`, and a `filter` on properties. A hit is a
-segment: its id, its event's id, and the event's timestamp, source, context,
+segment: its id, its event's two ids, and the event's timestamp, source, context,
 matching block, and properties.
 
 **Expand** takes a `segment_id`, a `direction` (`around`, `earlier`, or
 `later`), a `limit`, and the same filters. It returns segments in timeline
 order, and the ids to continue from in each direction. An id is absent where the
-timeline ends. An expansion stays within the conversation of its segment.
+timeline ends. An expansion stays within the stream of its segment.
+
+**Time zone.** A memory that reads times in a query or writes them as text needs to
+know the caller's zone, for example for "yesterday evening". Each such route takes an
+optional `time_zone`, an IANA name such as `America/Los_Angeles`, under the same name
+in every memory. Without it, times are written with the offset that their events
+have. Over MCP, whoever configures the agent sets it, and not the model.
 
 Choices, each from use of a coding agent's memory built on event memory:
 
@@ -489,7 +525,7 @@ A client matches on `code`. The codes are a closed set in the OpenAPI document.
 | Status | Meaning for the client | Example codes |
 |---|---|---|
 | 404 | The thing in the path doesn't exist | `partition_not_found`, `event_not_found` |
-| 409 | The request conflicts with what is stored | `partition_exists`, `event_conflict` |
+| 409 | The request conflicts with the present state | `partition_exists`, `partition_creating`, `event_conflict` |
 | 413 | Split the request | `request_too_large` |
 | 422 | Correct the request | `invalid_request` |
 | 503 | Try again later | `store_unavailable`, `provider_unavailable` |
@@ -541,6 +577,18 @@ application or a platform above it knows its organizations already, and can keep
 list of the partitions that belong to each. That is cheap, and lets it decide what an
 organization means.
 
+If the server ever needs such a level, for permissions or billing, it has to be a
+resource with its own identity, and not a part of a partition's name:
+
+- **Rights and bills need something to belong to.** With only a name, there is nowhere
+  to store a limit, a member, or an owner.
+- **A name is not an identity.** If an organization is deleted and another one takes
+  its name, it would take over the rights and the partitions of the first.
+- **Changing it must not mean renaming.** Moving a partition to another organization,
+  or renaming the organization, would change the names that every client uses.
+- **A mistake must be refused.** A misspelled part of a name is just another name, and
+  creates another organization.
+
 The two things that v2's organization does have other places:
 
 - **Listing projects** is done by a prefix of the partition's name.
@@ -553,6 +601,23 @@ for each, because each call needs the result of the one before. The model is giv
 only a message's text, without its author, so one set mixes what many people said
 about themselves.
 
+## Setting up a server
+
+**The deployment's configuration lists the components, and what is listed is mounted.**
+There is no separate switch that turns a memory on or off. v2 has one, so a memory can
+be configured, hold data, and be off at the same time, and each place that deletes or
+reads has to decide what that means.
+
+- **A component that isn't listed has no routes,** so a request to it answers 404. No
+  other component has to know whether it is there.
+- **An add doesn't name components.** Every component that consumes events gets every
+  event.
+- **A memory that is added later** starts from the first event and catches up.
+- **Removing a memory is two decisions.** Taking it off the list stops serving it. Its
+  data and its place as a consumer remain, so that a mistake in a file destroys
+  nothing. An operator's command then deletes both. The server says at startup that a
+  consumer is registered but not listed, since its work piles up until then.
+
 ## Settings for a partition
 
 The first version has none. The deployment's configuration decides which memories
@@ -563,7 +628,8 @@ application that needs another uses MemMachine as a library.
 The reranker is the deployment's too. v2 lets each project choose one at creation and
 never change it, so a project can be left naming one that is gone
 ([#2071](https://github.com/MemMachine/MemMachine/issues/2071)). It affects no stored
-data, so making it a partition's setting later costs nothing.
+data, so it can become a partition's setting, or a parameter of a search, without
+changing any data or breaking a client.
 
 If a component needs a setting for each partition, the mount already says where it
 goes:
@@ -578,21 +644,18 @@ goes:
 - **Afterward,** the component's own routes would change the settings that can
   change. One that shapes stored data can't.
 
-### Choosing models, and bringing keys
+### Customers' own models, keys, and databases
 
-A hosted deployment may want its customers to choose models, or to supply their own
-keys. That isn't part of the first version, and removing `/config` doesn't prevent
-it. Three things are separate:
+These aren't settings of a partition. A customer who needs their own gets a deployment
+of their own, which a hosted service could create for them. That is a feature for
+later, and needs nothing from this API.
 
-- **Which models exist** is the deployment's configuration.
-- **Which model a partition uses** is a setting of the component that uses it, and
-  names one of those models. A language model can change at any time. An embedder
-  is fixed at creation: vectors of two models can't be compared, so a change means
-  deriving them all again from the events.
-- **Whose key pays** doesn't affect stored data. Processing runs after the add has
-  answered, so a key can't come with a request. It has to be found from the
-  partition whenever a job runs.
+Mixing them within one deployment makes little sense. Vectors of two embedders can't
+be compared, and can differ in length, so a customer's own embedder needs vector
+storage of its own. Joining a customer's database with the deployment's would make
+each request, and each deletion, depend on both.
 
+## Alternatives considered
 ## Alternatives considered
 
 - **One search route, with the memory types as a parameter and a dictionary of
@@ -629,7 +692,7 @@ Each step is a pull request or a short stack, and leaves the server working.
    clients that use them.
 3. The event model (#1909), and the ingot store (#2025) with the four reads above.
 4. The mount: a component's registration, partition resolution, errors, paging,
-   and the partition routes.
+   and the partition routes with creation in the background.
 5. The event routes, with episodic memory as the first consumer
    ([#2041](https://github.com/MemMachine/MemMachine/pull/2041)).
 6. Episodic memory's `search` and `expand`, and the MCP tools for them.
@@ -644,17 +707,20 @@ partition, and a client moves by adding its events to a new partition.
 
 ## Open questions
 
-1. **What is a partition called in public?** (#1812) "Project" is what callers know
-   from v2, but it is wrong for one user's memory, which spans projects. "Partition"
+1. **What is a partition called in public?** (#1812) Not "project", which is what v2
+   calls it: one user's memory spans projects, and a project can be short. "Partition"
    is the word the code uses, where it also names the parts that a memory divides its
    own storage into.
-2. **Is a conversation a field of the event?** (#1909,
-   [#1715](https://github.com/MemMachine/MemMachine/pull/1715)) This document says
-   yes, and that it is required: expansion needs it, a property would get a different
-   name from each caller, and a missing one would mix conversations unnoticed. How
-   event memory stores it, in a column as in #1715 or as a property, isn't part of
-   the API and can change later.
+2. **What is a stream called, and must every event have one?** (#1909,
+   [#1715](https://github.com/MemMachine/MemMachine/pull/1715)) It is a field and not
+   a property, since the server uses it, and each caller would otherwise pick its own
+   name. "Session" is what the code calls a partition today, and "thread" and
+   "conversation" fit only messages. This document requires it, because a missing one
+   would mix streams unnoticed. How event memory stores it isn't part of the API.
 3. **Are search hits ordered by rank or by time?** Rank serves a caller choosing
    what to expand. Time serves a caller that gives the hits to a model as they
    are.
 4. **What form does `filter` take?** A JSON tree, as in #1579, or v2's string.
+5. **Can events be added while a partition is `creating`?** Only the ingot store has to
+   be ready for that, and the memories could catch up. It would save callers the wait,
+   but the ingot store's part would then have to be made within the request.
