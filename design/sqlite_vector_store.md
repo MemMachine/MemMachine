@@ -148,3 +148,10 @@ started.
 The lock belongs to the store, and every handle on a partition uses the same
 one. Each call of `get_partition` makes a new handle, so a lock that belonged
 to a handle would not hold off the `upsert`s and `delete`s of another.
+
+### Alternative: hold the engine lock for longer
+
+An `upsert` or a `delete` could hold the write side of the engine lock from
+before its transaction, instead of a second lock. It was not chosen because
+searches would then wait for the whole transaction, and a `query` should not
+have to wait for an `upsert` or a `delete` to finish its work in SQLite.
