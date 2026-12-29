@@ -321,25 +321,25 @@ store and its indexes stay as they are, whatever length the string has.
 In the API, an `id` is a string that a caller doesn't interpret, so that its form can
 change.
 
-**Order at the same time.** Events with the same timestamp are in the order in which the
-server accepted them: first by add, and then by the place in the request's list. So a
-caller that sends a stream's events in order, and waits for each add before the next,
-always reads them back in that order. Adds sent at the same time have no order that
-the server could know.
+**Order at the same time.** A memory orders a stream by the time of its events, and
+events with the same time by the order in which the server accepted them: first by
+add, and then by the place in the request's list.
 
-The time comes first because events can arrive late or be imported, and a memory has
-to read them back as they happened. Logs and queues, such as Kafka and Redis Streams,
-differ: they order everything by arrival, and a timestamp changes nothing. Listing a
-partition's events in the order of acceptance gives the same here. For the tie alone,
-the closest precedent is Grafana Loki, which sorts log lines by time and [has an
-option](https://grafana.com/docs/loki/latest/configure/) that keeps lines of the same
-time in the order received. What the logs show is why arrival is a good tie-breaker:
-the server knows it for certain, while clocks can be too coarse, wrong, or set back.
+Such ties are common in the transcripts of coding agents, and their order can matter.
+The reasoning and the text of one response can carry the same time, and so can a
+message and the tool call that follows it. Only the source knows which came first, and
+a caller that reads a transcript from start to end passes that order on without doing
+anything for it.
+
+The rule has two limits. Adds that run at the same time can swap events with the same
+time. And an event that is deleted and added again moves behind the others of its
+time, unless these are added again too. Neither moves an event past one of another
+time. If that turns out not to be enough, an optional field for the caller's own order
+can be added without breaking a client.
 
 The ingot store already numbers what a partition accepts. That number breaks the tie,
-and stays inside the server. A caller neither gives nor sees it, since it would look
-like the order of everything, while the time comes first. #1909 sorts by the caller's
-UUIDs instead, which no longer reach the memories.
+and stays inside the server, since it would look like the order of everything. #1909
+sorts by the caller's UUIDs instead, which no longer reach the memories.
 
 **Deleting.** When a deletion answers, no read returns the event. Each memory
 then removes what it derived from the event alone. Semantic memory doesn't do
