@@ -322,6 +322,13 @@ store and its indexes stay as they are, whatever length the string has.
 In the API, an `id` is a string that a caller doesn't interpret, so that its form can
 change.
 
+**Streams have no route of their own.** A stream is a name on its events, and exists
+while it has any. What a reader should know about it goes on each event, as it was at
+that moment: a channel's name or a working directory in the context, and what callers
+filter by in the properties. A title often comes after the first events and can change,
+so it would need a record that can be updated. None is planned until a memory uses it.
+Such a record can be added later under the same `stream_id`.
+
 **Order.** A memory orders events by:
 
 1. `timestamp`, when the event happened.
@@ -423,14 +430,34 @@ Both are read-only. Episodic memory has no other routes: its content comes from
 events, and is deleted by deleting them.
 
 **Search** takes a `query` string, a `limit`, and optional filters: `since`,
-`until`, `source_ids`, `block_kinds`, and a `filter` on properties. A hit is a
-segment: its id, its event's two ids, and the event's timestamp, source, context,
-matching block, and properties.
+`until`, `stream_ids`, `source_ids`, `block_kinds`, and a `filter` on properties. A hit
+is a segment: its id, its event's two ids, and the event's timestamp, stream, source,
+context, matching block, and properties.
 
 **Expand** takes a `segment_id`, a `direction` (`around`, `earlier`, or
 `later`), a `limit`, and the same filters. It returns segments in timeline
 order, and the ids to continue from in each direction. An id is absent where the
 timeline ends. An expansion stays within the stream of its segment.
+
+**Hits are in the order of time,** oldest first, like an expansion. `limit` keeps the
+best matches, and their order then shows what happened when. Hits have no score, so an
+order by rank would look like a measure of relevance without giving one. It can be
+added as an option if a caller needs it.
+
+**Filters are structured.** `filter` is a JSON tree and not a language to learn, so the
+OpenAPI document describes it fully and a mistake in it is refused:
+
+```json
+{"and": [
+  {"field": "channel", "op": "=", "value": "mobile"},
+  {"not": {"field": "priority", "op": "<", "value": 3}}
+]}
+```
+
+The tree joins conditions with `and`, `or`, and `not`. An `op` is `=`, `!=`, `<`, `<=`,
+`>`, `>=`, `in`, or `missing`. It names only the caller's own properties, since what
+the server defines has parameters of its own. #1579 works out how each vector store
+evaluates such a tree.
 
 **Time zone.** A memory that reads times in a query or writes them as text needs to
 know the caller's zone, for example for "yesterday evening". Each such route takes an
@@ -797,16 +824,18 @@ From step 5 until step 9, both versions are served. They don't share data,
 because the data model changes too much: a v2 project isn't visible as a v3
 partition, and a client moves by adding its events to a new partition.
 
-## Open questions
+## Open question
 
-1. **What is a partition called in public?** (#1812) Not "project", which is what v2
-   calls it: one user's memory spans projects, and a project can be short. "Partition"
-   is the word the code uses, where it also names the parts that a memory divides its
-   own storage into.
-2. **Are search hits ordered by rank or by time?** Rank serves a caller choosing
-   what to expand. Time serves a caller that gives the hits to a model as they
-   are.
-3. **What form does `filter` take?** A JSON tree, as in #1579, or v2's string.
-4. **Can events be added while a partition is `creating`?** Only the ingot store has to
-   be ready for that, and the memories could catch up. It would save callers the wait,
-   but the ingot store's part would then have to be made within the request.
+**What is a partition called in public?** (#1812) Not "project", which is what v2 calls
+it: one user's memory spans projects, and a project can be short. Nor "user", since a
+group or an application can have one too. "Partition" is the word the code uses, where
+it also names the parts that a memory divides its own storage into.
+
+The proposal is **"namespace"**. Supermemory has [the same
+concept](https://supermemory.ai/docs/concepts/container-tags), an isolated memory for a
+user, a project, or any other scope, and renamed it to that from "container tag". It
+also has it in the path, one for each request. Pinecone and turbopuffer use the word for
+their isolated sets of data. "Tenant" is the usual word for a customer, but one customer
+can have many of these. In Redis Agent Memory and Amazon Bedrock AgentCore, a namespace
+only groups memories within a store, so the documentation has to say that ours are
+isolated.
