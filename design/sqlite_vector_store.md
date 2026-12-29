@@ -170,30 +170,39 @@ operations name, then adds the vectors of the `upsert`s.
 
 ### Operations that cannot be applied
 
-Some operations are ones that the store never writes, so something else
-changed the database:
+`startup` refuses these operations:
 
 - an `upsert` with no vector
-- a vector that is not a whole number of 32-bit floats, or that has the wrong
-  number of dimensions
+- an `upsert` whose vector is not a whole number of 32-bit floats, or has the
+  wrong number of dimensions
 - an operation of an unknown type
+
+The store never logs an operation that it would refuse with the same number of
+dimensions. Either something else changed the database, or the store was
+started with a different number of dimensions from the one that the log was
+written with.
 
 For any of these, `startup` raises `PendingOperationCorruptError`, which names
 the store, the partition, the key, and the fault. It leaves the partition's
-log as it is. The store does not start until someone repairs the row, or
-deletes it and accepts the loss.
+log as it is. The store does not start until someone corrects the number of
+dimensions, repairs the row, or deletes the row and accepts the loss.
 
-Skipping the row would lose a vector, and nothing would report it. Until the
-next save, the log holds the only copy of the vector. The record would stay in
-the records table, no search would find it, and every later startup would skip
-the row again. Deleting the whole log would also get past the error, but it
-would lose every vector that is not in a saved index.
+Skipping the row would lose a vector, and nothing would report it. Until a
+saved index holds the vector, the log has the only durable copy. The record
+would stay in the records table, but no search would compare the query with
+its vector. If the operation was already marked as applied, the next save
+would also delete the row, which is the last sign of the loss. Deleting the
+whole log would also get past the error, but it would lose every vector that
+is not in a saved index.
 
 ### Indexes that cannot be loaded
 
-If a saved index cannot be loaded, the store raises `IndexLoadError`. The
-engines' libraries raise the same type of error for a truncated file as for a
-file that the process may not read, so the store does not say which it was.
-The error's cause has the library's message. Someone has to read it before
-choosing a remedy, because a truncated index has to be rebuilt, and an index
-that cannot be read may be intact.
+If a saved index is missing or cannot be loaded, the store raises
+`IndexLoadError`. `startup` raises it if the partition has operations in the
+log, and otherwise `get_partition` does. The engines' libraries raise the same
+type of error for a truncated file as for a file that the process may not
+read, so the store does not say which it was. The error's cause has the
+library's message, which someone has to read before choosing a remedy. An
+index that cannot be read may be intact. If the index is truncated, its
+records have to be upserted again, because the store has no other copy of the
+vectors that were trimmed from the log.

@@ -1504,7 +1504,7 @@ async def _unapplied_operation_counts(engine) -> dict[str, int]:
 
 
 class TestPendingLogStates:
-    """The log's state machine, exercised across a restart."""
+    """What the pending operations log holds, and what a restart does with it."""
 
     @pytest.mark.asyncio
     async def test_replay_refuses_an_undecodable_vector(self, tmp_path):
@@ -1527,8 +1527,8 @@ class TestPendingLogStates:
             await _fresh_store(db_path, tmp_path)
 
     @pytest.mark.asyncio
-    async def test_replay_refuses_a_vector_of_the_wrong_width(self, tmp_path):
-        """A blob of whole float32s that is not the store's width is damage too."""
+    async def test_replay_refuses_a_vector_with_the_wrong_dimensions(self, tmp_path):
+        """Whole 32-bit floats, but not as many as the store's dimensions."""
         db_path = tmp_path / "test.db"
         store1, engine1 = await _fresh_store(db_path, tmp_path)
         partition = await _created(store1)
@@ -1550,11 +1550,7 @@ class TestPendingLogStates:
 
     @pytest.mark.asyncio
     async def test_a_rewritten_uuid_replays_its_last_write(self, tmp_path):
-        """Replay restores a uuid's last write.
-
-        A second write to a uuid overwrites its log row rather than queueing
-        behind it, which is only observable across a restart.
-        """
+        """After two upserts of one UUID, replay restores the second vector."""
         db_path = tmp_path / "test.db"
         store1, engine1 = await _fresh_store(db_path, tmp_path)
         partition = await _created(store1)
@@ -1574,7 +1570,7 @@ class TestPendingLogStates:
         assert results[0].matches[0].record_uuid == record_uuid
         assert results[0].matches[0].score == pytest.approx(1.0, abs=0.01)
 
-        # And the superseded vector is not still indexed under a second key.
+        # A query for the first vector returns the record once.
         stale = await partition_2.query(query_vectors=[first], limit=5)
         assert [m.record_uuid for m in stale[0].matches] == [record_uuid]
 
@@ -1638,10 +1634,10 @@ class TestPendingLogStates:
 
     @pytest.mark.asyncio
     async def test_save_threshold_counts_log_rows_not_writes(self, tmp_path):
-        """The trigger counts log rows, and one uuid only ever has one.
+        """The save threshold counts rows of the log, not calls.
 
-        Rewriting a single record never advances it, however often it is
-        written.
+        An upsert of a record that is already stored replaces the record's row
+        in the log, so repeating it does not bring the save closer.
         """
         db_path = tmp_path / "test.db"
         store, engine = await _fresh_store(db_path, tmp_path, save_threshold=3)

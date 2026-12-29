@@ -83,13 +83,12 @@ _MAX_IN_LIST_SIZE = 10_000
 
 
 class IndexLoadError(RuntimeError):
-    """A partition's saved index could not be loaded.
+    """A partition's saved index is missing or could not be loaded.
 
-    The cause is not classified: engines propagate whatever their backend
-    raises, and backends report a truncated index and a permission denial the
-    same way. `__cause__` says which. Rebuilding from content is right for a
-    corrupt index and useless for an unreadable one, so read the cause before
-    choosing a remedy.
+    `__cause__` is the error that the engine raised. Read its message before
+    choosing a remedy, because its type can be the same for a damaged file and
+    for one that this process may not read. The records of a damaged index
+    have to be upserted again. An unreadable index may be intact.
     """
 
     def __init__(
@@ -106,15 +105,18 @@ class IndexLoadError(RuntimeError):
 
 
 class PendingOperationCorruptError(RuntimeError):
-    """A pending operation row cannot be replayed as written.
+    """A pending operation cannot be replayed.
 
-    An upsert with no vector, a vector that is not whole float32s or not the
-    store's width, or an operation type this store never writes. This code
-    produces none of those, so something else wrote the database.
+    It is an upsert with no vector, an upsert whose vector is not a whole
+    number of 32-bit floats or does not have the store's dimensions, or an
+    operation of an unknown type. Either something else changed the database,
+    or the store was started with a different number of dimensions from the one
+    that the log was written with.
 
-    Do not clear the log to get past it: until the next index save it holds
-    the only durable copy of those vectors. Repair the row, or accept the loss
-    deliberately.
+    Check the store's dimensions first. Do not clear the log to get past the
+    error, because the log holds the only durable copy of every vector that is
+    not in a saved index. Repair the row, or delete that row and accept the
+    loss.
     """
 
     def __init__(
@@ -129,7 +131,7 @@ class PendingOperationCorruptError(RuntimeError):
         self.partition_uuid = partition_uuid
         self.record_row_id = record_row_id
         super().__init__(
-            f"Pending operation for row {record_row_id} of partition "
+            f"Pending operation with record_row_id {record_row_id} of partition "
             f"{partition_uuid} of vector store {vector_store_name!r} cannot be "
             f"replayed: {reason}"
         )
@@ -166,7 +168,7 @@ class _PendingOperationRow(BaseSQLiteVectorStore):
     2. Marked `applied=True` after the search engine processes the operation.
     3. Applied operations are deleted after the search engine is saved to disk.
     4. On a store's startup, its partitions' remaining rows (applied or not)
-       are replayed.
+       are replayed. A row that cannot be replayed stops the startup.
     """
 
     __tablename__ = "vector_store_sqlite_pd_op"
@@ -713,6 +715,10 @@ class SQLiteVectorStore(VectorStore):
     declared property is a typed, indexed column of the records table. The
     engine and its index file live in the process that got the partition's
     handle, so one process at a time may use a partition.
+
+    `startup` raises `PendingOperationCorruptError` if an operation in the log
+    cannot be replayed. `startup` and `get_partition` raise `IndexLoadError` if
+    a partition's saved index cannot be loaded.
     """
 
     def __init__(self, params: SQLiteVectorStoreParams) -> None:
@@ -815,10 +821,9 @@ class SQLiteVectorStore(VectorStore):
     ) -> None:
         search_engine = await self._get_or_create_vector_search_engine(partition_uuid)
 
-        # A row that cannot be replayed is damage to a durable record: until
-        # the next index save the log holds the only copy of the vector, so
-        # skipping the row would leave a record no search can find. Refuse,
-        # and leave the log for whoever repairs it.
+        # Skipping an operation that cannot be replayed would lose its vector,
+        # and nothing would report it, so refuse it. See
+        # `PendingOperationCorruptError`.
         upserted_vectors: dict[int, list[float]] = {}
         deleted_row_ids: list[int] = []
         for operation in operations:
@@ -1070,9 +1075,8 @@ class SQLiteVectorStore(VectorStore):
                 ).scalar_one_or_none()
 
             if saved:
-                # Backends raise unclassified errors, so nothing narrower than
-                # Exception can be caught. `IndexLoadError` says what a caller
-                # can do with the cause.
+                # `load` does not document what it raises, so this catches
+                # every `Exception`.
                 try:
                     async with self._engine_lock_for(partition_uuid).write_lock():
                         await search_engine.load(index_path)
