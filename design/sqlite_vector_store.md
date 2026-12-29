@@ -89,7 +89,8 @@ Compared with a lock inside each engine, throughput was between 3 percent
 lower and 8 percent higher. This was measured on one partition of 20,000
 64-dimensional records with a save every 2,000 operations, with four readers,
 with two writers, and with both (medians of three 8-second runs, or of five
-for the writers alone).
+for the writers alone), without the write lock that the next section
+describes.
 
 ### What a save holds it for
 
@@ -140,7 +141,9 @@ process ends, unless a later save writes it.
 An `upsert` or a `delete` holds the write lock from before its transaction
 until it has changed the engine, marked its operations as applied, and
 finished any save that it started. `shutdown` holds it while it saves the
-partition. A `query` never takes it.
+partition. A `query` never takes it, and neither does dropping a partition. An
+`upsert` or a `delete` waits for the one before it, including any save that it
+started.
 
 The lock belongs to the store, and every handle on a partition uses the same
 one. Each call of `get_partition` makes a new handle, so a lock that belonged

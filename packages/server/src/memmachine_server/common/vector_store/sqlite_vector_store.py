@@ -177,6 +177,10 @@ async def _save_partition_index(
     Save a partition's index to `path`, mark it saved, and delete its applied pending operations.
 
     If the partition's row is gone by then, this deletes the saved file instead.
+
+    The caller must hold the partition's write lock. Without it, an `upsert`
+    could be applied to the engine between the save and the deletion, and its
+    vector would then be in neither the file nor the log.
     """
     async with engine_lock.write_lock():
         await search_engine.save(path)
@@ -209,11 +213,11 @@ async def _save_partition_index(
 
 
 class SQLiteVectorStorePartition(VectorStorePartition):
-    """A partition backed by SQLite + a pluggable vector search engine.
+    """A partition backed by SQLite and a pluggable vector search engine.
 
-    Reads run freely. Writes are serialized by `write_lock`, which the store
-    shares among every handle on one partition, so the engine sees a
-    partition's writes in the order SQLite committed them.
+    The `upsert`s and `delete`s of a partition run one at a time, through
+    every handle that shares `write_lock`, so the engine gets their changes in
+    the order in which they committed. A `query` does not take that lock.
     """
 
     class _KeyFilter:
@@ -295,11 +299,9 @@ class SQLiteVectorStorePartition(VectorStorePartition):
         self._save_threshold = save_threshold
 
     async def _maybe_save_index(self) -> None:
-        """Save the index to disk if applied pending operations exceed the threshold.
+        """Save the index to disk if the number of applied pending operations has reached the threshold.
 
-        Call with the write lock held: saving trims every applied operation
-        from the log, and the log is the only other copy of a vector applied
-        after the index was written.
+        The caller must hold the write lock. See `_save_partition_index`.
         """
         if self._index_path is None:
             return
@@ -816,9 +818,6 @@ class SQLiteVectorStore(VectorStore):
             for partition_uuid, search_engine in self._search_engines.items():
                 path = self._index_path(partition_uuid)
                 assert path is not None
-                # Hold the partition's write lock for the whole save. A write
-                # that applied after the index file was written but before the
-                # trim would be absent from the file and trimmed from the log.
                 async with self._write_lock_for(partition_uuid):
                     await _save_partition_index(
                         create_session=self._create_session,
@@ -958,13 +957,15 @@ class SQLiteVectorStore(VectorStore):
         return self._engine_locks.setdefault(partition_uuid, AsyncRWLock())
 
     def _write_lock_for(self, partition_uuid: UUID) -> asyncio.Lock:
-        """Get or create the lock serializing a partition's writes.
+        """Get or create the lock that makes a partition's `upsert`s and `delete`s run one at a time.
 
-        Held from SQL commit through engine apply, mark-applied, and any save,
-        so the engine sees writes in commit order and a save's trim cannot land
-        between another write's apply and its bookkeeping. Shared by every
-        handle on the partition, and dropped with its engine when the
-        partition is dropped.
+        Each holds it from before its transaction until it has changed the
+        engine, marked its operations as applied, and finished any save that
+        it started, so the engine gets the changes in the order in which they
+        committed. A save holds it until the trim, so no operation is applied
+        between the index file and the trim. Every handle on the partition
+        shares the lock. It is removed together with the engine, by
+        `drop_partition` and `shutdown`.
         """
         return self._write_locks.setdefault(partition_uuid, asyncio.Lock())
 

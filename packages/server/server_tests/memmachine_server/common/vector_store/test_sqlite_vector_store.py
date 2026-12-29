@@ -101,9 +101,9 @@ _RACE_WINDOW_SECONDS = 2.0
 async def _wait_for(condition) -> None:
     """Poll `condition` until it holds, or give up quietly at the deadline.
 
-    Both outcomes are expected: the interleavings below are what unfixed code
-    does while another write is parked, and serialized writes cannot start at
-    all. The assertions tell the cases apart.
+    Both outcomes are expected. Without the write lock, the condition comes to
+    hold while another `upsert` or `delete` is parked. With it, the operation
+    that would make it hold has to wait. The assertions tell the cases apart.
     """
     # Polling, because the condition is what another task committed to the
     # database, which no in-process event tracks. The deadline sits between
@@ -1502,7 +1502,7 @@ async def _unapplied_operation_counts(engine) -> dict[str, int]:
 
 
 class TestBatchEdges:
-    """Batches that name one record more than once."""
+    """Batches that repeat a UUID, and records with equal scores."""
 
     @pytest.mark.asyncio
     async def test_upsert_batch_with_a_repeated_uuid_keeps_the_last(self, partition):
@@ -1559,9 +1559,10 @@ class TestOneLockPerPartition:
     async def test_two_handles_on_one_partition_are_serialized(self, tmp_path):
         """The same-uuid interleaving as one handle, across two handles.
 
-        upsert(U) on one handle parks before its engine apply; delete(U) on
-        the other commits and applies in that window; the upsert resumes and
-        re-adds a vector for a record SQLite says is gone.
+        An upsert on one handle is parked before its engine change, and a
+        delete of the same record starts on another handle. The delete must
+        wait. If it ran, the upsert would then add a vector for a deleted
+        record.
         """
         db_path = tmp_path / "test.db"
         store, engine = await _fresh_store(db_path, tmp_path)
@@ -1609,7 +1610,7 @@ class TestOneLockPerPartition:
 
 
 class TestConcurrentWrites:
-    """Writers that do not contend for the same record still must not lose."""
+    """Concurrent operations on different records all take effect."""
 
     @pytest.mark.asyncio
     async def test_concurrent_upsert_and_delete_of_disjoint_sets(self, partition):
@@ -1635,11 +1636,7 @@ class TestConcurrentWrites:
 
     @pytest.mark.asyncio
     async def test_writes_racing_a_checkpoint_are_not_lost(self, tmp_path):
-        """A save runs under the same lock as a write, so none can slip past it.
-
-        With a threshold of one every write checkpoints, driving the save and
-        write paths against each other continuously.
-        """
+        """Concurrent upserts, each followed by a save, are all found after a restart."""
         db_path = tmp_path / "test.db"
         store, engine = await _fresh_store(db_path, tmp_path, save_threshold=1)
         partition = await _created(store)
@@ -1902,12 +1899,12 @@ class _GatedRemoveEngine(VectorSearchEngine):
 
 
 class _GatedSaveEngine(VectorSearchEngine):
-    """Delegates to a real engine; the first save parks once it has written.
+    """Delegates to a real engine; the first save after `gate` is set parks once it has written.
 
     A save writes the index under the engine lock, then releases the lock and
-    trims the log. The first save arms `lock` to park once released, widening
-    the window in which another write can apply to the engine: too late for
-    the file, early enough for the trim to delete its log row.
+    trims the log. That first save arms `lock` to park once released, widening
+    the window in which another operation can be applied to the engine: too
+    late for the file, early enough for the trim to delete its log row.
 
     Later saves park before writing, so a test can reach its crash without a
     save publishing what it is trying to observe.
@@ -2065,22 +2062,20 @@ async def _both_writes_applied(engine) -> bool:
 
 
 class TestConcurrentWriteOrdering:
-    """The engine must see a partition's writes in the order SQLite committed.
+    """The engine must get a partition's changes in the order in which they committed.
 
-    A write commits to SQLite before applying to the engine, so unserialized
-    writers could reach the engine in the opposite order. Never reusing a
-    row_id does not cover this: both writes address one uuid, which keeps its
-    row_id across upserts.
+    An `upsert` or a `delete` commits to SQLite before it changes the engine,
+    so without the write lock two of them could reach the engine in the
+    opposite order. Never reusing a row_id does not cover this: both address
+    one uuid, which keeps its row_id across upserts.
     """
 
     @pytest.mark.asyncio
     async def test_an_upsert_survives_a_delete_of_another_record(self, tmp_path):
         """A delete must not carry an unrelated concurrent upsert with it.
 
-        delete(A) commits and parks at its engine removal; upsert(B) lands in
-        that window; delete(A) resumes and removes the row_id it was given. B
-        stays searchable: it never had A's row_id, and now cannot run in that
-        window at all.
+        A delete of A is parked at its engine removal, and an upsert of B
+        starts. B must be searchable afterwards.
         """
         db_path = tmp_path / "test.db"
         store, engine, wrapped = await _wrapped_engine_store(
@@ -2100,8 +2095,8 @@ class TestConcurrentWriteOrdering:
             )
             await gated_engine.gate_reached.wait()
 
-            # A task, not an await: unfixed code runs this inside the window,
-            # serialized writes make it wait for the delete.
+            # A task, not an await, because the write lock makes this wait for
+            # the delete.
             upserted = _make_record(vector=_normalize([0.0, 1.0, 0.0]))
             upsert_task = asyncio.create_task(partition.upsert(records=[upserted]))
             await _wait_for(
@@ -2127,10 +2122,10 @@ class TestConcurrentWriteOrdering:
     async def test_an_upsert_cannot_overtake_a_delete_of_the_same_uuid(self, tmp_path):
         """A vector re-added after its record is deleted belongs to nothing.
 
-        upsert(U) commits and parks before its engine apply; delete(U) commits
-        and applies in that window; upsert(U) resumes and re-adds its vector.
-        The vector resolves to no row, is dropped from every result it wins,
-        and the next save publishes it for good.
+        An upsert is parked between its commit and its engine change, and a
+        delete of the same record starts. The delete must wait. If it ran, the
+        upsert would then add a vector that has no row, which could take a
+        place in results and would be saved.
         """
         db_path = tmp_path / "test.db"
         store, engine = await _fresh_store(db_path, tmp_path)
@@ -2156,7 +2151,8 @@ class TestConcurrentWriteOrdering:
             )
             await gated_lock.gate_reached.wait()
 
-            # delete(racer) commits and applies while the upsert is parked.
+            # Without the write lock, this delete would run while the upsert is
+            # parked.
             delete_task = asyncio.create_task(
                 partition.delete(record_uuids=[racer.uuid])
             )
@@ -2177,11 +2173,11 @@ class TestConcurrentWriteOrdering:
 
     @pytest.mark.asyncio
     async def test_a_save_cannot_trim_a_write_it_did_not_publish(self, tmp_path):
-        """A write applied behind a save must not be trimmed by that save.
+        """A save must not trim an operation that its index file does not hold.
 
-        A write that applies to the engine after the index is written but
-        before the trim is in neither the file nor the log: live in memory,
-        gone from disk, lost to a process crash.
+        An upsert applied to the engine after the file is written and before
+        the trim would be in neither the file nor the log, so a process crash
+        would lose its vector.
         """
         db_path = tmp_path / "test.db"
         store, engine, wrapped = await _wrapped_engine_store(
@@ -2191,7 +2187,7 @@ class TestConcurrentWriteOrdering:
         (gated_engine,) = wrapped
         gated_engine.lock = gated_lock
 
-        # This write's own save parks with the index written, the engine lock
+        # This upsert's own save parks with the index written, the engine lock
         # released, and the trim still to come.
         gate = asyncio.Event()
         gated_engine.gate = gate
@@ -2199,8 +2195,8 @@ class TestConcurrentWriteOrdering:
         publish_task = asyncio.create_task(partition.upsert(records=[published]))
         await gated_lock.gate_reached.wait()
 
-        # A second write lands in that window: applied to the engine and
-        # marked applied, but absent from the index just written.
+        # Without the write lock, this upsert would be applied and marked as
+        # applied here, too late for the index file.
         behind = _make_record(vector=_normalize([0.0, 1.0, 0.0]))
         behind_task = asyncio.create_task(partition.upsert(records=[behind]))
         await _wait_for(lambda: _both_writes_applied(engine))
@@ -2208,9 +2204,8 @@ class TestConcurrentWriteOrdering:
         gate.set()
         await publish_task
 
-        # The second write parks in its own save, which never writes: through
-        # the window on unfixed code, after its turn once serialized. Either
-        # way it is committed, applied, and marked applied.
+        # The second upsert parks in its own save, which never writes the
+        # file. By then it is committed, applied, and marked as applied.
         async with asyncio.timeout(_RACE_WINDOW_SECONDS):
             await gated_engine.blocked_save_reached.wait()
 
