@@ -225,8 +225,8 @@ class SpecDoc:
     """
 
     SCORE_THRESHOLD = """
-    The minimum score for a memory to be included in the search results. Defaults
-    to -inf (no threshold) represented as None. Meaningful only for certain ranking methods.
+    Score threshold for including a memory in the search results. By default,
+    no threshold is applied. Meaningful only for certain ranking methods.
     """
 
     QUERY = """
