@@ -618,6 +618,20 @@ reads has to decide what that means.
   nothing. An operator's command then deletes both. The server says at startup that a
   consumer is registered but not listed, since its work piles up until then.
 
+**A memory that is stopped for a while** is only one that is off the list and comes
+back. Adds and the other memories are not affected. When it returns, it works through
+what it missed, first to last, which can be a burst of calls to models. Two things
+grow with the time that it is away:
+
+- **Deleted events live on in what it derived from them.** The event itself is erased
+  at once, and nothing serves the memory's data while it is off. But it only removes
+  what it derived once it runs again. If deletions have a deadline, the memory has to
+  come back, or be removed, before then.
+- **The ingot store keeps a note of each deletion** until the memory has applied it.
+
+So the server reports, for each consumer, how far it is behind and how old its oldest
+unapplied deletion is.
+
 ## Settings for a partition
 
 The first version has none. The deployment's configuration decides which memories
@@ -646,15 +660,44 @@ goes:
 
 ### Customers' own models, keys, and databases
 
-These aren't settings of a partition. A customer who needs their own gets a deployment
-of their own, which a hosted service could create for them. That is a feature for
-later, and needs nothing from this API.
+None of this is in the first version, and nothing in this API prevents it. What a
+customer brings decides where it can run:
 
-Mixing them within one deployment makes little sense. Vectors of two embedders can't
-be compared, and can differ in length, so a customer's own embedder needs vector
-storage of its own. Joining a customer's database with the deployment's would make
-each request, and each deletion, depend on both.
+| The customer brings | Where it can run | Why |
+|---|---|---|
+| A database, or a whole cloud account | A deployment of their own | It is where the data lives. Shared with the deployment's own, each request and deletion would depend on both |
+| An embedder | A deployment of their own | Vectors of two embedders can't be compared, and can differ in length, so it needs vector storage set up for it |
+| A key for a language model of a known provider | A shared deployment | It stores nothing, and only its text comes back |
+| The address of their own language model | A shared deployment, with the protections below | The server then calls an address that a customer chose |
 
+Other services draw the line in the same place. Zep lets each project use its own
+language model accounts, and [doesn't use a customer's
+embedder](https://help.getzep.com/bring-your-own-llm). Pinecone runs in [the
+customer's cloud account](https://docs.pinecone.io/guides/production/bring-your-own-cloud)
+when the customer brings the infrastructure. Redis takes both a language model and an
+embedder, but [for a whole memory
+service](https://redis.io/docs/latest/operate/iris/agent-memory/model-configuration/),
+chosen when it is created.
+
+An address that a customer chose can be used against others, so it needs:
+
+- **No way into the internal network.** Private addresses are refused, both when the
+  address is saved and when the server connects, since a name can later point
+  elsewhere. [Portkey](https://portkey.ai/docs/product/ai-gateway/custom-hosts) does
+  both.
+- **Never the deployment's own key.** Weaviate now sends its own keys only to [the
+  provider's address or to approved
+  ones](https://docs.weaviate.io/weaviate/model-providers/openai/embeddings).
+- **Limits for each customer** on time, answer size, and calls at once. Otherwise a
+  slow endpoint holds the workers that everybody shares.
+- **Failures that count against that customer only,** and don't make the server treat
+  the memory as broken for all.
+
+A list of known providers avoids the first two, so it should come before free
+addresses. The key belongs to the customer and not to an event or a request, since
+processing runs after the add has answered.
+
+## Alternatives considered
 ## Alternatives considered
 ## Alternatives considered
 
@@ -714,9 +757,10 @@ partition, and a client moves by adding its events to a new partition.
 2. **What is a stream called, and must every event have one?** (#1909,
    [#1715](https://github.com/MemMachine/MemMachine/pull/1715)) It is a field and not
    a property, since the server uses it, and each caller would otherwise pick its own
-   name. "Session" is what the code calls a partition today, and "thread" and
-   "conversation" fit only messages. This document requires it, because a missing one
-   would mix streams unnoticed. How event memory stores it isn't part of the API.
+   name. A stream may or may not end. A session does, which doesn't fit a
+   repository's commits, and "thread" and "conversation" suggest messages. This
+   document requires it, because a missing one would mix streams unnoticed. How event
+   memory stores it isn't part of the API.
 3. **Are search hits ordered by rank or by time?** Rank serves a caller choosing
    what to expand. Time serves a caller that gives the hits to a model as they
    are.
