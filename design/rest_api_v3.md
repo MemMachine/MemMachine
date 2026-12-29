@@ -308,26 +308,34 @@ Two systems can use the same id for different things. A caller that collects eve
 from several puts the system into the `external_id`, as in `github/pull/42`. If it
 forgets, the second event is refused with 409, and not lost silently.
 
-**UUIDs inside.** In the server, both are UUIDs, and are called that. The `id` is the
-ingot's *incarnation* UUID, which is all that consumers use, and a segment's id is made
-from it. An old one that an agent still has in its transcript finds the same text or
-nothing. For the ingot store, which knows a caller's ingot by a UUID, the event routes
-compute one from the `external_id` (UUID version 5) and keep the string in the event.
-So the store and its indexes stay as they are, whatever length the string has.
+**UUIDs inside.** Only the API says `id`. In the server's code, database, and logs, both
+are UUIDs, and their names say so. The API's `id` is the ingot's `incarnation_uuid`, or
+the `event_uuid` once a memory holds it as an event. It is all that consumers use. A
+segment's id is made from it, so an old one that an agent still has in its transcript
+finds the same text or nothing.
+
+For the ingot store, which knows a caller's ingot by a UUID, the event routes compute
+one from the `external_id` (UUID version 5) and keep the string in the event. So the
+store and its indexes stay as they are, whatever length the string has.
 
 In the API, an `id` is a string that a caller doesn't interpret, so that its form can
 change.
 
-**Order at the same time.** Events of one add that have the same timestamp keep the
-order in which the request lists them. Between two adds, the order of such events is
-fixed but arbitrary. A caller has nothing to fill in, since the server gives the events
-of a request ids that sort in the order of its list, and every memory orders by the
-time and then by the id. #1909 sorts by the caller's UUIDs instead, which no longer
-reach the memories. v2 already makes sorted ids for each add.
+**Order at the same time.** Events with the same timestamp are in the order in which the
+server accepted them: first by add, and then by the place in the request's list. So a
+caller that sends a stream's events in order, and waits for each add before the next,
+always reads them back in that order. Adds sent at the same time have no order that
+the server could know.
 
-There is no sequence number. It would only mean something between events of the same
-time, but would look like the order of everything, and every caller would have to
-produce it.
+Systems built around events do the same. Kafka reads a partition's events in the order
+in which they were written, and Redis Streams gives entries of the same millisecond a
+sequence number, so that a later entry always has a higher id. The place in the log is
+a fact that the server knows, while clocks can be too coarse, wrong, or set back.
+
+The ingot store already numbers what a partition accepts. That number breaks the tie,
+and stays inside the server. A caller neither gives nor sees it, since it would look
+like the order of everything, while the time comes first. #1909 sorts by the caller's
+UUIDs instead, which no longer reach the memories.
 
 **Deleting.** When a deletion answers, no read returns the event. Each memory
 then removes what it derived from the event alone. Semantic memory doesn't do
@@ -378,8 +386,8 @@ ingots only by an id that the store makes. The event routes also need to:
    own design decides this. The alternative is a consumer that keeps ids and times,
    whose list would lag behind the adds.
 
-5. **Give the ingots of one add incarnation UUIDs that sort in the order of its list.**
-   It makes as many UUIDs as it needs, sorts them, and hands them out in turn.
+5. **Number the ingots of one add in the order of its list, and give consumers each
+   ingot's number,** so that a memory can order events of the same time by it.
 
 **Met outside the store, or possible later.** Each row says whether it would
 change what the store keeps, since that is what is hard to add afterward:
@@ -791,17 +799,10 @@ partition, and a client moves by adding its events to a new partition.
    calls it: one user's memory spans projects, and a project can be short. "Partition"
    is the word the code uses, where it also names the parts that a memory divides its
    own storage into.
-2. **What is a stream called, and must every event have one?** (#1909,
-   [#1715](https://github.com/MemMachine/MemMachine/pull/1715)) It is a field and not
-   a property, since the server uses it, and each caller would otherwise pick its own
-   name. A stream may or may not end. A session does, which doesn't fit a
-   repository's commits, and "thread" and "conversation" suggest messages. This
-   document requires it, because a missing one would mix streams unnoticed. How event
-   memory stores it isn't part of the API.
-3. **Are search hits ordered by rank or by time?** Rank serves a caller choosing
+2. **Are search hits ordered by rank or by time?** Rank serves a caller choosing
    what to expand. Time serves a caller that gives the hits to a model as they
    are.
-4. **What form does `filter` take?** A JSON tree, as in #1579, or v2's string.
-5. **Can events be added while a partition is `creating`?** Only the ingot store has to
+3. **What form does `filter` take?** A JSON tree, as in #1579, or v2's string.
+4. **Can events be added while a partition is `creating`?** Only the ingot store has to
    be ready for that, and the memories could catch up. It would save callers the wait,
    but the ingot store's part would then have to be made within the request.
