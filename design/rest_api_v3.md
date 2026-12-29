@@ -75,17 +75,38 @@ References are to `main` at `520308d0c`.
 
 ## Words
 
-- **Partition:** an isolated scope that holds many conversations. Nothing
-  crosses from one to another.
-  It is what v2 calls a project and what the server's code calls a session. The
-  word is a placeholder, taken from the [partition registry](partition_registry.md):
-  [#1812](https://github.com/MemMachine/MemMachine/issues/1812) decides the
-  public one. The code must not call it a session, which everywhere else means
-  one conversation.
+- **Partition:** one memory, isolated from every other. It is usually the memory of
+  one user (see [What a partition is for](#what-a-partition-is-for)). The word is a
+  placeholder, taken from the [partition registry](partition_registry.md):
+  [#1812](https://github.com/MemMachine/MemMachine/issues/1812) decides the public
+  one.
+- **Conversation:** one chat, or one run of a coding agent. A partition holds many.
 - **Event:** one thing that happened, as the caller recorded it. It replaces the
   episode.
 - **Component:** a part of the server that is mounted under a partition. The
   event store and each memory are components.
+
+## What a partition is for
+
+A partition holds everything that should be remembered together. For an assistant or
+a coding agent, that is one user: all of their conversations, in all of their
+projects. A group that wants to share a memory has a partition of its own, and an
+application searches both for a member of it.
+
+v2 never settled this. Its scope is called a project in the API and a session in the
+code. Short-term memory treats it as a single conversation, with one summary for all
+of it. Semantic memory treats it as a part of an organization, and keeps a user's
+profile outside of it. Each reading suits another scope, so none of them works well
+together with the others.
+
+With one scope that means one memory, each thing has one place:
+
+| | Where it goes |
+|---|---|
+| A user, or a group that shares a memory | The partition |
+| A conversation | The event's `conversation_id` |
+| A project, a repository, or a channel | A property of the event |
+| Who said something | The event's source and author |
 
 ## Components are mounted
 
@@ -105,8 +126,10 @@ resolved.
 
 What follows:
 
-- **Whoever owns a memory owns its API:** its routes, parameters, answers, and
-  their compatibility.
+- **Whoever owns a memory owns its API:** its routes, parameters, answers, tools,
+  and their compatibility. A shared API has to hold every memory's parameters and
+  results, under a key for each. Nobody owns it, no caller needs all of it, and it
+  makes a poor tool for a model, which needs few parameters that all matter.
 - **Adding a memory changes no existing route,** and neither does removing one.
   A memory that a deployment doesn't enable isn't mounted, so its paths answer
   404.
@@ -182,7 +205,7 @@ A name can't contain `/`. The server registers a v2 project under
 | Method and path | Effect | Success |
 |---|---|---|
 | `POST .../events` | Add a batch | 201 |
-| `GET .../events` | List in the order of acceptance, in pages | 200 |
+| `GET .../events` | List in pages, in the order of acceptance or by time | 200 |
 | `GET .../events/{event_id}` | Read one, with its processing status | 200 |
 | `DELETE .../events/{event_id}` | Delete one | 204 |
 | `POST .../events/delete` | Delete a batch, by id | 204 |
@@ -199,6 +222,7 @@ An event's fields are the event model's (#1909). As an example:
     {
       "id": "0193f0a2-7c1e-7d44-9a53-0d6f3a1f5b11",
       "timestamp": "2026-12-28T14:35:27-08:00",
+      "conversation_id": "7d1f0c52-3c0e-4c55-9a55-1f3b8a0f6c21",
       "source_id": "u_8f3a",
       "context": {"author": {"name": "Caroline"}},
       "blocks": [{"kind": "text", "text": "I joined a support group."}],
@@ -226,6 +250,22 @@ required: if the server made one when it is missing, a caller could store
 duplicates on a retry and not notice. The client libraries make ids for callers
 that have none.
 
+**Which id a caller sees.** Only the event's own `id`. It never changes, so a caller
+can record it. Inside the server, the ingot store gives each accepted event an
+*incarnation* id, and consumers use only that. If an event is deleted and another one
+is added under the same id, nothing that a memory derived from the first is taken for
+the second. When a memory cites an event, it stores the incarnation, and the server
+turns it into the event's `id` when it answers. A citation of an event that is gone
+is left out, and never points at its successor.
+
+One case is left to the caller. If it recorded an `id` itself, then deleted the event
+and used the `id` for something else, its record names the new event. So an `id`
+should be used again only for the same event, such as a corrected version of a
+message.
+
+A segment's id is made from the incarnation. An old one that an agent still has in
+its transcript finds either the same text or nothing.
+
 **Deleting.** When a deletion answers, no read returns the event. Each memory
 then removes what it derived from the event alone. Semantic memory doesn't do
 this today ([#2005](https://github.com/MemMachine/MemMachine/issues/2005)).
@@ -233,18 +273,14 @@ A memory that combines many events into one piece of data decides for itself
 what a deletion does to it, and offers its own route to delete that data, as
 semantic memory does for features.
 
-**Finding events.** There are three ways, and only the first is the event store's:
+**Finding events.**
 
 - **By id, or by paging through all of them** in the order in which they were
   accepted. An event is there as soon as its add answers, and new events appear
   only at the end, so a caller can page to the end and later continue from there.
+- **By time:** `since` and `until` list events in the order in which they happened.
 - **By what they say:** search a memory. Each of episodic memory's hits has its
   event's id.
-- **By time, source, or property:** an *event index*, which would be one more
-  component. It would consume events as a memory does, keep only the fields to
-  look up, and define its own routes. It isn't part of the first version. A
-  consumer that is registered later starts from the first event, so nothing is
-  lost by adding it later.
 
 **Processing status.** Reading an event says how far each memory that consumes
 events has got with it:
@@ -261,9 +297,7 @@ anything here.
 #### What this asks of the ingot store
 
 The ingot store keeps an ingot's content without interpreting it, and hands each
-ingot to its consumers. This design keeps it that way: whatever needs to look
-inside an event is a consumer. The store then has to offer little to the API, and
-a new way to read events never changes its tables.
+ingot to its consumers. Whatever needs to look inside an event is a consumer.
 
 **Needed for the first version.** The interface in #2025, at `ea9cba807`, reads
 ingots only by an id that the store makes. The event routes also need to:
@@ -273,14 +307,20 @@ ingots only by an id that the store makes. The event routes also need to:
    store already numbers them in that order.
 3. **Ask, for given ingots, how far each consumer is:** done, not done, or failed
    at least once. The store already records this for its own use.
+4. **List a partition's live ingots by the time at which they happened.** The store
+   has to be given that time beside the content, and to index it. It is the one
+   field that every event has and that callers browse and clean up by. The time is
+   then kept only there, so that the content can't contradict it. The ingot store's
+   own design decides this. The alternative is a consumer that keeps ids and times,
+   whose list would lag behind the adds.
 
 **Met outside the store, or possible later.** Each row says whether it would
 change what the store keeps, since that is what is hard to add afterward:
 
 | Requirement | How it would be met | Changes the store's tables? |
 |---|---|---|
-| Find or count events by time, source, or property | The event index | No |
-| Delete all events of a source, or older than a date | The event index finds the ids, and the store deletes them | No |
+| Find or count events by source or property | A consumer that keeps their ids and those fields, but no content | No |
+| Delete all events before a date, or of a source | List them by time, or through such a consumer, and delete by id | No |
 | Wait until an event has been processed | Ask for the status until it is done | No |
 | Add an identical event again and succeed | The event routes compare the refused events with the stored ones, and send the rest | No |
 | Derive one partition again, for a new embedder | One consumer starts one partition over | No, but the store needs an operation for it |
@@ -288,8 +328,9 @@ change what the store keeps, since that is what is hard to add afterward:
 | Images, audio, and files | An event refers to them, or the limit on an ingot's size grows | No, if events refer to them |
 | Refuse an add while a partition has too much waiting | A new error, which says to try again | No |
 
-One thing can't be added later: the order of acceptance has to be stored from the
-first release, since it can't be recovered. #2025 stores it.
+Two things are hard to add after the first release: the order of acceptance, which
+can't be recovered and which #2025 stores, and the time of the event, which changes
+the store's tables.
 
 ### Episodic memory
 
@@ -363,8 +404,8 @@ Semantic memory itself stays as it is. The component around it does four things:
 4. **It deletes a partition's sets by the same prefix,** which v2 can't do reliably
    ([#1732](https://github.com/MemMachine/MemMachine/issues/1732)).
 
-One thing is lost: sets at the level of an organization, such as a user's profile,
-are no longer shared between projects (see [No organizations](#no-organizations)).
+The partition is then semantic memory's top level. A user's profile is shared by all
+of their conversations and projects, since these are in the user's one partition.
 
 ## MCP
 
@@ -477,10 +518,12 @@ created, read, configured, or deleted, and has no permissions. It does two thing
 
 - **It is part of the project's name,** and lists projects by it. A prefix of the
   partition's name does the same.
-- **It lets semantic memory share sets between the organization's projects.** By
-  default these sets have no categories, so nothing is extracted into them.
+- **It lets semantic memory share sets between the organization's projects,** such
+  as a user's profile. By default these sets have no categories, so nothing is
+  extracted into them. With one partition for each user, the profile needs no level
+  above the partition.
 
-The sharing also doesn't suit a large organization. Semantic memory works through a
+Sharing also doesn't suit a large organization. Semantic memory works through a
 set's messages one after another for each category, with a call to a language model
 for each, because each call needs the result of the one before. A set for a whole
 organization therefore processes all of its messages in a single line. The model is
@@ -497,6 +540,11 @@ The first version has none. The deployment's configuration decides which memorie
 exist and how each works, and every partition gets the same. Episodic memory's
 segmenter and deriver in particular are not for a shared service to vary; an
 application that needs another uses MemMachine as a library.
+
+The reranker is the deployment's too. v2 lets each project choose one at creation and
+never change it, so a project can be left naming one that is gone
+([#2071](https://github.com/MemMachine/MemMachine/issues/2071)). It affects no stored
+data, so making it a partition's setting later costs nothing.
 
 If a component needs a setting for each partition, the mount already says where it
 goes:
@@ -533,13 +581,16 @@ it. Three things are separate:
   parameters are the union of every memory's, its answer is as slow as the
   slowest memory, one memory's failure has to be fitted into another's success,
   and each new memory changes it. A caller that wants two memories can send two
-  requests at once.
+  requests at once. A shared route could embed the query once for several memories.
+  If that ever matters, the server can keep a short-lived cache of query embeddings,
+  separate for each partition so that nobody learns what others search for. A small
+  saving in cost isn't worth an API that is harder to use.
 - **Change v2 in place.** Nearly every path, method, body, and error changes, so
   every client breaks either way. A new version lets each one move when it is
   ready.
-- **Let the ingot store list events by time and source.** It would have to be given
-  those fields beside the content, keep them in its tables, and index them, and
-  every further field would change its tables again.
+- **Let the ingot store list events by every field.** Each field would change its
+  tables, and the store would have to know what an event is. Time is the exception,
+  since every event has one.
 - **Call it v1,** as #1690 does. An earlier v1 API was removed, and a v1 that is
   newer than v2 misleads.
 - **Make the MCP server a client of the REST API,** in a program of its own. That
@@ -557,7 +608,7 @@ Each step is a pull request or a short stack, and leaves the server working.
 1. Agree on this document.
 2. Remove `/config`, and the settings routes under `/memory`. This breaks v2
    clients that use them.
-3. The event model (#1909), and the ingot store (#2025) with the three reads above.
+3. The event model (#1909), and the ingot store (#2025) with the four reads above.
 4. The mount: a component's registration, partition resolution, errors, paging,
    and the partition routes.
 5. The event routes, with episodic memory as the first consumer
@@ -575,18 +626,16 @@ partition, and a client moves by adding its events to a new partition.
 ## Open questions
 
 1. **What is a partition called in public?** (#1812) "Project" is what callers know
-   from v2. "Partition" is the word the code uses, where it also names the parts
-   that a memory divides its own storage into. The confusion on record comes from
-   "session", and from the lack of any definition, so either word needs one.
-2. **Where does an event name its conversation?** (#1909,
-   [#1715](https://github.com/MemMachine/MemMachine/pull/1715)) Expansion needs it.
-   A field has one name for everybody. With a property, each caller picks its own
-   name, unless the API takes the conversation and stores it, as #1690 does.
+   from v2, but it is wrong for one user's memory, which spans projects. "Partition"
+   is the word the code uses, where it also names the parts that a memory divides its
+   own storage into.
+2. **Is a conversation a field of the event?** (#1909,
+   [#1715](https://github.com/MemMachine/MemMachine/pull/1715)) This document says
+   yes, and that it is required: expansion needs it, a property would get a different
+   name from each caller, and a missing one would mix conversations unnoticed. How
+   event memory stores it, in a column as in #1715 or as a property, isn't part of
+   the API and can change later.
 3. **Are search hits ordered by rank or by time?** Rank serves a caller choosing
    what to expand. Time serves a caller that gives the hits to a model as they
    are.
 4. **What form does `filter` take?** A JSON tree, as in #1579, or v2's string.
-5. **Is the reranker the deployment's, or a partition's?** v2 lets each project
-   choose one at creation and never change it
-   ([#2071](https://github.com/MemMachine/MemMachine/issues/2071)). It affects no
-   stored data, so it can start as the deployment's and become a setting later.
