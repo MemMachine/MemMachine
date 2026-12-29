@@ -80,11 +80,10 @@ store fixes this, by making one durable write from which every memory then works
 
 ## Words
 
-- **Partition:** one memory, isolated from every other. It is usually the memory of
-  one user (see [What a partition is for](#what-a-partition-is-for)). The word is a
-  placeholder, taken from the [partition registry](partition_registry.md):
-  [#1812](https://github.com/MemMachine/MemMachine/issues/1812) decides the public
-  one.
+- **Partition:** one memory, isolated from every other: nothing is shared or searched
+  across two of them. It is usually the memory of one user (see [What a partition is
+  for](#what-a-partition-is-for)). The API uses the code's word, from the [partition
+  registry](partition_registry.md), so that both say the same.
 - **Stream:** events that belong together and follow one another, such as a chat, a
   run of a coding agent, or the commits of a repository. A partition holds many.
 - **Event:** one thing that happened, as the caller recorded it. It replaces the
@@ -753,6 +752,13 @@ what a customer brings:
   ready.
 - **Let the ingot store list events by time, source, or property.** Each field would
   change its tables, and the store would have to know what an event is.
+- **Call a partition something else in public**
+  ([#1812](https://github.com/MemMachine/MemMachine/issues/1812)). Any other name would
+  have to be translated between the code and the API. "Project" is wrong for one user's
+  memory, which spans projects that can be short. "User" and "tenant" don't fit a group,
+  or a customer with many partitions. "Namespace" is the best of the others:
+  [Supermemory](https://supermemory.ai/docs/concepts/container-tags) uses it for the
+  same thing. But the partition registry uses it for something else.
 - **Call it v1,** as #1690 does. An earlier v1 API was removed, and a v1 that is
   newer than v2 misleads.
 - **Make the MCP server a client of the REST API,** in a program of its own. That
@@ -786,23 +792,6 @@ because the data model changes too much: a v2 project isn't visible as a v3
 partition, and a client moves by adding its events to a new partition.
 
 ## Open questions
-
-### What is a partition called in public?
-
-(#1812) Not "project", which is what v2 calls
-it: one user's memory spans projects, and a project can be short. Nor "user" or
-"tenant": a group can have one too, and one customer can have many.
-
-- **"Partition"** is the word the code uses, so one word would serve everywhere. Milvus
-  and Azure Cosmos DB use it in public, and suggest a partition for each tenant. Theirs
-  can also be queried together, which ours never can.
-- **"Namespace"** is what [Supermemory](https://supermemory.ai/docs/concepts/container-tags)
-  calls the same thing. Pinecone and turbopuffer use it for isolated sets of data. In
-  Redis Agent Memory and Amazon Bedrock AgentCore it only groups memories within a
-  store, and the partition registry uses it for something else.
-
-The proposal is to keep "partition", and to say in the first sentence about it that
-nothing is shared or searched across two of them.
 
 ### Can an event hold several acts?
 
