@@ -54,8 +54,8 @@ class VectorStorePartition(ABC):
 
         Args:
             records (Iterable[Record]):
-                Iterable of records to upsert. Each record must have a UUID
-                that no other record in the iterable has.
+                Iterable of records to upsert. Each record must have a distinct
+                UUID.
 
         Raises:
             PropertyTypeMismatchError:
