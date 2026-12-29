@@ -38,24 +38,16 @@ References are to `main` at `520308d0c`.
 - **Shared routes fit no memory.** `/memories/search` has one set of parameters
   for every memory. `expand_context`, `score_threshold`, and `agent_mode` mean
   nothing to semantic memory, and `set_metadata` means nothing to episodic
-  memory, so half of its eight parameters suit one memory only. If one memory
-  fails, the whole search fails ([#2086](https://github.com/MemMachine/MemMachine/issues/2086)).
+  memory, so half of its eight parameters suit one memory only. The shared answer
+  has no place to say that one memory failed
+  ([#2086](https://github.com/MemMachine/MemMachine/issues/2086)).
 - **The API is defined apart from the memories it serves.** Whoever changes a
   shared route has to know every memory's parameters, and a memory's owner can't
   change its interface without changing everyone's.
 - **`/memories/list` lists two unrelated things.** It returns raw episodes under
   `episodic_memory` and derived features under `semantic_memory`, paged by the
   same page number.
-- **A route can ignore its own scope.** 15 of the 37 routes outside `/config`
-  accept `org_id` and `project_id` and don't use them, so one project can delete
-  another's features
-  ([#1921](https://github.com/MemMachine/MemMachine/issues/1921)).
-- **A read can write.** Searching episodic memory in a project that doesn't exist
-  creates the project
-  ([#1576](https://github.com/MemMachine/MemMachine/issues/1576)).
-- **An add can half succeed, and a retry duplicates it.** An add writes to each
-  store separately ([#1738](https://github.com/MemMachine/MemMachine/issues/1738)),
-  under ids the caller can't choose
+- **A caller can't choose an id,** so an add that is sent again stores a duplicate
   ([#1919](https://github.com/MemMachine/MemMachine/issues/1919)).
 - **Each route decides its own errors**
   ([#2135](https://github.com/MemMachine/MemMachine/issues/2135)). When the memory
@@ -63,6 +55,18 @@ References are to `main` at `520308d0c`.
   33 answer 500.
 - **Reads are `POST` requests** with the scope in the body, so proxies, access
   logs, and gateways can't tell a read from a write or one scope from another.
+
+Some faults of v2 are not the interface's, and a new API alone wouldn't fix them:
+
+- **An add can reach one store and not another**
+  ([#1738](https://github.com/MemMachine/MemMachine/issues/1738)). The ingot store
+  fixes this, by making one durable write from which every memory then works.
+- **A handler can ignore its scope.** 15 of the 37 routes outside `/config` accept a
+  project and don't use it, so one project can delete another's features
+  ([#1921](https://github.com/MemMachine/MemMachine/issues/1921)). Resolving the scope
+  in one place, before any component runs, prevents this.
+- **A search can create a project**
+  ([#1576](https://github.com/MemMachine/MemMachine/issues/1576)).
 
 ## Principles
 
