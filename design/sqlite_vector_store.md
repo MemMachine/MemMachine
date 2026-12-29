@@ -17,6 +17,13 @@ An `upsert` or a `delete` commits its change to the records table, then
 changes the engine. A `query` goes the other way: it searches the engine, then
 reads the rows of the keys it got.
 
+Each `upsert` and `delete` also writes its operations, an `upsert` with its
+vector, to the **pending operations log**, a SQLite table, in the same
+transaction. If the store keeps index files, it **saves** the engine to one
+when the number of logged operations that are applied to the engine reaches
+the **save threshold**. It then **trims** the log, which deletes the
+operations that the file holds.
+
 ## Keys are never reused
 
 A key belongs to one record. Once that record is deleted, no other record gets
@@ -67,7 +74,8 @@ An `upsert` that replaces a record gives it a new key. It deletes the record's
 row and inserts a new one in the same transaction, and never updates a row.
 The new row gets a new key because the table is declared with `AUTOINCREMENT`,
 as the section above describes. The engine then removes the old key and adds
-the new one.
+the new one. If one `upsert` call has a record twice, only the last one is
+stored.
 
 ### What a kept key would break
 
@@ -109,8 +117,6 @@ chosen, for the same reason.
   of 500, with a save threshold of 1,000 and with no saves, and 500 records
   one at a time with no saves (medians of three runs).
 
-If one `upsert` call has a record twice, only the last one is stored.
-
 ## The engine lock
 
 A vector search engine can run several searches at the same time, but any
@@ -121,7 +127,9 @@ lock, with one lock for each partition:
 - `add`, `remove`, `load`, and `save` take the write side, so each of them
   runs alone.
 
-Every handle on a partition uses the same lock.
+Every handle on a partition, which is the object that `get_partition` returns,
+uses the same lock. The lock is in memory, which is enough because only one
+process at a time may use a partition.
 
 ### Why the store holds it
 
