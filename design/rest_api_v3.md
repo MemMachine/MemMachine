@@ -116,7 +116,7 @@ With one scope that means one memory, each thing has one place:
 | A user, or a group that shares a memory | The partition |
 | A chat, an agent's run, or a repository's commits | The event's `stream_id` |
 | A project | A property of the event |
-| Who said something | The event's source and author |
+| Who said something | Properties for the author's id and role, and the context for the name |
 
 ## Components are mounted
 
@@ -283,14 +283,54 @@ An event's fields are the event model's (#1909). As an example of a batch:
       "timestamp": "2026-12-28T14:35:27-08:00",
       "timestamp_tiebreaker": 12,
       "stream_id": "7d1f0c52-3c0e-4c55-9a55-1f3b8a0f6c21",
-      "source_id": "u_8f3a",
-      "context": {"author": {"name": "Caroline"}},
-      "blocks": [{"kind": "text", "text": "I joined a support group."}],
-      "properties": {"channel": "mobile"}
+      "properties": {
+        "memmachine_author_id": "u_8f3a",
+        "memmachine_role": "user",
+        "memmachine_act": "message",
+        "channel": "mobile"
+      },
+      "context": {"author_name": "Caroline"},
+      "blocks": [{"kind": "text", "text": "I joined a support group."}]
+    },
+    {
+      "external_id": "deployments/881",
+      "timestamp": "2026-12-28T14:41:03-08:00",
+      "stream_id": "deployments/api",
+      "properties": {"environment": "production", "duration_seconds": 42},
+      "blocks": [{"kind": "json", "json": {"version": "3.1", "steps": ["build", "test"]}}]
     }
   ]
 }
 ```
+
+**One place for each fact.** The two events above have little in common, and the model
+is the same for both:
+
+| | Holds | Can be filtered |
+|---|---|---|
+| Fields | What nearly every event has: its ids, times, and stream | Yes |
+| `properties` | Any other value worth filtering by, as a flat map | Yes |
+| `context` | What only a reader needs, such as a name or a tool call's details | Never |
+| `blocks` | The content | No, it is searched |
+
+So a new kind of entry needs no change here: its data is a JSON block, and the caller
+copies the few values worth filtering by into properties. Such a value is then in two
+places, which the caller keeps the same. OpenTelemetry divides
+[fields from attributes](https://opentelemetry.io/docs/specs/otel/logs/data-model/) in
+the same way, and Sentry
+[tags from contexts](https://docs.sentry.io/platforms/python/enriching-events/context/).
+
+**Well-known properties.** MemMachine defines a few keys, all optional, so that every
+caller uses the same ones:
+
+- `memmachine_author_id`, a permanent id and not a name.
+- `memmachine_role`, `user` or `assistant`.
+- `memmachine_act`: `message`, `reasoning`, `tool_call`, `tool_result`, or `injected` for
+  text that a harness inserted.
+
+The server checks their values, and a memory can show them to a model. Any other key
+that begins with `memmachine_` is refused. The property key rule reserves the whole
+prefix today, so it has to change to let callers write these.
 
 **Two times.** The caller gives `timestamp`, when the event happened. A read also
 answers with `received_at`, when the server stored it, which helps to explain a late or
@@ -457,14 +497,9 @@ Both are read-only. Episodic memory has no other routes: its content comes from
 events, and is deleted by deleting them.
 
 **Search** takes a `query` string, a `limit`, and optional filters: `since`,
-`until`, `stream_ids`, `source_ids`, `acts`, and a `filter` on properties. A hit
-is a segment: its id, its event's two ids, and the event's timestamp, stream, source,
-context, matching block, and properties.
-
-An event's *act* says that its content is reasoning, a tool call, a tool's result, or
-text that a harness inserted (#1909). Ordinary content, such as a message or a commit,
-has none. `acts` takes a list of these, and `none` for events without one, so
-`["none"]` searches ordinary content only.
+`until`, `stream_ids`, and a `filter` on properties. A hit is a segment: its id, its
+event's two ids, and the event's timestamp, stream, properties, context, and matching
+block.
 
 **Expand** takes a `segment_id`, a `direction` (`around`, `earlier`, or
 `later`), a `limit`, and the same filters. It returns segments in timeline
@@ -483,15 +518,26 @@ OpenAPI document describes it fully and a mistake in it is refused:
 
 ```json
 {"and": [
+  {"field": "memmachine_role", "op": "=", "value": "user"},
   {"field": "channel", "op": "=", "value": "mobile"},
   {"not": {"field": "priority", "op": "<", "value": 3}}
 ]}
 ```
 
 The tree joins conditions with `and`, `or`, and `not`. An `op` is `=`, `!=`, `<`, `<=`,
-`>`, `>=`, `in`, or `missing`. It names only the caller's own properties, since what
-the server defines has parameters of its own. #1579 works out how each vector store
-evaluates such a tree.
+`>`, `>=`, `in`, or `missing`. It names properties, the well-known ones and the caller's
+own, and never a field or the context. #1579 works out how each vector store evaluates
+such a tree.
+
+**Indexes change how fast a search is, and never what it finds.** The well-known
+properties are always indexed, with the timestamp and the stream. A deployment can declare
+a few more in its configuration. It is worth it for a property that is often filtered by
+and matches few events. No key is indexed because it appears, since callers can send any
+number of them. A filter on any other property has to find the same events, more slowly.
+Event memory doesn't do this yet: it checks such a filter only on the best matches of the
+vector search, so few or none can be left. It could fetch more until the limit is
+reached, or first find the matching events in the database. Which is better has to be
+measured.
 
 **Time zone.** A memory that reads times in a query or writes them as text needs to
 know the caller's zone, for example for "yesterday evening". Each such route takes an
@@ -506,8 +552,9 @@ Choices, each from use of a coding agent's memory built on event memory:
   reading, so `search` has no `expand_context`.
 - **Expansion reaches what search can't.** Tool calls and results are kept on
   the timeline and aren't embedded, so the way to them is from a message nearby.
-- **Filters are named parameters** where the server knows the field. A caller
-  then can't write an expression that parses and matches nothing.
+- **Fields are filtered by named parameters,** and properties by the tree. A well-known
+  property's name and value are checked, so a misspelled one is refused and doesn't
+  match nothing.
 - **Filters apply during an expansion's walk,** not to its result. Otherwise the
   limit is spent on segments that are then dropped.
 - **`limit` is a maximum.** Fewer results is a normal answer.
