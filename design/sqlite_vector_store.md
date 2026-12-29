@@ -65,7 +65,9 @@ would wait while a `query` reads its rows, and a `query` would wait while an
 
 An `upsert` that replaces a record gives it a new key. It deletes the record's
 row and inserts a new one in the same transaction, and never updates a row.
-The engine then removes the old key and adds the new one.
+The new row gets a new key because the table is declared with `AUTOINCREMENT`,
+as the section above describes. The engine then removes the old key and adds
+the new one.
 
 ### What a kept key would break
 
@@ -85,18 +87,27 @@ Neither version of A should have been returned with that score. With a new key
 for each version, key 7 has no row in step 4, and the `query` leaves the match
 out.
 
+The lock described in the section above would also prevent this. It was not
+chosen, for the same reason.
+
 ### What it costs
 
-- A `query` that overlaps an `upsert` can leave out the record that the
-  `upsert` replaces, even if both versions match. It scored the old key, which
-  has no row any more.
-- Replacing a record adds two operations to the pending operations log, a
-  `delete` of the old key and an `upsert` of the new one, so replacing records
-  reaches the save threshold after half as many records.
-- Replacing records lost 13 to 22 percent of its throughput, and lost the most
-  where the extra operations doubled the number of saves. Inserting records
-  did not measurably change. Both were measured with 64-dimensional vectors, a
-  file-backed store, and batches of 500 and of 1 (medians of three runs).
+- A `query` can leave out a record that an `upsert` is replacing, even if both
+  versions match. This lasts from the `upsert`'s commit until it has changed
+  the engine, because the engine still returns the old key, which has no row.
+  A `query` that searched before the commit and reads the rows after it is
+  affected in the same way.
+- Replacing a record logs two operations, a `delete` of the old key and an
+  `upsert` of the new one. The log has one row for each key, so it grows by
+  two rows, or by one if the old key's `upsert` is still in the log. With a
+  kept key it would grow by one or by none. Replacing records therefore starts
+  a save more often.
+- Replacing records lost 16 to 29 percent of its throughput, and lost more
+  with saves than without. Inserting records lost 2 to 4 percent, except in
+  one case where it gained. This was measured with 64-dimensional vectors, the
+  USearch engine, and a file-backed store: 5,000 and 20,000 records in batches
+  of 500, with a save threshold of 1,000 and with no saves, and 500 records
+  one at a time with no saves (medians of three runs).
 
 If one `upsert` call has a record twice, only the last one is stored.
 
@@ -114,15 +125,10 @@ Every handle on a partition uses the same lock.
 
 ### Why the store holds it
 
-The lock could also be inside each engine. It is in the store because the
-store can hold it across two calls. An `upsert` that replaces a record removes
-the old vector and adds the new one under one hold, so no search runs between
-the two calls. A lock inside the engine would be released there, and a search
-could find neither vector.
-
-It also keeps every rule about which calls exclude each other in one file,
-instead of in each engine. One lock there is enough, because only the store
-calls its engines.
+The lock could also be inside each engine. It is in the store because that
+keeps every rule about which calls exclude each other in one file, instead of
+in each engine. One lock there is enough, because only the store calls its
+engines.
 
 Compared with a lock inside each engine, throughput was between 3 percent
 lower and 8 percent higher. This was measured on one partition of 20,000
@@ -228,13 +234,15 @@ how the row came about, so the rest of the database cannot be trusted either.
 This store is meant for a deployment with a single user, so no other user is
 stopped by it.
 
-Skipping the row would lose a vector, and nothing would report it. Until a
-saved index holds the vector, the log has the only durable copy. The record
-would stay in the records table, but no search would compare the query with
-its vector. If the operation was already marked as applied, the next save
-would also delete the row, which is the last sign of the loss. Deleting the
-whole log would also get past the error, but it would lose every vector that
-is not in a saved index.
+Skipping the row would do harm that nothing would report. If it was an
+`upsert`, its vector would be lost, because until a saved index holds the
+vector, the log has the only durable copy. The record would stay in the
+records table, but no search would find it. If it was a `delete`, the engine
+would keep a vector whose key has no row, which can take a place in searches.
+If the operation was already marked as applied, the next save would also
+delete the row, which is the last sign of the fault. Deleting the whole log
+would also get past the error, but it would lose every vector that is not in a
+saved index.
 
 ### Indexes that cannot be loaded
 

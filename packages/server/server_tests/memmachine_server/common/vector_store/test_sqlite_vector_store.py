@@ -1499,7 +1499,7 @@ class _GatedKeyFilter:
 class TestVersionedKeys:
     """A key names one version of a record.
 
-    Every write takes a fresh row id, so the score the engine computed under a
+    Every `upsert` gives the record a new row id, so the score the engine computed under a
     key, the filter verdict for that key, and the uuid it resolves to belong to
     one version. A rewrite retires the old key.
     """
@@ -1567,8 +1567,8 @@ class TestVersionedKeys:
             await gated[0].gate_reached.wait()
 
             # Version 2 commits while the check is parked. Its engine apply
-            # waits for the search to finish, which is fine: the check reads
-            # SQLite.
+            # waits for the search to finish, which is fine, because the
+            # check reads SQLite.
             rewrite_task = asyncio.create_task(
                 partition.upsert(
                     records=[
@@ -1785,8 +1785,9 @@ class TestPendingLogStates:
     async def test_save_threshold_counts_log_rows(self, tmp_path):
         """The save threshold counts rows of the log, not calls.
 
-        An upsert of a record that is already stored adds two rows, a delete of
-        the old key and an upsert of the new one.
+        An upsert of a record that is already stored logs a delete of the old
+        key and an upsert of the new one. The delete takes the place of the old
+        key's upsert if that is still in the log.
         """
         db_path = tmp_path / "test.db"
         store, engine = await _fresh_store(db_path, tmp_path, save_threshold=3)
@@ -1801,8 +1802,8 @@ class TestPendingLogStates:
                 ]
             )
 
-        # Writes 3 and 5 cross the threshold of three and trim the log,
-        # leaving the two rows of write 6.
+        # Upserts 3 and 5 reach the threshold of three and trim the log,
+        # leaving the two rows of upsert 6.
         assert await _pending_operation_count(engine) == 2
 
         # Three distinct records reach it again.
@@ -2391,6 +2392,8 @@ async def _record_exists(engine, store, partition_uuid, record_uuid) -> bool:
 async def _a_delete_has_been_applied(engine) -> bool:
     """Whether a concurrent delete has reached the search engine.
 
+    An applied `upsert` that replaced a record also counts.
+
     Its pending row is marked applied last, so this is true only once the
     delete has both committed and removed from the engine.
     """
@@ -2428,8 +2431,9 @@ class TestConcurrentWriteOrdering:
 
     An `upsert` or a `delete` commits to SQLite before it changes the engine,
     so without the write lock two of them could reach the engine in the
-    opposite order. Never reusing a row_id does not cover this: both address
-    one uuid, which keeps its row_id across upserts.
+    opposite order. Never reusing a row_id does not cover this, because an
+    `upsert` that reaches the engine after a `delete` of the same record adds
+    a vector under a key that has no row.
     """
 
     @pytest.mark.asyncio

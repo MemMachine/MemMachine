@@ -162,8 +162,10 @@ class _PendingOperationRow(BaseSQLiteVectorStore):
     """
     Pending partition operations for crash recovery.
 
-    One row per (store, partition, record). New operations replace old
-    ones. Lifecycle:
+    One row per (store, partition, key), where the key is a record's `row_id`.
+    A new operation on a key replaces the old one. An `upsert` that replaces a
+    record writes two rows, a `delete` of the old key and an `upsert` of the
+    new one. Lifecycle:
     1. Inserted in the same SQLite transaction as the records table change.
     2. Marked `applied=True` after the search engine processes the operation.
     3. Applied operations are deleted after the search engine is saved to disk.
@@ -257,6 +259,7 @@ class SQLiteVectorStorePartition(VectorStorePartition):
     The `upsert`s and `delete`s of a partition run one at a time, through
     every handle that shares `write_lock`, so the engine gets their changes in
     the order in which they committed. A `query` does not take that lock.
+    While an `upsert` replaces a record, a `query` can leave that record out.
     """
 
     class _KeyFilter:
@@ -369,8 +372,7 @@ class SQLiteVectorStorePartition(VectorStorePartition):
 
     @override
     async def upsert(self, *, records: Iterable[Record]) -> None:
-        # A batch may name a uuid more than once; the last write wins, as it
-        # would were the batch applied one record at a time.
+        # A call may have a record more than once. Only the last one is stored.
         records = list({record.uuid: record for record in records}.values())
         for record in records:
             validate_declared_properties(
@@ -382,8 +384,8 @@ class SQLiteVectorStorePartition(VectorStorePartition):
 
         async with self._write_lock:
             async with write_session(self._create_session) as session:
-                # Every write takes a fresh row id, so a key names one version
-                # of a record. A query that scored the previous version finds
+                # Every `upsert` gives the record a new row id, so a key names
+                # one version of it. A query that scored the previous version finds
                 # no row under its key and drops it, rather than pairing that
                 # score with this version's properties.
                 replaced_row_ids: list[int] = []
@@ -464,15 +466,18 @@ class SQLiteVectorStorePartition(VectorStorePartition):
         uuid_to_row_id: Mapping[UUID, int],
         replaced_row_ids: Sequence[int],
     ) -> None:
-        """Update search engine index after SQLite commit."""
+        """Replace the records' vectors in the engine after the SQLite commit.
+
+        This also marks the operations as applied, and saves the index if the
+        threshold is reached.
+        """
         vectors_by_row_id: dict[int, list[float]] = {
             uuid_to_row_id[record.uuid]: record.vector
             for record in records
             if record.vector is not None
         }
 
-        # One hold for both, so no search runs between the two and finds
-        # neither vector.
+        # One hold for both calls, so no search runs between them.
         async with self._engine_lock.write_lock():
             if replaced_row_ids:
                 await self._search_engine.remove(replaced_row_ids)

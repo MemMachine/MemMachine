@@ -9,8 +9,8 @@ Each partition has an index of its own and a SQLite table for its records, the
 records table, which has no vector column. The index holds each record's
 vector under a key, the record's row id. The store also records each `upsert`
 and `delete` in a pending operations log in the same SQLite database, an
-`upsert` with its vector. The log keeps the latest operation on each record
-until a saved index holds it. The store trims the log once a save returns: it
+`upsert` with its vector. The log keeps the latest operation on each key until
+a saved index holds it. The store trims the log once a save returns: it
 deletes the operations the saved index holds.
 
 ## Problem
@@ -308,16 +308,18 @@ publication after its trim, or publish an incomplete index.**
 
 - A partition whose index reverts to an earlier one keeps all its records, but
   search cannot find the records whose operations the trim removed until they
+  are upserted again. The index can also hold keys that no longer have a row.
+  They take places in a search and are then left out, also after the records
   are upserted again. The records table is the authority on what exists, and
   every match resolves through it, so the cost is recall: fewer results, never
   a wrong or stale one.
 - A partition whose first publication reverts has no index file while it is
   marked saved, so loading its index raises `IndexLoadError`.
-- A publication whose rename the device kept, while it lost index data
-  flushed before the rename, leaves an incomplete index at `path`. Loading it
-  raises `IndexLoadError` if the file is empty, cut short, or all zeros;
-  hnswlib and USearch each loaded a file with zeros in the middle without an
-  error. The vectors trimmed from the log are stored nowhere else.
+- A publication whose rename the device kept, while it lost index data flushed
+  before the rename, leaves an incomplete index at `path`. Loading it raises
+  `IndexLoadError` if the file is empty, cut short, or all zeros; hnswlib and
+  USearch each loaded a file with zeros in the middle without an error. The
+  vectors trimmed from the log are stored nowhere else.
 
 Nothing detects an index that reverted to an earlier one. SQLite has the same
 exposure: its documentation lists, as a cause of database corruption, a drive
