@@ -327,10 +327,14 @@ caller that sends a stream's events in order, and waits for each add before the 
 always reads them back in that order. Adds sent at the same time have no order that
 the server could know.
 
-Systems built around events do the same. Kafka reads a partition's events in the order
-in which they were written, and Redis Streams gives entries of the same millisecond a
-sequence number, so that a later entry always has a higher id. The place in the log is
-a fact that the server knows, while clocks can be too coarse, wrong, or set back.
+The time comes first because events can arrive late or be imported, and a memory has
+to read them back as they happened. Logs and queues, such as Kafka and Redis Streams,
+differ: they order everything by arrival, and a timestamp changes nothing. Listing a
+partition's events in the order of acceptance gives the same here. For the tie alone,
+the closest precedent is Grafana Loki, which sorts log lines by time and [has an
+option](https://grafana.com/docs/loki/latest/configure/) that keeps lines of the same
+time in the order received. What the logs show is why arrival is a good tie-breaker:
+the server knows it for certain, while clocks can be too coarse, wrong, or set back.
 
 The ingot store already numbers what a partition accepts. That number breaks the tie,
 and stays inside the server. A caller neither gives nor sees it, since it would look
