@@ -98,8 +98,9 @@ space for a second copy of the index.
 Neither library reports every failed write. hnswlib checks none of its writes,
 and USearch checks each write but not the close that writes the bytes still
 buffered, so on a full disk either library can return without an error after
-writing part of the file. Each engine compares the temp file's size with the
-size its library computes for the index, and fails the save when they differ.
+writing part of the file. Each of the two engines compares the temp file's
+size with the size its library computes for the index, and fails the save when
+they differ.
 
 ### The flush before the rename
 
@@ -184,25 +185,33 @@ directory did not write the rename.
 
 ### An engine whose library writes its own file
 
-The turbovec engine saves through turbovec's `sync`, which keeps one index
-file. `sync` writes the blocks that changed into the file in place and
-commits them by writing a header inside the file, and it replaces the file
-through a temp file and a rename when it rewrites the whole index. The helper
-does not fit, because an in-place save has no temp file to rename.
+The turbovec engine saves through turbovec's `sync`. Most saves write what
+changed into the index file in place. The others write the whole index to a
+temp file and rename it over `path`: the first save to a path, for example, or
+one after more than 1,024 vectors in saved blocks changed. The helper does not
+fit, because it would make every save write the whole index.
 
-After every `sync` the engine flushes the file at `path` and then its name,
-with the calls the helper uses, so the durable half of the promise does not
-depend on what turbovec flushes. turbovec 1.1.2 flushes the file after an
-in-place save, and after a whole-index rewrite it flushes the directory on
-Unix only. In the [simulated power loss](#simulated-power-loss) on Windows, an
-existing file rewritten in place through one descriptor and flushed through
-another held the new content in every trial on NTFS, and held the old content
-in every trial without the flush.
+**Durability.** After every `sync` the engine flushes the file at `path` and,
+on Linux and macOS, its directory. turbovec 1.1.2 does not make every rename
+durable: on Windows it flushes nothing after the rename, and elsewhere it only
+warns when the flush of the directory fails. On Windows, the flush of the
+renamed file writes the rename, as it does for the helper. In the [simulated
+power loss](#simulated-power-loss) on Windows, an existing file rewritten in
+place through one descriptor and flushed through another held the new content
+in every trial on NTFS, and held the old content in every trial without the
+flush.
 
-The atomic half comes from turbovec. An in-place save is committed inside
-the file, in turbovec's format, so nothing above `sync` can make it atomic.
-turbovec keeps two commit headers in the file and loads the newest one that
-passes its checksum.
+The engine relies on turbovec to report a failed write, because the engine's
+own descriptor is opened after the write (see [The flush before the
+rename](#the-flush-before-the-rename)). turbovec 1.1.2 flushes the file
+through the descriptor it wrote with, before any rename, and raises if that
+fails.
+
+**Atomicity.** This comes from turbovec, because an in-place save is committed
+inside the file, in turbovec's format. The file has two headers, and a save
+overwrites the older one. A header holds a checksum of itself and one of the
+blocks that its save wrote. A load takes the newest header for which both
+match, so it ignores a save whose header reached the disk without its blocks.
 
 ## Simulated power loss
 
@@ -335,11 +344,11 @@ publication after its trim, or publish an incomplete index.**
   a wrong or stale one.
 - A partition whose first publication reverts has no index file while it is
   marked saved, so loading its index raises `IndexLoadError`.
-- A publication whose rename the device kept, while it lost index data
-  flushed before the rename, leaves an incomplete index at `path`. Loading it
-  raises `IndexLoadError` if the file is empty, cut short, or all zeros;
-  hnswlib and USearch each loaded a file with zeros in the middle without an
-  error. The vectors trimmed from the log are stored nowhere else.
+- A publication whose rename the device kept, while it lost index data flushed
+  before the rename, leaves an incomplete index at `path`. Loading it raises
+  `IndexLoadError` if the file is empty, cut short, or all zeros; hnswlib,
+  USearch, and turbovec can each load a file with zeros in the middle without
+  an error. The vectors trimmed from the log are stored nowhere else.
 
 Nothing detects an index that reverted to an earlier one. SQLite has the same
 exposure: its documentation lists, as a cause of database corruption, a drive

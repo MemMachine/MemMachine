@@ -42,7 +42,10 @@ def _one_hot(index: int, value: float = 1.0) -> list[float]:
 
 
 def _entry_names(directory: Path) -> list[str]:
-    """Names of everything in `directory`. Sync: the tests calling it are not."""
+    """Return the names of everything in `directory`.
+
+    Not `async`, so that async tests do not call blocking path methods themselves.
+    """
     return [entry.name for entry in directory.iterdir()]
 
 
@@ -411,8 +414,8 @@ class TestPersistence:
 
         monkeypatch.setattr(index_persistence, "_fsync", recording_fsync)
 
-        # A directory holds the name, except on Windows, where the flush of
-        # the file writes it.
+        # The name is written by a flush of the directory, or on Windows by
+        # the flush of the file.
         flushed_paths = [path] if sys.platform == "win32" else [path, tmp_path]
         for key in (1, 2):
             await engine.add({key: _one_hot(key)})
@@ -459,7 +462,7 @@ class TestPersistence:
         assert keys == {1}
 
 
-# -- SearchResult types --
+# -- Vectors of other widths and lengths --
 
 
 class TestUnalignedDimensions:
@@ -511,8 +514,8 @@ class TestUnalignedDimensions:
 class TestNonUnitVectors:
     """Under cosine, vectors are normalized on the way in, so scores are cosines.
 
-    Every other test here feeds unit vectors, under which normalization is a
-    no-op. These use SHORT vectors rather than long ones on purpose: an
+    Every other cosine test here feeds unit vectors, for which normalization
+    changes nothing. These use SHORT vectors rather than long ones on purpose: an
     over-long raw inner product is hidden by the clamp onto [-1, 1], while an
     under-long one lands inside the range and is visible.
     """

@@ -254,8 +254,8 @@ class TestFlushIndexFile:
 
         flush_index_file(index_file_path)
 
-        # A directory holds the name, except on Windows, where the flush of
-        # the file writes it.
+        # The name is written by a flush of the directory, or on Windows by
+        # the flush of the file.
         flushed_paths = (
             [index_file_path]
             if sys.platform == "win32"

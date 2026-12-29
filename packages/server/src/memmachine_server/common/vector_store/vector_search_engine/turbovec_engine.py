@@ -19,11 +19,12 @@ class TurboVecVectorSearchEngine(VectorSearchEngine):
     """
     Vector search engine backed by turbovec.
 
-    turbovec indexes a dimensionality that is a multiple of 8, so a vector of
-    any other width is zero-padded up to one. Padding is exact for both metrics
-    this engine serves -- a zero coordinate adds nothing to an inner product
-    and nothing to an L2 norm -- so the padded index answers as the unpadded
-    one would, and any embedding width the other engines accept works here too.
+    turbovec indexes only numbers of dimensions that are a multiple of 8, up to
+    16,384, so other vectors are padded with zeros. Padding changes neither
+    inner products nor norms.
+
+    Scores are approximate, because turbovec stores each coordinate in
+    `bit_width` bits.
     """
 
     _SUPPORTED_METRICS: ClassVar[frozenset[SimilarityMetric]] = frozenset(
@@ -101,9 +102,9 @@ class TurboVecVectorSearchEngine(VectorSearchEngine):
 
         # turbovec has a native allowlist search, but it needs the allowed ids
         # enumerated and `allowed_keys` only answers membership. So, like the
-        # engines beside it, this one fetches unrestricted, drops what the
-        # filter rejects, and widens the fetch until `limit` survive or the
-        # whole index has been scanned.
+        # USearch engine, this one fetches unrestricted, drops what the filter
+        # rejects, and widens the fetch until `limit` survive or the whole
+        # index has been scanned.
         overfetch_factor = 1 if allowed_keys is None else self._OVERFETCH_BASE
         final_results: list[SearchResult | None] = [None] * num_queries
         pending_indices = list(range(num_queries))
@@ -172,8 +173,9 @@ class TurboVecVectorSearchEngine(VectorSearchEngine):
     def _sync_save(self, path: Path) -> None:
         # turbovec takes a path only as a str.
         self._index.sync(str(path))
-        # `save` promises a durable index; this flush provides that without
-        # depending on what turbovec flushes.
+        # `sync` does not make every rename durable: turbovec 1.1.2 flushes
+        # nothing after it on Windows, and elsewhere only warns if the flush
+        # fails.
         flush_index_file(path)
 
     @override
