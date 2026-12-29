@@ -399,7 +399,9 @@ async def test_generate_parsed_response_incomplete_response(
     with pytest.raises(ExternalServiceAPIError, match=finish_reason):
         await lm.generate_parsed_response(ParsedResponse)
 
+    assert "call uuid" in caplog.text
     assert finish_reason in caplog.text
+    assert "completion_tokens=5" in caplog.text
 
     counted = [
         call.kwargs["value"]
