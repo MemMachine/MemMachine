@@ -89,13 +89,6 @@ mapping: event memory through the segment store's derivative rows, semantic
 memory through the feature row's `vector_uuid` column. Properties are still
 stored and filtered on.
 
-**An `upsert` has each UUID at most once.** Every store raises `ValueError`
-before it sends anything if two records of one call have the same UUID.
-Without the rule the backends disagree: Qdrant keeps the last record, Milvus
-refuses the request, and sqlite-vec fails on a `UNIQUE` constraint. Keeping the
-last record on every store would give the order of an iterable a meaning, and
-no caller sends one UUID twice.
-
 **Every read of a store runs at one level.** On Milvus that is Milvus's
 default, Bounded, for searches and for the purge's listing alike; the purge is
 correct at it because the retention exceeds the delay (see
