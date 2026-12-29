@@ -38,8 +38,8 @@ References are to `main` at `520308d0c`.
 - **Shared routes fit no memory.** `/memories/search` has one set of parameters
   for every memory. `expand_context`, `score_threshold`, and `agent_mode` mean
   nothing to semantic memory, and `set_metadata` means nothing to episodic
-  memory. If one memory fails, the whole search fails
-  ([#2086](https://github.com/MemMachine/MemMachine/issues/2086)).
+  memory, so half of its eight parameters suit one memory only. If one memory
+  fails, the whole search fails ([#2086](https://github.com/MemMachine/MemMachine/issues/2086)).
 - **The API is defined apart from the memories it serves.** Whoever changes a
   shared route has to know every memory's parameters, and a memory's owner can't
   change its interface without changing everyone's.
@@ -58,7 +58,9 @@ References are to `main` at `520308d0c`.
   under ids the caller can't choose
   ([#1919](https://github.com/MemMachine/MemMachine/issues/1919)).
 - **Each route decides its own errors**
-  ([#2135](https://github.com/MemMachine/MemMachine/issues/2135)).
+  ([#2135](https://github.com/MemMachine/MemMachine/issues/2135)). When the memory
+  layer raises an invalid-argument error, 1 of the 34 `POST` routes answers 422, and
+  33 answer 500.
 - **Reads are `POST` requests** with the scope in the body, so proxies, access
   logs, and gateways can't tell a read from a write or one scope from another.
 
@@ -513,26 +515,39 @@ something is added or deleted between two pages.
 
 ### No organizations
 
-In v2, an organization is a string that comes before a project's id. It can't be
-created, read, configured, or deleted, and has no permissions. It does two things:
+In v2, an organization is a string that comes before a project's id. It has no
+record, so it can't be created, configured, or deleted, and has no permissions. It
+still decides who shares semantic memory's sets, which makes it dangerous:
 
-- **It is part of the project's name,** and lists projects by it. A prefix of the
-  partition's name does the same.
-- **It lets semantic memory share sets between the organization's projects,** such
-  as a user's profile. By default these sets have no categories, so nothing is
-  extracted into them. With one partition for each user, the profile needs no level
-  above the partition.
+- **Two organizations can share data by accident.** A set's id is made by joining
+  names, so project `web` of `acme` and organization `acme_project_web` get the same
+  id for a set with the same tag. Each then reads and changes the other's. It takes
+  a set type that somebody added for projects
+  ([#1716](https://github.com/MemMachine/MemMachine/issues/1716)).
+- **Deleting one project deletes data that others use.** It removes the
+  organization's own set, which all of its projects share and which is empty unless
+  somebody gives it categories
+  ([#1732](https://github.com/MemMachine/MemMachine/issues/1732)).
+- **Nothing deletes an organization's data.** No route deletes an organization, or a
+  set ([#2004](https://github.com/MemMachine/MemMachine/issues/2004)).
 
-Sharing also doesn't suit a large organization. Semantic memory works through a
+A level above partitions would need a lifecycle of its own: creating it, deleting it
+with everything below it, and saying who may use it. The server doesn't need one. An
+application or a platform above it knows its organizations already, and can keep a
+list of the partitions that belong to each. That is cheap, and lets it decide what an
+organization means.
+
+The two things that v2's organization does have other places:
+
+- **Listing projects** is done by a prefix of the partition's name.
+- **Sharing a user's profile between projects** needs no level above the partition,
+  since the user's projects are in one partition.
+
+Sets for a whole organization would also not scale. Semantic memory works through a
 set's messages one after another for each category, with a call to a language model
-for each, because each call needs the result of the one before. A set for a whole
-organization therefore processes all of its messages in a single line. The model is
-given only a message's text, without its author, so one set mixes what many people
-said about themselves. For a single user, an organization is one more id to fill in.
-
-If a level above partitions is needed later, for permissions, billing, or deleting
-many partitions at once, it should be a thing of its own with those operations, and
-not a part of a name.
+for each, because each call needs the result of the one before. The model is given
+only a message's text, without its author, so one set mixes what many people said
+about themselves.
 
 ## Settings for a partition
 
