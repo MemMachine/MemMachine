@@ -430,6 +430,122 @@ def _sample_config_data() -> dict:
     return yaml.safe_load(config_path.read_text(encoding="utf-8"))
 
 
+def test_load_yaml_warns_for_unknown_fields_with_their_paths(tmp_path, caplog):
+    data = _sample_config_data()
+    data["semantic_memroy"] = {"enabled": False}
+    data["resources"]["databasez"] = {}
+    data["episodic_memory"]["long_term_memory"]["rerankr"] = "rr"
+    data["episodic_memory"]["short_term_memory"]["message_capcity"] = 20
+    data["resources"]["rerankers"]["rr"] = {
+        "provider": "cohere",
+        "config": {"cohere_key": "unused", "modle": "rerank-v3.5"},
+        "base_url": "http://localhost:8000",
+    }
+    path = tmp_path / "typos.yml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING):
+        conf = Configuration.load_yml_file(str(path))
+
+    paths = {
+        "semantic_memroy",
+        "resources.databasez",
+        "episodic_memory.long_term_memory.rerankr",
+        "episodic_memory.short_term_memory.message_capcity",
+        "resources.rerankers.rr.config.modle",
+        "resources.rerankers.rr.base_url",
+    }
+    assert set(caplog.messages) == {
+        f"Unknown configuration field '{field_path}' is ignored" for field_path in paths
+    }
+    assert conf.resources.rerankers.cohere["rr"].model == "rerank-english-v3.0"
+    assert conf.resources.rerankers.cohere["rr"].base_url is None
+
+
+@pytest.mark.parametrize(
+    ("resource_type", "provider", "config"),
+    [
+        ("databases", "sqlite", {"path": "memmachine.db"}),
+        ("embedders", "openai", {"api_key": "unused"}),
+        ("language_models", "openai-responses", {"api_key": "unused"}),
+        ("rerankers", "cohere", {"cohere_key": "unused"}),
+    ],
+)
+def test_load_yaml_reports_unknown_keys_in_every_resource_type(
+    tmp_path, caplog, resource_type, provider, config
+):
+    data = _sample_config_data()
+    data["resources"][resource_type]["custom_resource"] = {
+        "provider": provider,
+        "config": {**config, "unknown_setting": "private-value", "empty_typo": None},
+        "misplaced_setting": "private-wrapper-value",
+    }
+    path = tmp_path / "resources.yml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING):
+        Configuration.load_yml_file(str(path))
+
+    prefix = f"resources.{resource_type}.custom_resource"
+    assert set(caplog.messages) == {
+        f"Unknown configuration field '{prefix}.{suffix}' is ignored"
+        for suffix in (
+            "config.unknown_setting",
+            "config.empty_typo",
+            "misplaced_setting",
+        )
+    }
+    assert "private-value" not in caplog.text
+    assert "private-wrapper-value" not in caplog.text
+
+
+def test_load_yaml_checks_nested_models_and_keeps_free_form_maps(tmp_path, caplog):
+    data = _sample_config_data()
+    long_term = data["episodic_memory"]["long_term_memory"]
+    long_term["segmenter"] = {"type": "text", "max_chunk_lenght": 123}
+    data["resources"]["language_models"]["bedrock"] = {
+        "provider": "amazon-bedrock",
+        "config": {
+            "region": "us-east-1",
+            "inference_config": {"max_tokens": 12, "toknes": 13},
+            "additional_model_request_fields": {"arbitrary": {"nested": [1, 2]}},
+        },
+    }
+    data["resources"]["rerankers"]["cohere_custom"] = {
+        "provider": "cohere",
+        "config": {
+            "cohere_key": "unused",
+            "additional_body_parameters": {"custom": {"unknown": True}},
+        },
+    }
+    path = tmp_path / "nested.yml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING):
+        conf = Configuration.load_yml_file(str(path))
+
+    assert set(caplog.messages) == {
+        "Unknown configuration field 'episodic_memory.long_term_memory.segmenter.max_chunk_lenght' is ignored",
+        "Unknown configuration field 'resources.language_models.bedrock.config.inference_config.toknes' is ignored",
+    }
+    bedrock = conf.resources.language_models.amazon_bedrock_language_model_confs[
+        "bedrock"
+    ]
+    assert bedrock.additional_model_request_fields == {"arbitrary": {"nested": [1, 2]}}
+    assert conf.resources.rerankers.cohere[
+        "cohere_custom"
+    ].additional_body_parameters == {"custom": {"unknown": True}}
+
+
+def test_load_valid_yaml_has_no_unknown_field_warnings(caplog):
+    path = find_config_file("episodic_memory_config.cpu.sample")
+
+    with caplog.at_level(logging.WARNING):
+        Configuration.load_yml_file(str(path))
+
+    assert caplog.messages == []
+
+
 def test_configuration_loads_without_semantic_memory_section():
     data = _sample_config_data()
     data.pop("semantic_memory")

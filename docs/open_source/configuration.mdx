@@ -10,6 +10,13 @@ MemMachine's configuration is managed through a `cfg.yml` file, which allows for
 
 All configuration items are organized under top-level keys in the `cfg.yml` file. References between components are made using string IDs, promoting reusability and clarity.
 
+When loading YAML, unknown fields produce a warning with their full configuration
+path, such as `episodic_memory.short_term_memory.message_capcity`. Loading continues
+with the recognized settings. This also applies to unknown keys beside a resource's
+`provider` and `config` fields. Free-form provider parameters, such as Bedrock's
+`additional_model_request_fields` and Cohere's `additional_body_parameters`, accept
+the provider's own keys.
+
 To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sample Config File](https://github.com/MemMachine/MemMachine/tree/main/sample_configs/episodic_memory_config.gpu.sample).
 
 ### Configuration Sections
