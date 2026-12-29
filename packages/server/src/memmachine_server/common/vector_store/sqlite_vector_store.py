@@ -399,8 +399,8 @@ class SQLiteVectorStorePartition(VectorStorePartition):
         }
 
         if engine_vectors:
-            # One hold for both, so no search sees the record's old vector gone
-            # and its new one not yet there.
+            # One hold for both, so no search runs between the two and finds
+            # neither vector.
             async with self._engine_lock.write_lock():
                 await self._search_engine.remove(engine_vectors.keys())
                 await self._search_engine.add(engine_vectors)
@@ -926,11 +926,11 @@ class SQLiteVectorStore(VectorStore):
         return records_table
 
     def _engine_lock_for(self, partition_uuid: UUID) -> AsyncRWLock:
-        """Get or create the lock guarding a partition's search engine.
+        """Get or create the lock that guards a partition's search engine.
 
-        Engines are not safe for concurrent use: searches take the read side,
-        everything else the write side. Shared by every handle on the
-        partition, and dropped with its engine when the partition is dropped.
+        A search takes the read side, and every other engine call takes the
+        write side. Every handle on the partition shares the lock. It is
+        removed together with the engine, by `drop_partition` and `shutdown`.
         """
         return self._engine_locks.setdefault(partition_uuid, AsyncRWLock())
 

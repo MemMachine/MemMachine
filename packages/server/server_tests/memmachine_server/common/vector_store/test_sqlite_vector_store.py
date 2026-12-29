@@ -1265,15 +1265,14 @@ class _GatedAfterRemoveEngine(VectorSearchEngine):
 
 
 class TestEngineAccess:
-    """The store serializes engine access: searches share, mutations exclude."""
+    """The store's lock around its search engine calls."""
 
     @pytest.mark.asyncio
     async def test_a_reader_never_sees_a_rewrite_half_done(self, tmp_path):
         """A rewrite removes the old vector and adds the new one as one step.
 
-        Engines are not safe for concurrent use, so the store holds the lock
-        across both calls. A query issued while the rewrite is parked between
-        them waits and sees the new vector, never neither.
+        The store holds the engine lock across both calls, so a query issued
+        between them waits, and then finds the new vector.
         """
         db_path = tmp_path / "test.db"
         engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")

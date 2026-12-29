@@ -45,8 +45,8 @@ class VectorSearchEngine(ABC):
 
     Results are returned ordered from best to worst.
 
-    Not safe for concurrent use; the owner serializes calls. Searches may run
-    concurrently with each other, and every other call runs alone.
+    The caller must not run `add`, `remove`, `save`, or `load` at the same
+    time as any other call. Searches may run at the same time as each other.
     Not safe across threads or processes.
     """
 
