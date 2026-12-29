@@ -61,7 +61,6 @@
             "icon": "puzzle-piece",
             "pages": [
               "install_guide/integrate/openclaw",
-              "install_guide/integrate/GPTStore",
               "install_guide/integrate/claude_code_mcp",
               "install_guide/integrate/LangGraph",
               "install_guide/integrate/LangChain",
