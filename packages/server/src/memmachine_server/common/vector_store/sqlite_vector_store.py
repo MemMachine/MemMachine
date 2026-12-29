@@ -264,11 +264,12 @@ class SQLiteVectorStorePartition(VectorStorePartition):
     the order in which they committed. A `query` does not take that lock.
     While an `upsert` replaces a record, a `query` can leave that record out.
 
-    Once an `upsert` or a `delete` has committed, its change to the engine is
-    finished, the wait for the engine lock included, even if the call is
-    cancelled. Any call cancelled while the search engine works on its behalf
-    raises `CancelledError` once that work has finished, and runs nothing
-    after it.
+    Once the transaction of an `upsert` or a `delete` is closed, a cancellation
+    of the call does not stop the rest: the change to the engine, the marking
+    of its operations as applied, and any save that it starts. The call raises
+    `CancelledError` after that, so an `upsert` or a `delete` that raises it may
+    have taken effect. A `query` that is cancelled during its search raises it
+    once the search has ended.
     """
 
     class _KeyFilter:
@@ -674,10 +675,11 @@ class SQLiteVectorStorePartition(VectorStorePartition):
             )
 
     async def _apply_engine_deletes(self, record_row_ids: Sequence[int]) -> None:
-        """Apply a committed delete to the search engine, then mark it applied.
+        """Remove the records' vectors from the engine after the SQLite commit.
 
-        SQLite already holds the delete, so call through
-        `_finish_despite_cancellation`: a cancellation must not leave the
+        This also marks the operations as applied, and saves the index if the
+        threshold is reached. Call it through `_finish_despite_cancellation`,
+        because the delete has committed and a cancellation must not leave the
         engine behind SQLite.
         """
         async with self._engine_lock.write_lock():
@@ -774,8 +776,9 @@ class SQLiteVectorStore(VectorStore):
     cannot be replayed. `startup` and `get_partition` raise `IndexLoadError` if
     a partition's saved index cannot be loaded.
 
-    A call cancelled while a search engine works on its behalf raises
-    `CancelledError` once that work has finished, and runs nothing after it.
+    A `startup`, `get_partition`, or `shutdown` that is cancelled while a search
+    engine works raises `CancelledError` once that work has finished. The store
+    is then not started, or not shut down, and the call can be made again.
     """
 
     def __init__(self, params: SQLiteVectorStoreParams) -> None:
@@ -1153,19 +1156,17 @@ class SQLiteVectorStore(VectorStore):
 
 
 async def _finish_despite_cancellation[T](work: Coroutine[None, None, T]) -> T:
-    """Await `work` to its end, then propagate any cancellation of the caller.
+    """Wait for `work` to end, then return its result or raise its error.
 
-    A search engine call may do its work in a thread, which a cancelled
-    `await` leaves running. `work` runs in a task of its own, which no
-    cancellation of the caller reaches, however often one arrives, so a lock
-    held around this call stays held until `work` has finished, and every
-    thread it awaited with it.
+    If the caller is cancelled in the meantime, this still waits for `work`,
+    however many times the caller is cancelled, and then raises
+    `CancelledError`. An error of `work` is then logged, not raised. A lock that
+    the caller holds around this call is therefore held until `work` and its
+    threads have ended.
 
-    A caller cancelled meanwhile then raises `CancelledError` instead of
-    returning. Nothing here uncancels the caller, so `Task.cancelling()`
-    counts every cancellation, and `asyncio.timeout` and task groups read the
-    outcome as they would any other. A failure of `work` after such a
-    cancellation is logged rather than raised.
+    The cancellation is not taken back, so `asyncio.timeout` and task groups
+    work as usual. A cancellation of every task, as at the end of
+    `asyncio.run`, also stops `work`.
     """
     task = asyncio.create_task(work)
     cancellation: asyncio.CancelledError | None = None
@@ -1178,7 +1179,9 @@ async def _finish_despite_cancellation[T](work: Coroutine[None, None, T]) -> T:
         return task.result()
     if not task.cancelled() and (failure := task.exception()) is not None:
         logger.error(
-            "A search engine operation failed after its caller was cancelled",
+            "Search engine work failed after its caller was cancelled. If it was "
+            "an upsert or a delete, searches may not show the change until the "
+            "next startup.",
             exc_info=failure,
         )
     raise cancellation

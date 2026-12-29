@@ -273,8 +273,9 @@ the store did nothing about this, two things would go wrong:
 - The store would release the engine lock while the thread still uses the
   engine, so another call could use the engine at the same time.
 - An `upsert` or a `delete` that was cancelled after its commit might never
-  change the engine. The change would be missing from searches until the next
-  startup replays it.
+  change the engine, or an `upsert` might remove the old vector and never add
+  the new one. Searches would not show the change until the next startup
+  replays it.
 
 The store therefore finishes the engine work first, however many times the
 caller is cancelled, and only then raises `CancelledError`. A deadline still
@@ -285,23 +286,20 @@ failure, because the caller gets the cancellation.
 ### What is finished
 
 - **A search, a save, a load, or a replay** can still be cancelled while it
-  waits for the engine lock. Once it has the lock, the store finishes the
-  engine call.
-- **An `upsert` or a `delete`** that has committed is finished completely: the
-  wait for the engine lock, the change to the engine, the marking of its
-  operations as applied, and any save that it starts.
-
-### What is not covered
-
-A cancellation during the commit itself can leave the change committed but not
-in the engine, until the next startup replays it. To close this gap, a
-transaction that has begun would have to run to its end. An `upsert` or a
-`delete` could then no longer be cancelled while it waits for SQLite's write
-lock.
+  waits for the engine lock, because it has not changed anything yet. Once it
+  has the lock, the store finishes its engine calls. It does not go on to mark
+  or trim operations in the log, which loses nothing, because replaying them
+  again is harmless.
+- **An `upsert` or a `delete`** has already changed SQLite. Once its
+  transaction is closed, it is finished completely: the wait for the engine
+  lock, the change to the engine, the marking of its operations as applied,
+  and any save that it starts.
 
 ### What it costs
 
-The engine work runs in a task of its own, which adds one trip through the
-event loop to each engine call. With one record or query for each call, on a
-partition of 2,000 records with 64-dimensional vectors, queries lost 6 to 8
-percent of their throughput, and replacing single records lost 2 to 8 percent.
+The store makes one extra task for each `query`, one for each `upsert` or
+`delete`, and one for each save. Queries lost 7 percent of their throughput,
+and replacing single records lost 2 percent. This was measured with the
+USearch engine and a file-backed store without saves, on a partition of 2,000
+records with 64-dimensional vectors, with one query or record for each call
+and a limit of 10 (medians of three runs, the same in two rounds).

@@ -1382,9 +1382,9 @@ class TestCancellation:
 
     Engines do their work in a thread, which a cancellation of the awaiting
     task leaves running. The call holds the lock until that work ends, so no
-    other engine call overlaps it, and then raises `CancelledError`. Once a
-    write has committed, its whole engine update runs, the wait for the lock
-    included.
+    engine call that the lock excludes runs beside it, and then raises
+    `CancelledError`. An `upsert` or a `delete` whose transaction is closed
+    finishes its whole change to the engine, the wait for the lock included.
     """
 
     @pytest.mark.asyncio
@@ -1506,7 +1506,7 @@ class TestCancellation:
     async def test_an_upsert_cancelled_waiting_for_the_engine_lock_still_applies(
         self, tmp_path, monkeypatch
     ):
-        """Once its row commits, an upsert reaches the engine however it ends.
+        """An upsert cancelled while it waits for the engine lock still changes the engine.
 
         The upsert commits and waits for the engine lock behind a parked
         search. Cancelled there, it still applies once the search ends, and
@@ -1550,7 +1550,7 @@ class TestCancellation:
     async def test_a_delete_cancelled_waiting_for_the_engine_lock_still_applies(
         self, tmp_path, monkeypatch
     ):
-        """Once its row is gone, a delete reaches the engine however it ends.
+        """A delete cancelled while it waits for the engine lock still changes the engine.
 
         The delete commits and waits for the engine lock behind a parked
         search. Cancelled there, it still removes the vector once the search
