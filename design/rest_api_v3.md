@@ -1,4 +1,4 @@
-# REST API v3: raw events in, one mounted API for each memory
+# HTTP API v3: raw events in, one mounted API for each memory
 
 **Status: proposal.** Nothing here is implemented.
 
@@ -186,6 +186,43 @@ Three rules hold for every route:
   else that doesn't exist answers 204,** so a deletion can be repeated after a
   lost answer.
 
+### The standard for every collection
+
+Every route in this API follows these rules, and so does every route that is added
+later. A collection is a set of things of one kind, such as `/events`.
+
+| | One | Many |
+|---|---|---|
+| Create | `POST /things` | `POST /things/batch-create` |
+| Read | `GET /things/{id}` | `POST /things/batch-get` |
+| Delete | `DELETE /things/{id}` | `POST /things/batch-delete` |
+| List | | `GET /things` |
+
+- **A collection offers only what it needs,** but what it offers has these paths,
+  methods, and meanings. A new operation on many things is `batch-<verb>`.
+- **One thing uses plain HTTP.** Creating answers 201 with the thing, or 202 if it isn't
+  ready yet.
+- **Many things are always a `POST`,** also for reading and deleting. They need a body,
+  and HTTP gives a body in a `GET` or `DELETE` no meaning. Creating answers 201, reading
+  200, and deleting 204.
+- **The bodies have one form:** `{"items": [...]}` to create, and `{"ids": [...]}` to
+  read or delete. Where callers have ids of their own, `external_ids` can take the place
+  of `ids`. A request has one or the other.
+- **A batch create happens whole or not at all,** and answers `{"items": [...]}` in the
+  order of the request.
+- **A batch read answers `items` and `not_found`,** since something can be deleted at any
+  time. A batch delete ignores what is already gone.
+- **A batch has a limit** on its number of items and its size, which the OpenAPI document
+  gives. A larger one answers 413.
+- **A list is only for going through everything,** in pages, with filters that the
+  collection defines.
+- **What isn't one of these is a `POST` to a verb** under what it works on, such as
+  `/episodic-memory/search`.
+- **An `{id}` in a path is always the server's,** or a name that can't be used by two
+  things at once.
+
+Google, HubSpot, and Square pair single routes with named batch routes in the same way.
+
 ### Partitions
 
 | Method and path | Effect | Success |
@@ -224,21 +261,23 @@ A name can't contain `/`. The server registers a v2 project under
 
 | Method and path | Effect | Success |
 |---|---|---|
-| `POST .../events` | Add a batch | 201 |
-| `GET .../events` | List in pages, in the order of acceptance, or find by `external_id` | 200 |
+| `POST .../events` | Add one | 201 |
+| `POST .../events/batch-create` | Add many | 201 |
+| `GET .../events` | List in pages, in the order of acceptance | 200 |
 | `GET .../events/{id}` | Read one, with its processing status | 200 |
+| `POST .../events/batch-get` | Read many, by `id` or by `external_id` | 200 |
 | `DELETE .../events/{id}` | Delete one | 204 |
-| `POST .../events/delete` | Delete a batch, by `id` or by `external_id` | 204 |
+| `POST .../events/batch-delete` | Delete many, by `id` or by `external_id` | 204 |
 
 There is no update. Deleting an event and adding it again does the same, and keeps
 the logic simple for the store and for every memory, which then only ever see an
 event appear or disappear. An update can be added if it turns out to be necessary.
 
-An event's fields are the event model's (#1909). As an example of an add:
+An event's fields are the event model's (#1909). As an example of a batch:
 
 ```json
 {
-  "events": [
+  "items": [
     {
       "external_id": "support-chat/8841/message/12",
       "timestamp": "2026-12-28T14:35:27-08:00",
@@ -267,7 +306,7 @@ can tell afterward which moment it meant.
 Property values keep their types: strings, numbers, and booleans
 ([#2068](https://github.com/MemMachine/MemMachine/issues/2068)). Their keys follow the [property key rule](property_keys.md).
 
-**Adding.** A batch is accepted or refused whole, on what it carries alone. The
+**Adding.** A batch is judged on what it carries alone. The
 event model's rules are strict enough for every memory, so an event that one of
 them could not hold is refused here, and not later by that memory.
 Once the request answers, the events are stored, and every memory will process
@@ -355,8 +394,8 @@ semantic memory does for features.
 
 **Finding events.**
 
-- **By id, or by paging through all of them** in the order in which they were
-  accepted. An event is there as soon as its add answers, and new events appear
+- **By `id` or `external_id`, or by paging through all of them** in the order in which
+  they were accepted. An event is there as soon as its add answers, and new events appear
   only at the end, so a caller can page to the end and later continue from there.
 - **By what they say:** search a memory, within a range of time if needed. Each of
   episodic memory's hits has its event's `id` and `external_id`.
