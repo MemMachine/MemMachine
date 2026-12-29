@@ -326,7 +326,7 @@ async def test_generate_response_uses_parent_parsing(
 async def test_generate_parsed_response_reads_a_litellm_message(
     model_params: LiteLLMLanguageModelParams,
 ) -> None:
-    """A structured answer is parsed from LiteLLM's message type."""
+    """A structured answer is parsed when the message has no `refusal` attribute."""
 
     class Answer(BaseModel):
         text: str

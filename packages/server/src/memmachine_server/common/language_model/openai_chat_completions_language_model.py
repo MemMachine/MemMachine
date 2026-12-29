@@ -4,7 +4,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from typing import Any, TypeVar, cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import json_repair
 import openai
@@ -121,7 +121,7 @@ class OpenAIChatCompletionsLanguageModel(LanguageModel):
         user_prompt: str | None = None,
         max_attempts: int = 1,
     ) -> T | None:
-        """Generate a structured response parsed into the given model."""
+        """Generate a structured response parsed into the given Pydantic model."""
         async with self._tracker("generate_parsed_response"):
             if max_attempts <= 0:
                 raise ValueError("max_attempts must be a positive integer")
@@ -150,6 +150,7 @@ class OpenAIChatCompletionsLanguageModel(LanguageModel):
             return await self._normalize_parsed_chat_completion_response(
                 response=response,
                 output_format=output_format,
+                generate_response_call_uuid=generate_response_call_uuid,
             )
 
     async def generate_response(
@@ -340,16 +341,20 @@ class OpenAIChatCompletionsLanguageModel(LanguageModel):
         self,
         response: ChatCompletion | AsyncIterator[object] | object,
         output_format: type[T],
+        generate_response_call_uuid: UUID,
     ) -> T:
         if not self._is_streaming_response(response):
             response = cast(ChatCompletion, response)
             self._collect_usage_metrics(response)
             choice = response.choices[0]
             if choice.finish_reason in ("length", "content_filter"):
-                raise ExternalServiceAPIError(
+                error_message = (
+                    f"[call uuid: {generate_response_call_uuid}] "
                     "The model's response is incomplete: "
-                    f"finish reason {choice.finish_reason!r}"
+                    f"finish reason {choice.finish_reason!r}, usage {response.usage}"
                 )
+                logger.error(error_message)
+                raise ExternalServiceAPIError(error_message)
             return TypeAdapter(output_format).validate_json(
                 choice.message.content or ""
             )

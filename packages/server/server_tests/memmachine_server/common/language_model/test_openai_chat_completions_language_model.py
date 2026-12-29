@@ -13,6 +13,7 @@ from openai.types.chat.chat_completion_message_function_tool_call import (
     Function as ToolCallFunction,
 )
 from pydantic import BaseModel, Field, ValidationError
+from pydantic.dataclasses import dataclass as pydantic_dataclass
 
 from memmachine_server.common.data_types import ExternalServiceAPIError
 from memmachine_server.common.language_model.openai_chat_completions_language_model import (
@@ -20,6 +21,7 @@ from memmachine_server.common.language_model.openai_chat_completions_language_mo
     OpenAIChatCompletionsLanguageModelParams,
 )
 from memmachine_server.common.metrics_factory import MetricsFactory
+from memmachine_server.semantic_memory.semantic_llm import SemanticConsolidateMemoryRes
 
 
 class FakeAsyncStream:
@@ -47,11 +49,17 @@ class ParsedResponse(BaseModel):
 
 
 class NestedParsedResponse(BaseModel):
-    """A model with the parts that a strict schema rewrites."""
+    """A model with parts that a strict schema rewrites, such as defaults."""
 
+    main: ParsedResponse = Field(description="The main answer")
     responses: list[ParsedResponse] = Field(default_factory=list)
     best: ParsedResponse | None = None
     note: str = Field("", description="Free text")
+
+
+@pydantic_dataclass
+class ParsedDataclass:
+    answer: str
 
 
 def make_chat_completion(data: dict[str, Any]) -> openai_chat.ChatCompletion:
@@ -337,16 +345,23 @@ async def test_generate_parsed_response_success(mock_async_openai, minimal_confi
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("output_format", [ParsedResponse, NestedParsedResponse])
+@pytest.mark.parametrize(
+    ("output_format", "content"),
+    [
+        (ParsedResponse, '{"answer":"ok","confidence":0.9}'),
+        (NestedParsedResponse, '{"main":{"answer":"ok","confidence":0.9}}'),
+        (SemanticConsolidateMemoryRes, '{"keep_memories":[]}'),
+    ],
+)
 async def test_generate_parsed_response_sends_the_response_format_of_sdk_parse(
-    output_format,
+    output_format, content
 ):
     """Test the request asks for the same schema as the SDK's own parse()."""
     sent_response_formats = []
 
     def respond(request: httpx.Request) -> httpx.Response:
         sent_response_formats.append(json.loads(request.content)["response_format"])
-        completion = make_single_choice_completion('{"answer":"ok","confidence":0.9}')
+        completion = make_single_choice_completion(content)
         return httpx.Response(200, json=completion.model_dump())
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http_client:
@@ -371,9 +386,10 @@ async def test_generate_parsed_response_incomplete_response(
     mock_async_openai,
     full_config,
     mock_metrics_factory,
+    caplog,
     finish_reason,
 ):
-    """Test an incomplete response raises the documented error and is still counted."""
+    """Test an incomplete response is logged and counted, and raises the documented error."""
     mock_client = mock_async_openai.return_value
     mock_client.chat.completions.create.return_value = make_single_choice_completion(
         '{"answer":"ok","confidence":0.9}', finish_reason=finish_reason
@@ -382,6 +398,8 @@ async def test_generate_parsed_response_incomplete_response(
     lm = OpenAIChatCompletionsLanguageModel(full_config)
     with pytest.raises(ExternalServiceAPIError, match=finish_reason):
         await lm.generate_parsed_response(ParsedResponse)
+
+    assert finish_reason in caplog.text
 
     counted = [
         call.kwargs["value"]
@@ -412,7 +430,7 @@ async def test_generate_parsed_response_accepts_other_finish_reasons(
     [
         (None, "I can't help with that."),
         ("", None),
-        ('{"answer":"ok",', None),
+        ('{"answer":"ok","confidence":0.9', None),
         ('{"answer":"ok"}', None),
     ],
     ids=["refused", "empty", "broken JSON", "missing field"],
@@ -452,13 +470,14 @@ async def test_generate_parsed_response_does_not_default_missing_content(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("output_format", [dict, ParsedDataclass])
 async def test_generate_parsed_response_requires_a_pydantic_model(
-    mock_async_openai, minimal_config
+    mock_async_openai, minimal_config, output_format
 ):
-    """Test an output format without a schema fails before any request."""
+    """Test an output format that isn't a Pydantic model fails before any request."""
     lm = OpenAIChatCompletionsLanguageModel(minimal_config)
     with pytest.raises(TypeError, match="Pydantic model"):
-        await lm.generate_parsed_response(dict)
+        await lm.generate_parsed_response(output_format)
 
     mock_async_openai.return_value.chat.completions.create.assert_not_awaited()
 
