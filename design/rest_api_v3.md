@@ -1,7 +1,7 @@
 # REST API v3: raw events in, one mounted API for each memory
 
-**Status: proposal.** Nothing here is implemented. [Open
-questions](#open-questions) lists what is undecided.
+**Status: proposal.** Nothing here is implemented. One [question is
+open](#open-question).
 
 A caller gives MemMachine *events*, the raw record of what happened, and each
 memory derives data of its own from them. The v2 API presents both as
@@ -117,7 +117,7 @@ With one scope that means one memory, each thing has one place:
 |---|---|
 | A user, or a group that shares a memory | The partition |
 | A chat, an agent's run, or a repository's commits | The event's `stream_id` |
-| A project, a repository, or a channel | A property of the event |
+| A project | A property of the event |
 | Who said something | The event's source and author |
 
 ## Components are mounted
@@ -143,8 +143,7 @@ What follows:
   results, under a key for each. Nobody owns it, no caller needs all of it, and it
   makes a poor tool for a model, which needs few parameters that all matter.
 - **Adding a memory changes no existing route,** and neither does removing one.
-  A memory that a deployment doesn't enable isn't mounted, so its paths answer
-  404.
+  A memory that a deployment doesn't list isn't mounted, so its paths answer 404.
 - **A component can't be reached without a scope.** Its code runs only once the
   server has found the partition, and it is given that partition, not the text
   of the path.
@@ -152,18 +151,12 @@ What follows:
   models. They share the partition, the error type, and the paging form, and
   nothing else.
 
-A memory that a deployment turns off is therefore not served by any route, which
-v2's `semantic_memory.enabled` doesn't ensure
-([#1600](https://github.com/MemMachine/MemMachine/issues/1600)).
-
 The event store is a component that has no consumer: it is the source that the
 consumers read.
 
 A component's name is permanent. The ingot store keeps a consumer's progress
 under its name, and a consumer registered under another name starts from the
 first event. A path can therefore be renamed only if the consumer's name stays.
-Turning a memory off has the same weight: the store keeps work for a registered
-consumer until it is done, and an unregistered one that returns starts over.
 
 ## Two planes
 
@@ -262,6 +255,22 @@ An event's fields are the event model's (#1909). As an example of an add:
 }
 ```
 
+**One event for each record of the source.** An event can have several blocks, and a
+block that isn't ordinary content says what it is in its `act`. So a model's response
+that a harness stores as one record stays one event:
+
+```json
+"blocks": [
+  {"kind": "text", "text": "I should look at the change first.",
+   "act": {"kind": "reasoning"}},
+  {"kind": "json", "json": {"command": "gh pr diff 2125"},
+   "act": {"kind": "tool_call", "call_id": "c_41", "name": "run_command"}}
+]
+```
+
+An integration copies the record's id, time, and place, and has nothing to split or
+make up. A source that records a time for each part gives an event for each.
+
 **Two times.** The caller gives `timestamp`, when the event happened. A read also
 answers with `received_at`, when the server stored it, which helps to explain a late or
 imported event. The second isn't called `created_at`. In most APIs that is when the
@@ -347,12 +356,9 @@ can be deleted and added again. Elasticsearch [breaks ties between
 timestamps](https://www.elastic.co/docs/explore-analyze/query-filter/languages/eql) in
 the same way, with a field that the caller picks.
 
-Events that are equal in both are in the order of the request's list, since the server
-gives the events of one add ids that sort in that order, as v2 does. So when one line
-of a transcript becomes several events, they can share its number, and only need an
-`external_id` each. A caller that
-sends no tiebreaker still keeps the order within each add. Between two adds, its events
-of the same time have a fixed but arbitrary order.
+Events that are equal in both keep the order of the request's list, since the server
+gives the events of one add ids that sort in that order, as v2 does. Between two adds,
+their order is fixed but arbitrary.
 
 The tiebreaker is a part of the event, so sending an event again with another one is a
 conflict. An integration has to take it from something that doesn't change.
@@ -429,7 +435,7 @@ Both are read-only. Episodic memory has no other routes: its content comes from
 events, and is deleted by deleting them.
 
 **Search** takes a `query` string, a `limit`, and optional filters: `since`,
-`until`, `stream_ids`, `source_ids`, `block_kinds`, and a `filter` on properties. A hit
+`until`, `stream_ids`, `source_ids`, `acts`, and a `filter` on properties. A hit
 is a segment: its id, its event's two ids, and the event's timestamp, stream, source,
 context, matching block, and properties.
 
@@ -439,20 +445,11 @@ order, and the ids to continue from in each direction. An id is absent where the
 timeline ends. An expansion stays within the stream of its segment.
 
 **Hits are in the order of time,** oldest first, like an expansion. `limit` keeps the
-best matches, and their order then shows what happened when. The research so far has
-time ahead or level:
-
-- The same facts from a memory, given in the order of time and not of rank, were answered
-  [91.8% and not 87.7% right on LongMemEval, and 84.0% and not 84.5% on
-  LoCoMo](https://arxiv.org/abs/2612.40094). The samples are small, so neither
-  difference is certain.
-- Passages of one document, in their original order, beat the order of rank [clearly
-  with many passages](https://arxiv.org/abs/2409.01666) and hardly with 8, and [in every
-  benchmark and budget](https://arxiv.org/abs/2506.03989) of a second study.
-- With five passages of different documents, [rank did no better than a random
-  order](https://arxiv.org/abs/2505.15561).
-
-An order by rank can be added as an option if a caller needs it.
+best matches, and their order then shows what happened when. The research so far finds
+the order of time [level with rank or ahead of it](https://arxiv.org/abs/2612.40094),
+from small samples for memories, and [clearly
+ahead](https://arxiv.org/abs/2409.01666) for many passages of one document. An order by
+rank can be added as an option.
 
 **Filters are structured.** `filter` is a JSON tree and not a language to learn, so the
 OpenAPI document describes it fully and a mistake in it is refused:
@@ -741,48 +738,18 @@ goes:
 
 ### Customers' own models, keys, and databases
 
-None of this is in the first version, and nothing in this API prevents it. What a
-customer brings decides where it can run:
+None of this is in the first version, and nothing in this API prevents it. It depends on
+what a customer brings:
 
-| The customer brings | Where it can run | Why |
-|---|---|---|
-| A database, or a whole cloud account | A deployment of their own | It is where the data lives. Shared with the deployment's own, each request and deletion would depend on both |
-| An embedder | A deployment of their own | Vectors of two embedders can't be compared, and can differ in length, so it needs vector storage set up for it |
-| A key for a language model of a known provider | A shared deployment | It stores nothing, and only its text comes back |
-| The address of their own language model | A shared deployment, with the protections below | The server then calls an address that a customer chose |
-
-Other services draw the line in the same place:
-
-- **Zep** takes a customer's language model accounts for the whole account or for a
-  project, and [uses no embedder of theirs](https://help.getzep.com/bring-your-own-llm).
-- **Redis Agent Memory** takes one key for both kinds of model, [for a whole memory
-  service](https://redis.io/docs/latest/operate/iris/agent-memory/model-configuration/).
-  A service keeps its data in a database that the customer picks, and its embedder
-  can't be changed.
-- **Pinecone** runs in [the customer's cloud
-  account](https://docs.pinecone.io/guides/production/bring-your-own-cloud) when the
-  customer brings the infrastructure.
-
-None of them takes a key for each end user. So a key here would belong to a customer,
-and serve all of that customer's partitions.
-
-An address that a customer chose can be used against others, so it needs:
-
-- **No way into the internal network.** Private addresses are refused, both when the
-  address is saved and when the server connects, since a name can later point
-  elsewhere. [Portkey](https://portkey.ai/docs/product/ai-gateway/custom-hosts) does
-  both.
-- **Never the deployment's own key.** Weaviate now sends its own keys only to [the
-  provider's address or to approved
-  ones](https://docs.weaviate.io/weaviate/model-providers/openai/embeddings).
-- **Limits for each customer** on time, answer size, and calls at once. Otherwise a
-  slow endpoint holds the workers that everybody shares.
-- **Failures that count against that customer only,** and don't make the server treat
-  the memory as broken for all.
-
-A list of known providers avoids the first two, so it should come before free
-addresses. The key belongs to the customer and not to an event or a request, since
-processing runs after the add has answered.
+- **A database or an embedder** needs a deployment of its own. A database is where the
+  data lives. Vectors of two embedders can't be compared and can differ in length, so an
+  embedder needs vector storage set up for it.
+- **A key for a language model** can be used in a shared deployment, since it stores
+  nothing. It would belong to a customer, and serve all of that customer's partitions.
+  Processing runs after the add has answered, so a key can't come with a request.
+- **The address of a customer's own model** could be used against others. It needs
+  protection from reaching the internal network and from receiving the deployment's
+  keys, and limits, so that a slow one doesn't hold the workers that all share.
 
 ## Alternatives considered
 ## Alternatives considered
@@ -837,17 +804,16 @@ partition, and a client moves by adding its events to a new partition.
 ## Open question
 
 **What is a partition called in public?** (#1812) Not "project", which is what v2 calls
-it: one user's memory spans projects, and a project can be short. Nor "user", since a
-group or an application can have one too. "Partition" is the word the code uses, where
-it also names the parts that a memory divides its own storage into.
+it: one user's memory spans projects, and a project can be short. Nor "user" or
+"tenant": a group can have one too, and one customer can have many.
 
-The proposal is **"namespace"**. Supermemory has [the same
-concept](https://supermemory.ai/docs/concepts/container-tags), an isolated memory for a
-user, a project, or any other scope, and renamed it to that from "container tag". It
-also has it in the path, one for each request. Pinecone and turbopuffer use the word for
-their isolated sets of data. "Tenant" is the usual word for a customer, but one customer
-can have many of these. "Partition" itself is public in databases such as Milvus and
-Azure Cosmos DB, but there it is a way to divide the storage of one collection, which
-readers would expect here too. In Redis Agent Memory and Amazon Bedrock AgentCore, a namespace
-only groups memories within a store, so the documentation has to say that ours are
-isolated.
+- **"Partition"** is the word the code uses, so one word would serve everywhere. Milvus
+  and Azure Cosmos DB use it in public, and suggest a partition for each tenant. Theirs
+  can also be queried together, which ours never can.
+- **"Namespace"** is what [Supermemory](https://supermemory.ai/docs/concepts/container-tags)
+  calls the same thing. Pinecone and turbopuffer use it for isolated sets of data. In
+  Redis Agent Memory and Amazon Bedrock AgentCore it only groups memories within a
+  store, and the partition registry uses it for something else.
+
+The proposal is to keep "partition", and to say in the first sentence about it that
+nothing is shared or searched across two of them.
