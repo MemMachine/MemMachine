@@ -234,7 +234,7 @@ A name can't contain `/`. The server registers a v2 project under
 | Method and path | Effect | Success |
 |---|---|---|
 | `POST .../events` | Add a batch | 201 |
-| `GET .../events` | List in pages, in the order of acceptance or by time, or find by `external_id` | 200 |
+| `GET .../events` | List in pages, in the order of acceptance, or find by `external_id` | 200 |
 | `GET .../events/{id}` | Read one, with its processing status | 200 |
 | `DELETE .../events/{id}` | Delete one | 204 |
 | `POST .../events/delete` | Delete a batch, by `id` or by `external_id` | 204 |
@@ -252,6 +252,7 @@ An event's fields are the event model's (#1909). As an example of an add:
       "external_id": "support-chat/8841/message/12",
       "timestamp": "2026-12-28T14:35:27-08:00",
       "stream_id": "7d1f0c52-3c0e-4c55-9a55-1f3b8a0f6c21",
+      "stream_position": 12,
       "source_id": "u_8f3a",
       "context": {"author": {"name": "Caroline"}},
       "blocks": [{"kind": "text", "text": "I joined a support group."}],
@@ -321,25 +322,31 @@ store and its indexes stay as they are, whatever length the string has.
 In the API, an `id` is a string that a caller doesn't interpret, so that its form can
 change.
 
-**Order at the same time.** A memory orders a stream by the time of its events, and
-events with the same time by the order in which the server accepted them: first by
-add, and then by the place in the request's list.
+**Order within a stream.** A memory orders a stream's events by:
 
-Such ties are common in the transcripts of coding agents, and their order can matter.
-The reasoning and the text of one response can carry the same time, and so can a
-message and the tool call that follows it. Only the source knows which came first, and
-a caller that reads a transcript from start to end passes that order on without doing
-anything for it.
+1. `timestamp`, when the event happened.
+2. `stream_position`, the event's place in its source, such as the line of a transcript
+   or the number that a harness gives its messages. It is an optional integer, 0 if it
+   is missing, and may have gaps.
+3. The server's id, so that the order is always the same.
 
-The rule has two limits. Adds that run at the same time can swap events with the same
-time. And an event that is deleted and added again moves behind the others of its
-time, unless these are added again too. Neither moves an event past one of another
-time. If that turns out not to be enough, an optional field for the caller's own order
-can be added without breaking a client.
+Only events of one stream are compared by position. Where a result mixes streams, such
+as a search ordered by time, events of the same time are grouped by stream first.
 
-The ingot store already numbers what a partition accepts. That number breaks the tie,
-and stays inside the server, since it would look like the order of everything. #1909
-sorts by the caller's UUIDs instead, which no longer reach the memories.
+The second step is needed because ties are common and can matter. Some agents record
+whole seconds, so a prompt and its answer can carry the same time, and only the source
+knows which came first. With the position on the event, its place doesn't depend on how
+it arrived: adds can run at once, a failed one can be sent again late, and an event can
+be deleted and added again.
+
+Events with the same time and position are in the order of the request's list, since the
+server gives the events of one add ids that sort in that order, as v2 does. So one line
+of a transcript that becomes several events needs no numbering of its own. A caller that
+sends no positions still keeps the order within each add. Between two adds, its events
+of the same time have a fixed but arbitrary order.
+
+The position is a part of the event, so sending an event again with another one is a
+conflict. An integration has to take it from something that doesn't change.
 
 **Deleting.** When a deletion answers, no read returns the event. Each memory
 then removes what it derived from the event alone. Semantic memory doesn't do
@@ -353,9 +360,8 @@ semantic memory does for features.
 - **By id, or by paging through all of them** in the order in which they were
   accepted. An event is there as soon as its add answers, and new events appear
   only at the end, so a caller can page to the end and later continue from there.
-- **By time:** `since` and `until` list events in the order in which they happened.
-- **By what they say:** search a memory. Each of episodic memory's hits has its
-  event's `id` and `external_id`.
+- **By what they say:** search a memory, within a range of time if needed. Each of
+  episodic memory's hits has its event's `id` and `external_id`.
 
 **Processing status.** Reading an event says how far each memory that consumes
 events has got with it:
@@ -383,23 +389,16 @@ ingots only by an id that the store makes. The event routes also need to:
    store already numbers them in that order.
 3. **Ask, for given ingots, how far each consumer is:** done, not done, or failed
    at least once. The store already records this for its own use.
-4. **List a partition's live ingots by the time at which they happened.** The store
-   has to be given that time beside the content, and to index it. It is the one
-   field that every event has and that callers browse and clean up by. The time is
-   then kept only there, so that the content can't contradict it. The ingot store's
-   own design decides this. The alternative is a consumer that keeps ids and times,
-   whose list would lag behind the adds.
-
-5. **Number the ingots of one add in the order of its list, and give consumers each
-   ingot's number,** so that a memory can order events of the same time by it.
+4. **Give the ingots of one add incarnation UUIDs that sort in the order of its list.**
+   It makes as many UUIDs as it needs, sorts them, and hands them out in turn.
 
 **Met outside the store, or possible later.** Each row says whether it would
 change what the store keeps, since that is what is hard to add afterward:
 
 | Requirement | How it would be met | Changes the store's tables? |
 |---|---|---|
-| Find or count events by source or property | A consumer that keeps their ids and those fields, but no content | No |
-| Delete all events before a date, or of a source | List them by time, or through such a consumer, and delete by id | No |
+| List, find, or count events by time, source, or property | A consumer that keeps their ids and those fields, but no content | No |
+| Delete all events before a date, or of a source | Find them through such a consumer, and delete by id | No |
 | Wait until an event has been processed | Ask for the status until it is done | No |
 | Add an identical event again and succeed | The event routes compare the refused events with the stored ones, and send the rest | No |
 | Derive one partition again, for a new embedder | One consumer starts one partition over | No, but the store needs an operation for it |
@@ -407,9 +406,8 @@ change what the store keeps, since that is what is hard to add afterward:
 | Images, audio, and files | An event refers to them, or the limit on an ingot's size grows | No, if events refer to them |
 | Refuse an add while a partition has too much waiting | A new error, which says to try again | No |
 
-Two things are hard to add after the first release: the order of acceptance, which
-can't be recovered and which #2025 stores, and the time of the event, which changes
-the store's tables.
+One thing can't be added later: the order of acceptance has to be stored from the first
+release, since it can't be recovered. #2025 stores it.
 
 ### Episodic memory
 
@@ -762,9 +760,8 @@ processing runs after the add has answered.
 - **Change v2 in place.** Nearly every path, method, body, and error changes, so
   every client breaks either way. A new version lets each one move when it is
   ready.
-- **Let the ingot store list events by every field.** Each field would change its
-  tables, and the store would have to know what an event is. Time is the exception,
-  since every event has one.
+- **Let the ingot store list events by time, source, or property.** Each field would
+  change its tables, and the store would have to know what an event is.
 - **Call it v1,** as #1690 does. An earlier v1 API was removed, and a v1 that is
   newer than v2 misleads.
 - **Make the MCP server a client of the REST API,** in a program of its own. That
