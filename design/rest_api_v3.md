@@ -1,7 +1,6 @@
 # REST API v3: raw events in, one mounted API for each memory
 
-**Status: proposal.** Nothing here is implemented. [Open
-questions](#open-questions) lists what is undecided.
+**Status: proposal.** Nothing here is implemented.
 
 A caller gives MemMachine *events*, the raw record of what happened, and each
 memory derives data of its own from them. The v2 API presents both as
@@ -261,8 +260,9 @@ server created the object, but v2 and Redis Agent Memory use it for when the eve
 happened, so on an event it can be read either way. For a partition, which only has
 the first meaning, `created_at` is clear.
 
-A time without an offset from UTC is refused, since nobody can tell afterward which
-moment it meant.
+Times are accepted and returned to the microsecond, since some agents record several
+events within a millisecond. A time without an offset from UTC is refused, since nobody
+can tell afterward which moment it meant.
 
 Property values keep their types: strings, numbers, and booleans
 ([#2068](https://github.com/MemMachine/MemMachine/issues/2068)). Their keys follow the [property key rule](property_keys.md).
@@ -418,9 +418,14 @@ Both are read-only. Episodic memory has no other routes: its content comes from
 events, and is deleted by deleting them.
 
 **Search** takes a `query` string, a `limit`, and optional filters: `since`,
-`until`, `stream_ids`, `source_ids`, `block_kinds`, and a `filter` on properties. A hit
+`until`, `stream_ids`, `source_ids`, `acts`, and a `filter` on properties. A hit
 is a segment: its id, its event's two ids, and the event's timestamp, stream, source,
 context, matching block, and properties.
+
+An event's *act* says that its content is reasoning, a tool call, a tool's result, or
+text that a harness inserted (#1909). Ordinary content, such as a message or a commit,
+has none. `acts` takes a list of these, and `none` for events without one, so
+`["none"]` searches ordinary content only.
 
 **Expand** takes a `segment_id`, a `direction` (`around`, `earlier`, or
 `later`), a `limit`, and the same filters. It returns segments in timeline
@@ -790,18 +795,3 @@ Each step is a pull request or a short stack, and leaves the server working.
 From step 5 until step 9, both versions are served. They don't share data,
 because the data model changes too much: a v2 project isn't visible as a v3
 partition, and a client moves by adding its events to a new partition.
-
-## Open questions
-
-### Can an event hold several acts?
-
-(#1909) An *act* says that content is reasoning, a tool call, a tool's result, or text
-that a harness inserted. Some harnesses store a model's whole response as one record,
-with reasoning, text, and calls in it.
-
-- **One act for each event,** in its context, as #1909 has it. Such a record is split
-  into events, and the integration has to make an `external_id` for each part.
-- **An act on each block.** The record stays one event, with its own id. A tool result
-  of several blocks repeats its act on each.
-
-The answer also decides whether a search filters by act or by `block_kinds`.
