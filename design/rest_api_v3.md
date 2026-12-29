@@ -261,6 +261,13 @@ An event's fields are the event model's (#1909). As an example of an add:
 }
 ```
 
+**Two times.** The caller gives `timestamp`, when the event happened. A read also
+answers with `received_at`, when the server stored it, which helps to explain a late or
+imported event. The second isn't called `created_at`. In most APIs that is when the
+server created the object, but v2 and Redis Agent Memory use it for when the event
+happened, so on an event it can be read either way. For a partition, which only has
+the first meaning, `created_at` is clear.
+
 A time without an offset from UTC is refused, since nobody can tell afterward which
 moment it meant.
 
