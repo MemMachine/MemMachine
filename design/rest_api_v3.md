@@ -322,12 +322,11 @@ store and its indexes stay as they are, whatever length the string has.
 In the API, an `id` is a string that a caller doesn't interpret, so that its form can
 change.
 
-**Streams have no route of their own.** A stream is a name on its events, and exists
-while it has any. What a reader should know about it goes on each event, as it was at
-that moment: a channel's name or a working directory in the context, and what callers
-filter by in the properties. A title often comes after the first events and can change,
-so it would need a record that can be updated. None is planned until a memory uses it.
-Such a record can be added later under the same `stream_id`.
+**A stream is only an id.** `stream_id` is the source's own permanent id, such as a
+Slack channel's or a session's, and not a name, which can change. Streams have no route
+and no metadata here. Titles, topics, and the like depend on the application, which has
+them already and can look them up by the id. If a memory ever needs them, a record can
+be added later under the same `stream_id`.
 
 **Order.** A memory orders events by:
 
@@ -440,9 +439,20 @@ order, and the ids to continue from in each direction. An id is absent where the
 timeline ends. An expansion stays within the stream of its segment.
 
 **Hits are in the order of time,** oldest first, like an expansion. `limit` keeps the
-best matches, and their order then shows what happened when. Hits have no score, so an
-order by rank would look like a measure of relevance without giving one. It can be
-added as an option if a caller needs it.
+best matches, and their order then shows what happened when. The research so far has
+time ahead or level:
+
+- The same facts from a memory, given in the order of time and not of rank, were answered
+  [91.8% and not 87.7% right on LongMemEval, and 84.0% and not 84.5% on
+  LoCoMo](https://arxiv.org/abs/2612.40094). The samples are small, so neither
+  difference is certain.
+- Passages of one document, in their original order, beat the order of rank [clearly
+  with many passages](https://arxiv.org/abs/2409.01666) and hardly with 8, and [in every
+  benchmark and budget](https://arxiv.org/abs/2506.03989) of a second study.
+- With five passages of different documents, [rank did no better than a random
+  order](https://arxiv.org/abs/2505.15561).
+
+An order by rank can be added as an option if a caller needs it.
 
 **Filters are structured.** `filter` is a JSON tree and not a language to learn, so the
 OpenAPI document describes it fully and a mistake in it is refused:
@@ -836,6 +846,8 @@ concept](https://supermemory.ai/docs/concepts/container-tags), an isolated memor
 user, a project, or any other scope, and renamed it to that from "container tag". It
 also has it in the path, one for each request. Pinecone and turbopuffer use the word for
 their isolated sets of data. "Tenant" is the usual word for a customer, but one customer
-can have many of these. In Redis Agent Memory and Amazon Bedrock AgentCore, a namespace
+can have many of these. "Partition" itself is public in databases such as Milvus and
+Azure Cosmos DB, but there it is a way to divide the storage of one collection, which
+readers would expect here too. In Redis Agent Memory and Amazon Bedrock AgentCore, a namespace
 only groups memories within a store, so the documentation has to say that ours are
 isolated.
