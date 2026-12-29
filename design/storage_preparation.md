@@ -49,8 +49,7 @@ collection or replaying a SQLite vector store's pending operations.
 
 Every store a server can open under the configuration:
 
-- the session data manager and SQL lease lock on the session database, and
-  the episode store;
+- the session data manager on the session database, and the episode store;
 - event memory's segment store, vector store, and partition registry, the
   deployment's, when it configures event memory;
 - every NebulaGraph graph store (a Neo4j graph store creates its indexes as
