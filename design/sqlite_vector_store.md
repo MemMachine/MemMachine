@@ -156,8 +156,6 @@ before its transaction, instead of a second lock. It was not chosen because
 searches would then wait for the whole transaction, and a `query` should not
 have to wait for an `upsert` or a `delete` to finish its work in SQLite.
 
-## Replay
-
 ## Replay at startup
 
 At startup, the store finds the partitions that have operations in the pending
@@ -186,6 +184,11 @@ For any of these, `startup` raises `PendingOperationCorruptError`, which names
 the store, the partition, the key, and the fault. It leaves the partition's
 log as it is. The store does not start until someone corrects the number of
 dimensions, repairs the row, or deletes the row and accepts the loss.
+
+The error stops the whole store and not only the partition. It is not known
+how the row came about, so the rest of the database cannot be trusted either.
+This store is meant for a deployment with a single user, so no other user is
+stopped by it.
 
 Skipping the row would lose a vector, and nothing would report it. Until a
 saved index holds the vector, the log has the only durable copy. The record
