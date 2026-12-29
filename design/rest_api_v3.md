@@ -670,14 +670,20 @@ customer brings decides where it can run:
 | A key for a language model of a known provider | A shared deployment | It stores nothing, and only its text comes back |
 | The address of their own language model | A shared deployment, with the protections below | The server then calls an address that a customer chose |
 
-Other services draw the line in the same place. Zep lets each project use its own
-language model accounts, and [doesn't use a customer's
-embedder](https://help.getzep.com/bring-your-own-llm). Pinecone runs in [the
-customer's cloud account](https://docs.pinecone.io/guides/production/bring-your-own-cloud)
-when the customer brings the infrastructure. Redis takes both a language model and an
-embedder, but [for a whole memory
-service](https://redis.io/docs/latest/operate/iris/agent-memory/model-configuration/),
-chosen when it is created.
+Other services draw the line in the same place:
+
+- **Zep** takes a customer's language model accounts for the whole account or for a
+  project, and [uses no embedder of theirs](https://help.getzep.com/bring-your-own-llm).
+- **Redis Agent Memory** takes one key for both kinds of model, [for a whole memory
+  service](https://redis.io/docs/latest/operate/iris/agent-memory/model-configuration/).
+  A service keeps its data in a database that the customer picks, and its embedder
+  can't be changed.
+- **Pinecone** runs in [the customer's cloud
+  account](https://docs.pinecone.io/guides/production/bring-your-own-cloud) when the
+  customer brings the infrastructure.
+
+None of them takes a key for each end user. So a key here would belong to a customer,
+and serve all of that customer's partitions.
 
 An address that a customer chose can be used against others, so it needs:
 
