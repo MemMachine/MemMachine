@@ -234,23 +234,22 @@ A name can't contain `/`. The server registers a v2 project under
 | Method and path | Effect | Success |
 |---|---|---|
 | `POST .../events` | Add a batch | 201 |
-| `GET .../events` | List in pages, in the order of acceptance or by time | 200 |
-| `GET .../events/{event_id}` | Read one, with its processing status | 200 |
-| `DELETE .../events/{event_id}` | Delete one | 204 |
-| `POST .../events/delete` | Delete a batch, by id | 204 |
-| `GET .../citations/{citation_id}` | Read the event that was cited | 200 |
+| `GET .../events` | List in pages, in the order of acceptance or by time, or find by `external_id` | 200 |
+| `GET .../events/{id}` | Read one, with its processing status | 200 |
+| `DELETE .../events/{id}` | Delete one | 204 |
+| `POST .../events/delete` | Delete a batch, by `id` or by `external_id` | 204 |
 
 There is no update. Deleting an event and adding it again does the same, and keeps
 the logic simple for the store and for every memory, which then only ever see an
 event appear or disappear. An update can be added if it turns out to be necessary.
 
-An event's fields are the event model's (#1909). As an example:
+An event's fields are the event model's (#1909). As an example of an add:
 
 ```json
 {
   "events": [
     {
-      "id": "0193f0a2-7c1e-7d44-9a53-0d6f3a1f5b11",
+      "external_id": "support-chat/8841/message/12",
       "timestamp": "2026-12-28T14:35:27-08:00",
       "stream_id": "7d1f0c52-3c0e-4c55-9a55-1f3b8a0f6c21",
       "source_id": "u_8f3a",
@@ -275,32 +274,45 @@ Once the request answers, the events are stored, and every memory will process
 them, whatever fails later. An event may be readable before a memory's search
 finds it.
 
-**Adding again.** Every event has an `id`, a UUID that the caller chooses, so a
-caller can repeat a request whose answer it lost. An event that is already
-stored with the same content is accepted again and stored once. An id that is
-stored with other content refuses the batch with 409 and names the id. The id is
-required: if the server made one when it is missing, a caller could store
-duplicates on a retry and not notice. The client libraries make ids for callers
-that have none.
-
 **Two ids, for two uses.** An event has:
 
-- **`id`, which the caller chooses,** to add it once and to delete it. The caller may
-  use it again after deleting the event, for anything.
-- **`citation_id`, which the server makes,** to refer to it. It names one event as it
-  was added, is never used again, and never changes. An add answers with it, and so
-  does every search hit.
+- **`id`, which the server makes.** It names one event as it was added, never changes,
+  and is never used again. An add answers with it, and so does every search hit.
+- **`external_id`, which the caller chooses:** the event's id in the system that it
+  comes from, such as a message's id or a commit's hash. It is any string of up to
+  1,000 bytes of UTF-8, compared byte for byte. It is required, and only one event in
+  the partition can have it at a time. After deleting the event, the caller may use it
+  again, for anything.
 
-Whoever stores a reference to an event stores its `citation_id`. The route for
-citations answers with exactly the event that was cited, or with 404 if it is gone,
-and never with another one that took its `id`. If hits gave only the caller's `id`, a
-stored citation could later name an event that it never meant, and nothing would show
-it. Asking callers not to use an `id` again would be a rule that is easily broken
-unnoticed, and enforcing it would mean remembering every deleted `id` forever.
+Whoever keeps a reference to an event keeps its `id`, which is also what most would
+keep without being told. It always finds exactly that event, or answers 404 once the
+event is gone. If hits gave only the `external_id`, a stored reference could later name
+an event that it never meant, and nothing would show it. Zendesk and Intercom use the
+same two names.
 
-Inside the server, the `citation_id` is the ingot's *incarnation*, and consumers use
-only that. A segment's id is made from it, so an old one that an agent still has in
-its transcript finds the same text or nothing.
+**Adding again.** The `external_id` lets a caller repeat a request whose answer it
+lost. An event that is already stored with the same content is accepted again, stored
+once, and answered with the same `id`. An `external_id` that is stored with other
+content refuses the batch with 409 and is named in the answer. It is required, since a
+caller without one could store duplicates on a retry and not notice. The client
+libraries make one for callers that have none.
+
+Two systems can use the same id for different things. A caller that collects events
+from several puts the system into the `external_id`, as in `github/pull/42`. If it
+forgets, the second event is refused with 409, and not lost silently.
+
+**UUIDs inside.** In the server, both are UUIDs, and are called that. The `id` is the
+ingot's *incarnation* UUID, which is all that consumers use, and a segment's id is made
+from it. An old one that an agent still has in its transcript finds the same text or
+nothing. For the ingot store, which knows a caller's ingot by a UUID, the event routes
+compute one from the `external_id` (UUID version 5) and keep the string in the event.
+So the store and its indexes stay as they are, whatever length the string has.
+
+In the API, an `id` is a string that a caller doesn't interpret, so that its form can
+change.
+
+**Order at the same time.** Events with the same timestamp keep the order in which they
+were added. #1909 orders them by the caller's UUIDs, which no longer reach the memories.
 
 **Deleting.** When a deletion answers, no read returns the event. Each memory
 then removes what it derived from the event alone. Semantic memory doesn't do
@@ -316,7 +328,7 @@ semantic memory does for features.
   only at the end, so a caller can page to the end and later continue from there.
 - **By time:** `since` and `until` list events in the order in which they happened.
 - **By what they say:** search a memory. Each of episodic memory's hits has its
-  event's `id` and `citation_id`.
+  event's `id` and `external_id`.
 
 **Processing status.** Reading an event says how far each memory that consumes
 events has got with it:
@@ -338,7 +350,8 @@ ingot to its consumers. Whatever needs to look inside an event is a consumer.
 **Needed for the first version.** The interface in #2025, at `ea9cba807`, reads
 ingots only by an id that the store makes. The event routes also need to:
 
-1. **Read ingots by the caller's UUIDs,** as soon as the add has returned.
+1. **Read ingots by the caller's UUIDs,** as soon as the add has returned, to answer a
+   repeated add and to find an event by its `external_id`.
 2. **Page through a partition's live ingots in the order of acceptance.** The
    store already numbers them in that order.
 3. **Ask, for given ingots, how far each consumer is:** done, not done, or failed
@@ -349,6 +362,10 @@ ingots only by an id that the store makes. The event routes also need to:
    then kept only there, so that the content can't contradict it. The ingot store's
    own design decides this. The alternative is a consumer that keeps ids and times,
    whose list would lag behind the adds.
+
+5. **Give incarnation UUIDs that sort in the order of the adds,** or hand the number of
+   the add to the consumers. Otherwise events with the same timestamp get an arbitrary
+   order.
 
 **Met outside the store, or possible later.** Each row says whether it would
 change what the store keeps, since that is what is hard to add afterward:
@@ -739,7 +756,7 @@ Each step is a pull request or a short stack, and leaves the server working.
 1. Agree on this document.
 2. Remove `/config`, and the settings routes under `/memory`. This breaks v2
    clients that use them.
-3. The event model (#1909), and the ingot store (#2025) with the four reads above.
+3. The event model (#1909), and the ingot store (#2025) with what is needed above.
 4. The mount: a component's registration, partition resolution, errors, paging,
    and the partition routes with creation in the background.
 5. The event routes, with episodic memory as the first consumer
