@@ -210,10 +210,10 @@ later. A collection is a set of things of one kind, such as `/events`.
   of `ids`. A request has one or the other.
 - **A batch create happens whole or not at all,** and answers `{"items": [...]}` in the
   order of the request.
-- **A batch read answers `items` and `not_found`,** since something can be deleted at any
-  time. A batch delete ignores what is already gone.
-- **A batch has a limit** on its number of items and its size, which the OpenAPI document
-  gives. A larger one answers 413.
+- **A batch read answers `items` and `not_found`,** since something can be deleted at
+  any time. A batch delete ignores what is already gone.
+- **A batch has a limit** on its number of items and its size, which the OpenAPI
+  document gives. A larger one answers 413.
 - **A list is only for going through everything,** in pages, with filters that the
   collection defines.
 - **What isn't one of these is a `POST` to a verb** under what it works on, such as
@@ -395,8 +395,8 @@ semantic memory does for features.
 **Finding events.**
 
 - **By `id` or `external_id`, or by paging through all of them** in the order in which
-  they were accepted. An event is there as soon as its add answers, and new events appear
-  only at the end, so a caller can page to the end and later continue from there.
+  they were accepted. An event is there as soon as its add answers, and new events
+  appear only at the end, so a caller can page to the end and later continue from there.
 - **By what they say:** search a memory, within a range of time if needed. Each of
   episodic memory's hits has its event's `id` and `external_id`.
 
@@ -779,9 +779,10 @@ what a customer brings:
   keys, and limits, so that a slow one doesn't hold the workers that all share.
 
 ## Alternatives considered
-## Alternatives considered
-## Alternatives considered
 
+- **Call it a REST API.** The word has many meanings, and by [its author's
+  own](https://roy.gbiv.com/untangled/2008/rest-apis-must-be-hypertext-driven) an API has
+  to be driven by links, which this one isn't.
 - **One search route, with the memory types as a parameter and a dictionary of
   results.** It saves a caller of two memories one request. In exchange, its
   parameters are the union of every memory's, its answer is as slow as the
@@ -805,7 +806,7 @@ what a customer brings:
   same thing. But the partition registry uses it for something else.
 - **Call it v1,** as #1690 does. An earlier v1 API was removed, and a v1 that is
   newer than v2 misleads.
-- **Make the MCP server a client of the REST API,** in a program of its own. That
+- **Make the MCP server a client of this API,** in a program of its own. That
   gives it one partition and no control plane, which the mount gives too. It adds a
   request to every call, another program to run and release, and a second place
   where parameters and errors are defined. It would be worth it if agents needed a
