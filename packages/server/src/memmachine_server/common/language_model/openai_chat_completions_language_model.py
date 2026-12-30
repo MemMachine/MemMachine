@@ -4,16 +4,16 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from typing import Any, TypeVar, cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import json_repair
 import openai
-from openai.lib._parsing import parse_chat_completion, type_to_response_format_param
 from openai.types.chat import (
     ChatCompletion,
     ChatCompletionChunk,
     ChatCompletionMessageFunctionToolCall,
 )
+from openai.types.shared_params import ResponseFormatJSONSchema
 from pydantic import BaseModel, Field, InstanceOf, TypeAdapter
 
 from memmachine_server.common.data_types import ExternalServiceAPIError
@@ -121,7 +121,7 @@ class OpenAIChatCompletionsLanguageModel(LanguageModel):
         user_prompt: str | None = None,
         max_attempts: int = 1,
     ) -> T | None:
-        """Generate a structured response parsed into the given model."""
+        """Generate a structured response parsed into the given Pydantic model."""
         async with self._tracker("generate_parsed_response"):
             if max_attempts <= 0:
                 raise ValueError("max_attempts must be a positive integer")
@@ -140,7 +140,7 @@ class OpenAIChatCompletionsLanguageModel(LanguageModel):
                 args={
                     "model": self._model,
                     "messages": input_prompts,
-                    "response_format": type_to_response_format_param(output_format),
+                    "response_format": self._build_response_format(output_format),
                     "store": False,
                 },
                 max_attempts=max_attempts,
@@ -150,6 +150,7 @@ class OpenAIChatCompletionsLanguageModel(LanguageModel):
             return await self._normalize_parsed_chat_completion_response(
                 response=response,
                 output_format=output_format,
+                generate_response_call_uuid=generate_response_call_uuid,
             )
 
     async def generate_response(
@@ -223,6 +224,26 @@ class OpenAIChatCompletionsLanguageModel(LanguageModel):
             )
 
             return await self._normalize_chat_completion_response(response)
+
+    def _build_response_format(
+        self, output_format: type[T]
+    ) -> ResponseFormatJSONSchema:
+        if not issubclass(output_format, BaseModel):
+            raise TypeError(
+                f"output_format must be a Pydantic model class, not {output_format!r}"
+            )
+
+        # Function tools and response formats take the same strict schema, and
+        # this is the SDK's public helper that builds it.
+        function = openai.pydantic_function_tool(output_format)["function"]
+        return {
+            "type": "json_schema",
+            "json_schema": {
+                "schema": function["parameters"],
+                "name": function["name"],
+                "strict": True,
+            },
+        }
 
     async def _request_chat_completion(
         self,
@@ -320,17 +341,22 @@ class OpenAIChatCompletionsLanguageModel(LanguageModel):
         self,
         response: ChatCompletion | AsyncIterator[object] | object,
         output_format: type[T],
+        generate_response_call_uuid: UUID,
     ) -> T:
         if not self._is_streaming_response(response):
             response = cast(ChatCompletion, response)
             self._collect_usage_metrics(response)
-            parsed_response = parse_chat_completion(
-                response_format=output_format,
-                input_tools=[],
-                chat_completion=response,
-            )
-            return TypeAdapter(output_format).validate_python(
-                parsed_response.choices[0].message.parsed
+            choice = response.choices[0]
+            if choice.finish_reason in ("length", "content_filter"):
+                error_message = (
+                    f"[call uuid: {generate_response_call_uuid}] "
+                    "The model's response is incomplete: "
+                    f"finish reason {choice.finish_reason!r}, usage {response.usage}"
+                )
+                logger.error(error_message)
+                raise ExternalServiceAPIError(error_message)
+            return TypeAdapter(output_format).validate_json(
+                choice.message.content or ""
             )
 
         content, _, _, _ = await self._collect_streaming_response(cast(Any, response))

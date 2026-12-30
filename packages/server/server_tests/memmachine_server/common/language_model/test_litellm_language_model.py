@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from openai.types import chat as openai_chat
+from pydantic import BaseModel
 
 _fake_litellm: Any = types.ModuleType("litellm")
 _fake_litellm.acompletion = AsyncMock()
@@ -319,6 +320,30 @@ async def test_generate_response_uses_parent_parsing(
 
     assert text == "hello world"
     assert tool_calls == []
+
+
+@pytest.mark.asyncio
+async def test_generate_parsed_response_reads_a_litellm_message(
+    model_params: LiteLLMLanguageModelParams,
+) -> None:
+    """A structured answer is parsed when the message has no `refusal` attribute."""
+
+    class Answer(BaseModel):
+        text: str
+
+    fake_response = _make_chat_completion('{"text": "pong"}')
+    # LiteLLM's messages have no `refusal` attribute.
+    del fake_response.choices[0].message.refusal
+
+    lm = LiteLLMLanguageModel(model_params)
+    with patch(
+        "litellm.acompletion",
+        new_callable=AsyncMock,
+        return_value=fake_response,
+    ):
+        answer = await lm.generate_parsed_response(Answer, user_prompt="ping")
+
+    assert answer == Answer(text="pong")
 
 
 @pytest.mark.asyncio
