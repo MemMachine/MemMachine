@@ -52,22 +52,14 @@ class ListedPartition:
         partition_uuid (UUID):
             The partition's UUID.
         live (bool):
-            Whether the partition's creation had been confirmed when the
-            partition was listed. A partition whose creation is not confirmed
-            is pending.
-        registered_at (datetime):
-            When the partition was registered, on the registry's clock.
-        creation_attempts (int):
-            How many attempts to create the partition had begun. More than one
-            means that an earlier attempt failed or was lost. 0 for a
-            partition created through a reservation.
+            Whether the partition's reservation had been confirmed when the
+            partition was listed. A partition whose reservation is not
+            confirmed is pending.
     """
 
     partition_name: str
     partition_uuid: UUID
     live: bool
-    registered_at: datetime
-    creation_attempts: int
 
 
 class PartitionAlreadyExistsError(Exception):
@@ -91,35 +83,17 @@ class PartitionPendingError(Exception):
         partition_name: str,
         partition_uuid: UUID,
         registered_at: datetime,
-        creation_attempts: int,
     ) -> None:
-        """
-        Initialize with the pending partition's state.
-
-        Args:
-            partition_namespace (str):
-                The partition's namespace.
-            partition_name (str):
-                The name the partition is registered under.
-            partition_uuid (UUID):
-                The partition's UUID.
-            registered_at (datetime):
-                When the partition was registered, on the registry's clock.
-            creation_attempts (int):
-                How many attempts to create the partition have begun. More
-                than one means that an earlier attempt failed or was lost. 0
-                for a partition created through a reservation.
-        """
+        """Initialize with the pending partition's namespace, name, UUID, and registration time."""
         self.partition_namespace = partition_namespace
         self.partition_name = partition_name
         self.partition_uuid = partition_uuid
         self.registered_at = registered_at
-        self.creation_attempts = creation_attempts
         super().__init__(
             f"Partition {partition_uuid} under name {partition_name!r} in "
             f"namespace {partition_namespace!r} has been pending since "
-            f"{registered_at.isoformat()}, with {creation_attempts} creation "
-            "attempts; delete it to give up on its creation."
+            f"{registered_at.isoformat()}; if its creation was abandoned, delete "
+            "it to create it again."
         )
 
 

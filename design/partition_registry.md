@@ -61,15 +61,10 @@ starts empty in every store.
 
 - A *partition namespace* is a scope of partition names with one registry,
   shared by every process that serves the namespace.
-- A partition is *pending* from the registration of its name until its
-  creation is confirmed, and *live* from the confirmation until the
+- A partition is *pending* from the reservation of its name until the
+  reservation is confirmed, and *live* from the confirmation until the
   partition is deleted. A pending partition holds its name, and a lookup of
   it raises `PartitionPendingError`.
-- A pending partition is a *creation job*. A *creation round* takes a claim on
-  one due job, makes an *attempt* to create the partition in every store, and
-  confirms the partition if the attempt succeeds. The v2 API's partitions are
-  the exception, and have no job (see [The v2 API's
-  creation](#the-v2-apis-creation)).
 - Deleting a partition queues its *tombstone*, an entry holding the
   partition's UUID until the partition's records are purged.
 - The *retention* is how long a tombstone waits after its partition's
@@ -87,9 +82,9 @@ starts empty in every store.
   follows.
 - A *fence* is an owner's check that its partition is still registered
   (`require_current`), made before or after an operation.
-- A *handle* is an object bound to one partition. The registry returns four
-  kinds, `Reservation`, `CreationClaim`, `Registration`, and `TombstoneClaim`
-  (see [Handles](#handles)), and each store returns its own handle on a UUID.
+- A *handle* is an object bound to one partition. The registry returns three
+  kinds, `Reservation`, `Registration`, and `TombstoneClaim` (see
+  [Handles](#handles)), and each store returns its own handle on a UUID.
 
 ### Roles
 
@@ -98,27 +93,27 @@ starts empty in every store.
   live partition's registration by its name or its UUID, lists the
   namespace's partitions by name prefix, deletes a partition by its name or
   its UUID in one transaction that queues its tombstone, and hands out claims
-  on due creation jobs and due tombstones under leases, with backoff. It is the catalog: it holds
+  on due tombstones under leases, with backoff. It is the catalog: it holds
   partition names, UUIDs, and tombstones, has no reference to the stores,
   calls no owner code, and holds none of the owner's resources, so an owner
   may partition stores or any other resource by its partitions' UUIDs.
   `PartitionRegistry` (`common/partition_registry/`) is the ABC: its methods
   that take a name or a listing's arguments validate them. `prepare`,
-  `startup`, `claim_creation`, and `claim_tombstone` are an implementation's
-  own, and every other public method calls a step an implementation supplies.
+  `startup`, and `claim_tombstone` are an implementation's own, and every
+  other public method calls a step an implementation supplies.
   `SQLAlchemyPartitionRegistry` is its one implementation. It supports
   PostgreSQL and SQLite 3.35 or newer (for `RETURNING`), and its params
   refuse any other dialect or an older SQLite.
 - **The partition manager** (`PartitionManager`) manages a namespace's
   partitions in every store that holds them. It creates partitions, resolves and
-  deletes them by name or by UUID, lists them by name prefix, and runs creation
-  rounds and purge rounds (see [Creation](#creation) and [Deletion and
+  deletes them by name or by UUID, lists them by name prefix, and runs purge
+  rounds (see [Creation](#creation) and [Deletion and
   purge](#deletion-and-purge)). Each step runs on every store at once:
   every store finishes, each error is logged, and the first failing store's
   error is raised, so the stores that succeed keep their progress while
   another is down. The owner's manager creates, resolves, and deletes the
-  owner's partitions; the namespace's creation rounds and purge rounds run on
-  another manager over the same stores, run by the registry's builder.
+  owner's partitions; the namespace's purge rounds run on another manager
+  over the same stores, run by the registry's builder.
 - **The owner** is the memory system. It holds its stores and the
   namespace's registry, builds its partition manager over them, creates,
   gets, and deletes partitions through the manager, builds its handle on a
@@ -138,13 +133,13 @@ starts empty in every store.
   Chroma collection, or a Weaviate tenant) would make the partition's unit
   when it creates the partition, named by the UUID the reservation minted,
   and remove the unit when it drops the partition.
-- **`Reservation`, `CreationClaim`, `Registration`, and `TombstoneClaim`** are
-  the registry's handles on one partition (see [Handles](#handles)).
+- **`Reservation`, `Registration`, and `TombstoneClaim`** are the registry's
+  handles on one partition (see [Handles](#handles)).
 - **The registry's builder** owns the registry's lifecycle. It calls the
   registry's `prepare` when it prepares storage, and the registry's
   `startup` before the registry serves; a registry built to prepare storage
-  is not started. It runs the namespace's creation rounds and purge rounds on a
-  partition manager of its own over the owner's stores, and hands the registry to
+  is not started. It runs the namespace's purge rounds on a partition
+  manager of its own over the owner's stores, and hands the registry to
   whoever builds the owner over the same stores. The owner does not start or
   stop the registry it is given, since the builder controls that lifecycle.
 
@@ -156,10 +151,8 @@ and two registry objects under one namespace on one database are one
 registry.
 
 Any partition manager of a namespace, in any process, may run the namespace's
-creation rounds and purge rounds, and a round works only on the stores its
-manager was given. In a store that its manager lacks, a creation round creates
-nothing and still makes the partition live, and a purge round leaves the
-records. The design therefore
+purge rounds, and a round purges only the stores its manager was given, so a
+round leaves the records in any store its manager lacks. The design therefore
 gives every manager of a namespace the same stores. Processes that share
 partitions use the same namespace: the same name in two namespaces is two
 separate partitions. The registry checks neither: a namespace kept apart on
@@ -174,9 +167,7 @@ own, apart from the namespace.
 class PartitionRegistry(ABC):
     async def prepare(self) -> None: ...
     async def startup(self) -> None: ...
-    async def register(self, partition_name: str) -> UUID: ...
     async def reserve(self, partition_name: str) -> Reservation: ...
-    async def claim_creation(self) -> CreationClaim | None: ...
     async def resolve(self, partition_name: str) -> Registration | None: ...
     async def resolve_uuid(self, partition_uuid: UUID) -> Registration | None: ...
 
@@ -187,9 +178,8 @@ class PartitionRegistry(ABC):
     async def unregister_uuid(self, partition_uuid: UUID) -> None: ...
     async def claim_tombstone(self) -> TombstoneClaim | None: ...
 
-    # Supplied by an implementation, with prepare, startup,
-    # claim_creation, and claim_tombstone.
-    async def _register(self, partition_name: str) -> UUID: ...
+    # Supplied by an implementation, with prepare, startup, and
+    # claim_tombstone.
     async def _reserve(self, partition_name: str) -> Reservation: ...
     async def _resolve(self, partition_name: str) -> UUID | None: ...
     async def _resolve_uuid(self, partition_uuid: UUID) -> str | None: ...
@@ -211,17 +201,11 @@ class Reservation:  # partition_name, partition_uuid
     async def _cancel(self) -> None: ...
 
 
-class CreationClaim:  # partition_name, partition_uuid, lease_seconds
-    async def confirm(self) -> None: ...
-    async def fail(self, error: Exception) -> None: ...
-
-
 class Registration:  # partition_name, partition_uuid
     async def require_current(self) -> None: ...
 
 
-class ListedPartition:
-    # partition_name, partition_uuid, live, registered_at, creation_attempts
+class ListedPartition:  # partition_name, partition_uuid, live
     ...
 
 
@@ -245,9 +229,7 @@ class PartitionManager:
         *,
         tracker: OperationTracker,
     ) -> None: ...
-    async def register_partition(self, partition_name: str) -> UUID: ...
     async def create_partition(self, partition_name: str) -> None: ...
-    async def run_creation_round(self) -> bool: ...
     async def resolve_partition(self, partition_name: str) -> Registration | None: ...
     async def resolve_partition_uuid(
         self, partition_uuid: UUID
@@ -263,10 +245,7 @@ class PartitionManager:
 
 A store's side of the lifecycle is addressed by a partition's UUID.
 `create_partition` creates the storage a partition keeps for itself, raising on
-failure. It is called again after an attempt that failed or was lost, possibly
-on another process while the earlier call still runs, and an earlier call can
-finish after the partition is live and has records. So it completes whatever is
-missing, and changes nothing that is there. `purge_partition` deletes some or all of a
+failure, and is safe to repeat. `purge_partition` deletes some or all of a
 deleted partition's records from storage the partition shares with other
 partitions, is safe to repeat and to run on two processes at once, and reports
 whether the purge is finished in that store (see [Terms](#terms)).
@@ -343,13 +322,7 @@ namespace, keeps the schema static.
 | `partition_namespace`, `partition_name` | string, primary key | The name's place. The primary key arbitrates creation, and `list_partitions` reads a contiguous run of it. `partition_name` is sorted by its UTF-8 bytes: PostgreSQL needs the `C` collation on the column for that, and SQLite's default collation already compares bytes. |
 | `partition_uuid` | UUID, unique | The partition registered under the name. Its records carry it, and `resolve_uuid` and `unregister_uuid` find the partition by it. |
 | `live` | boolean | Whether the partition's reservation is confirmed. A pending partition holds its name; `resolve` and `resolve_uuid` return a registration for a live partition and raise `PartitionPendingError` for a pending one, and `list_partitions` returns both. |
-| `registered_at` | timestamp | When the partition was registered, on the database clock. An operator finds a partition stuck pending by it, and `PartitionPendingError` and `ListedPartition` carry it. |
-| `creation_attempts` | integer | Claims taken on the partition's creation job, the open claim included. 0 for a v2 partition. |
-| `creation_claimable_at` | timestamp, nullable | When a claim may next take the creation job, on the database clock: the registration's time at first, then the open claim's lease end plus the backoff, or the end of the backoff after a failed attempt. Null when the partition has no creation job, because it is live or belongs to the v2 API. |
-
-Index `partition_registry_pt__ns_ca` on (`partition_namespace`,
-`creation_claimable_at`), over the rows whose `creation_claimable_at` is not
-null, holds the creation jobs alone, in the order they come due.
+| `registered_at` | timestamp | When the partition was registered, on the database clock. An operator finds a partition stuck pending by it, and `PartitionPendingError` carries it. |
 
 `partition_registry_gc`, the purge queue, one row per deleted partition (its
 tombstone; see [purge](vector_store_purge.md)):
@@ -371,34 +344,6 @@ which locates the partition's records, since every store holds them under
 it, and the columns that schedule the rounds.
 
 ### Operations
-
-**`register(partition_name) -> UUID`** (`_register`). Registers a partition to
-be created in the background, and returns its UUID. It mints the UUID and
-inserts the pending row as `reserve` does (below), with the same errors, and
-sets `creation_claimable_at` to the database's `now()`. The pending row is
-itself the creation job, so the partition and its job are written, and later
-deleted, by the same statement.
-
-**`claim_creation() -> CreationClaim | None`**. Claims the namespace's creation
-job that came due first, in one short transaction, and returns `None` when none
-is due. The claim adds one to `creation_attempts` and sets
-`creation_claimable_at` to the end of its lease plus the backoff for that
-attempt, so a job whose attempt was lost comes due again by itself. On
-PostgreSQL, a claim skips the rows that another transaction has locked; on
-SQLite, claims take turns on the database's write lock.
-
-**`CreationClaim.confirm()`** marks the partition live and clears
-`creation_claimable_at`, with an `UPDATE` conditional on the partition's UUID
-and on the row being pending. Any attempt may confirm, also one whose lease has
-passed, since each has created the partition in every store. When the partition
-is live already, another attempt confirmed it, and the call succeeds. When the
-partition was deleted, it raises `PartitionDeletedError`.
-
-**`CreationClaim.fail(error)`** sets `creation_claimable_at` to the end of the
-backoff for the claim's attempt. It is conditional on the row being pending and
-on `creation_attempts` still being the claim's own, and does nothing otherwise:
-a later attempt, the confirmation, or the deletion has then decided what comes
-next.
 
 **`reserve(partition_name) -> Reservation`** (`_reserve`). Mints a random
 UUID (version 4) and inserts the partition's row, pending, with
@@ -447,8 +392,8 @@ for the first:
 **`resolve(partition_name)`** reads the row under the name once (`_resolve`)
 and returns by the row's state: a `Registration` for a live partition, and
 `None` when no row holds the name. For a pending partition it raises
-`PartitionPendingError`, which carries the partition's UUID, its
-`registered_at`, and its `creation_attempts`. An owner gets a handle this way: the name is resolved to a
+`PartitionPendingError`, which carries the partition's UUID and its
+`registered_at`. An owner gets a handle this way: the name is resolved to a
 live partition's UUID once, when the handle is built, and the owner then
 gets its stores' handles on the UUID. The stores create a partition before
 it is confirmed, so a store finds nothing under a UUID that `resolve`
@@ -491,8 +436,8 @@ and live, whose names start with `prefix`, sorted by their names' UTF-8
 bytes. When `after` is given, only partitions whose names sort after it are
 returned. When more than `limit` partitions qualify, the first `limit` in
 that order are returned. Each `ListedPartition` holds a partition's name,
-its UUID, its `registered_at`, its `creation_attempts`, and whether the
-partition was live at the moment of the call's read.
+its UUID, and whether the partition was live at the moment of the call's
+read.
 
 A call reads the registry at most once. Sorted by their bytes, the names that
 start with a prefix are one contiguous range of the primary key, which this
@@ -537,11 +482,10 @@ are described in [Deletion and purge](#deletion-and-purge) and
 ### Handles
 
 A handle's operations are later steps of a sequence that an earlier call
-began: a reservation's `confirm` and `cancel` finish the creation that `reserve`
-began, a creation claim's `confirm` and `fail` end the attempt that
-`claim_creation` began, `require_current` checks the partition that a lookup
-found, and `complete`, `progress`, and `fail` end the purge round that
-`claim_tombstone` began. The handle carries what the earlier call produced. The registry's methods stand
+began: `confirm` and `cancel` finish the creation that `reserve` began,
+`require_current` checks the partition that a lookup found, and `complete`,
+`progress`, and `fail` end the purge round that `claim_tombstone` began. The
+handle carries what the earlier call produced. The registry's methods stand
 alone and take whatever identifies their target: a name, a UUID, or a
 prefix. Deletion is one of them, since any caller may delete a partition at
 any time, and `claim_tombstone` takes the oldest claimable tombstone of the
@@ -549,9 +493,8 @@ namespace's queue.
 
 | Object | Operations | Returned by | Carries |
 |---|---|---|---|
-| `PartitionRegistry` | `register`, `reserve`, `claim_creation`, `resolve`, `resolve_uuid`, `list_partitions`, `unregister`, `unregister_uuid`, `claim_tombstone` | | |
+| `PartitionRegistry` | `reserve`, `resolve`, `resolve_uuid`, `list_partitions`, `unregister`, `unregister_uuid`, `claim_tombstone` | | |
 | `Reservation` | `confirm`, `cancel` | `reserve` | the minted UUID |
-| `CreationClaim` | `confirm`, `fail` | `claim_creation` | the name, the UUID, and the number of the attempt |
 | `Registration` | `require_current` | `resolve`, `resolve_uuid` | the name and the UUID the lookup found |
 | `TombstoneClaim` | `complete`, `progress`, `fail` | `claim_tombstone` | the claim's generation |
 
@@ -569,8 +512,7 @@ namespace's queue.
   UUIDs](#names-and-uuids)).
 - **Why one type per holder.** What may be done with a partition depends on
   which call its holder made. The creation, holding the reservation,
-  confirms or cancels it; a creation round or a purge round, holding a claim,
-  ends the claim;
+  confirms or cancels it; a purge round, holding the claim, ends the claim;
   a registration is checked with `require_current`, and its partition is
   deleted through the registry, by name or by UUID. With one type, a
   registration would offer `confirm` and `cancel`, which on a live partition
@@ -591,8 +533,7 @@ namespace's queue.
   raising. The words follow known patterns: Try-Confirm/Cancel for the
   creation (reserve, then confirm or cancel), the stale handle for everyone
   else (`require_current`, `PartitionDeletedError`), and a leased work queue
-  for a creation round (claim, then confirm or fail) and a purge round (claim,
-  then complete, progress, or fail).
+  for a purge round (claim, then complete, progress, or fail).
 - **Why no state fields.** A handle holds the partition's UUID, and its name
   as of the call that returned it. Whether the partition is pending, live,
   or deleted changes under every holder: a `live` field would be a snapshot,
@@ -609,96 +550,63 @@ namespace's queue.
 
 ### Creation
 
-A partition is created in the background. It is pending until every store has
-created it, and one conditional update then makes it live. A creation needs
-only the partition's name and UUID.
-
-`register_partition(partition_name)` is the registry's `register`: one
-transaction, which leaves the partition pending with its creation job. It calls
-no store. From then on, the partition has one of two ends, whatever
-process stops: it becomes live, or somebody deletes it.
-
-`run_creation_round()` claims the creation job that came due first, runs every
-store's `create_partition` at once, and confirms the partition. It returns
-whether it had a job.
-
-- **A failed attempt is repeated,** after a backoff that doubles with each
-  attempt, from 1 second up to 300. The round records the claim's `fail` and
-  raises the store's error. The registry never gives up on a creation.
-- **A lost attempt is repeated too,** once its lease, and then the backoff, have
-  passed. An attempt is lost when its process stops or its task is canceled.
-- **An attempt waits for its stores no longer than its lease** (60 seconds).
-  Without a limit, a store that never answers would hold the round, and with it
-  every other creation of that process. An attempt over the limit has failed.
-- **The lease spreads the work, and correctness does not rest on it.** Two
-  attempts on one partition may overlap, because `create_partition` is safe to
-  repeat and to run on two processes at once. Whichever attempt finishes first
-  confirms.
-- **The times are parameters of the registry,** as the purge's are:
-  `creation_lease_seconds` (60), `base_creation_retry_backoff_seconds` (1), and
-  `max_creation_retry_backoff_seconds` (300).
-- **A confirmation whose reply is lost is harmless.** The attempt's `fail` finds
-  the partition live and does nothing.
-
-**Deleting a pending partition ends its creation.** There is no separate way to
-cancel. The deletion removes the row, and with it the job, and queues the
-tombstone in the same transaction, so no attempt starts after it. An attempt
-that is running then finds no partition to confirm, and the round ends without
-an error. What the attempt created is under the deleted UUID, where no lookup
-finds it, and the partition's purge rounds remove it. For this, the attempt has
-to be over when they start, as every write has to be (see [Fencing](#fencing)),
-so the retention must exceed the creation lease as well.
-
-**A caller sees how a creation is going.** `PartitionPendingError` and
-`ListedPartition` say that the partition is pending, since when
-(`registered_at`), and how many attempts have begun (`creation_attempts`). More
-than one means that an earlier attempt failed or was lost. The errors
-themselves are in the server's log, with the partition's UUID and the number of
-the attempt.
-
-#### Names, storage, and lookups
+The manager's `create_partition(partition_name)` reserves the name, which
+mints the UUID and leaves the partition pending, creates the partition in
+every store, and confirms the reservation, which makes the partition live.
+When a store or the confirmation raises, or the creating task is canceled,
+the manager cancels the reservation and raises the creation's own error; it
+suppresses any error of the cancel, and the cancel's task logs an unexpected
+one. A lookup of the partition before the confirmation raises
+`PartitionPendingError`; the owner gets the partition by name afterward.
 
 - The registry's primary key is the one arbiter: a racing creator on any
-  process loses at the registration of the name, with
-  `PartitionAlreadyExistsError`, before any store is called.
+  process loses at the reservation, with `PartitionAlreadyExistsError`,
+  before any store is called.
+- A pending partition holds its name: `resolve` raises `PartitionPendingError`,
+  which carries the partition's UUID and when it was reserved, and a creation
+  under the name raises `PartitionAlreadyExistsError`. `None` from `resolve`
+  means that no partition holds the name.
+- A confirmation that committed before its failure was observed stands: the
+  cancel raises `PartitionAlreadyConfirmedError` on a live partition and
+  leaves it registered. The cancel runs in a shielded task, so task
+  cancellation of the creation does not cut it short. A partition whose
+  cancel fails, or whose creating process stopped, stays pending until it
+  is deleted like any other.
 - A partition is confirmed after every store has created it, so storage that
-  cannot be created does not go live.
-- Every creation makes a new partition under a new UUID, so no storage is deleted
-  and created again in place. The storage a store's partitions share is created
-  by the store's `prepare`, each step idempotent, so a preparation that failed
-  partway is completed by the next (the [Qdrant](qdrant_vector_store.md) and
-  [Milvus](milvus_vector_store.md) documents say how).
+  cannot be created does not go live. Whatever a failed or interrupted
+  creation leaves is recoverable: the partition's purge rounds reclaim it
+  once the reservation is canceled or the partition is deleted. Every
+  creation makes a new partition under a new UUID, so no storage is deleted
+  and created again in place. The storage a store's partitions share is
+  created by the store's `prepare`, each step idempotent, so a preparation
+  that failed partway is completed by the next (the
+  [Qdrant](qdrant_vector_store.md) and [Milvus](milvus_vector_store.md)
+  documents say how).
+- A partition deleted while the stores create it is not marked live, since
+  the mark is conditional on its UUID: the creation raises
+  `PartitionDeletedError`.
 
 Getting and creating are separate calls. Getting reads the registry: a live
 partition is returned, and a pending one is reported with
-`PartitionPendingError`. Whether and when to give up on a creation is its
-caller's decision: the caller deletes the pending partition with
-`unregister_uuid`, by the UUID `PartitionPendingError` carries, and may create
-the name again. The earlier creation's `confirm`, conditional on its own UUID,
-then raises
+`PartitionPendingError`. A creation that stopped partway, with its process,
+leaves its partition pending until the partition is deleted. Whether and
+when to give up on a creation is its caller's decision: the caller deletes
+the pending partition with `unregister_uuid`, by the UUID
+`PartitionPendingError` carries, and creates the name again. The stopped
+creation's `confirm`, conditional on its own UUID, then raises
 `PartitionDeletedError`. Deleting by the UUID leaves alone a partition that
 another caller registered under the name later.
 
-#### The v2 API's creation
-
-The v2 API creates a partition within the request, because one of its stores
-writes the project's description and configuration, which only the request has.
-This is the code from before creation jobs, unchanged, and it is removed with
-v2. Nothing new uses it. The namespaces `memmachine`, `event_memory`, and
-`semantic_memory` do.
-
-The manager's `create_partition(partition_name)` reserves the name, creates the
-partition in every store, and confirms the reservation. If any of this fails, or
-the task is canceled, it cancels the reservation, which deletes the partition if
-it is still pending, and raises the creation's own error. The cancel runs in a
-shielded task, so task cancellation does not cut it short. A partition whose
-cancel fails, or whose process stops, stays pending until a caller deletes it.
-
-An add or a search of the v2 API creates a partition that does not exist, as
-read-then-create retried a bounded number of times. It waits for a partition
-that another creator has pending. Once the attempts run out, it raises
-`PartitionPendingError` if the last attempt found the partition pending, and
-`PartitionCreateAttemptsExhaustedError` otherwise.
+A caller that gets a name and creates the partition when none holds it
+composes the two itself, as read-then-create retried a bounded number of
+times. A live partition is returned. A pending one is another creator's, so
+the caller waits for it rather than creating. No partition means create,
+then read again. The caller tries again when a creation finds the name taken
+by a racing creator, or the partition deleted by a racing deleter while the
+stores created it, and when the read after a creation finds no partition
+because the partition was deleted after the creation. Once the attempts run
+out, it raises `PartitionPendingError` if the last attempt found the
+partition pending, and `PartitionCreateAttemptsExhaustedError` otherwise.
 
 ### Fencing
 
@@ -790,21 +698,6 @@ write to a tombstone after its insert advancing `claim_generation` or
 deleting the tombstone: a write that left the generation as it was would
 let an earlier claim's end take effect after it.
 
-### Who runs the rounds
-
-The registry's builder runs both kinds of round for every namespace, in every
-process. In the server, that is the resource manager, with one background task
-for each kind, so that a long purge does not hold up a creation.
-
-- Creation rounds run one after another for as long as jobs are due. The task
-  pauses for a second when none is due, or when a round raised.
-- For a namespace that creates partitions in the background, the server gets the
-  registry when it starts, and not at the first request that needs it. Otherwise
-  a creation that a stopped process left would wait for such a request.
-- The rounds run for every namespace, so nobody has to remember to turn them on.
-  For v2's, they find no jobs, at the cost of a short query each second.
-- A program that uses the registry without the server runs the rounds itself.
-
 ### Event memory on the registry
 
 - Event memory takes a partition registry and two stores, the segment store
@@ -821,13 +714,12 @@ for each kind, so that a long purge does not hold up a creation.
   stores and one store's drop may land before the other's. Event memory's
   handle on the partition pairs the two stores' handles with the
   registration that fences it.
-- Event memory's manager runs no rounds. The resource manager's
+- Event memory's manager runs no purge rounds. The resource manager's
   `get_partition_registry` builds a registry object on each call. On the
   first call for a namespace in a database, it starts that object and runs
-  the namespace's creation rounds and purge rounds on a separate
-  `PartitionManager` over that call's stores, in two background tasks, until
-  the resource manager closes (see [Who runs the
-  rounds](#who-runs-the-rounds)). Later calls return objects that are not
+  the namespace's purge rounds (`_run_purge_rounds_forever`) on a separate
+  `PartitionManager` over that call's stores, in a background task, until
+  the resource manager closes. Later calls return objects that are not
   started; each is the same registry as the first, and the SQL registry's
   `startup` does nothing.
 - The service locator builds event memory over the deployment's two stores,
@@ -954,30 +846,10 @@ differs where a store is remote:
     lookups](#handles-and-lookups).
 - **Getting reads; creating is a separate call.** A lookup of a pending
   partition does no work on it, and a caller that gets or creates waits for
-  it (see [Creation](#creation)). The registry offers the deletion and holds
-  no policy on when to give up.
-- **A pending partition is finished by any process.** The
-  lease tells a creation that is running from one that stopped, so no caller has
-  to judge that a creation was abandoned.
-- **The pending row is the creation job.** A job in a table of its own could be
-  missing for a pending partition, or be left behind by a deletion, if any code
-  wrote one without the other. With one row, neither can happen.
-- **A background creation never runs in the request that asks for it.** One piece
-  of code creates partitions, in one place, so a first attempt and a repeated
-  one can't differ, and a request that is canceled interrupts nothing. The
-  partition is ready up to about a second later than it could be. If that turns
-  out to matter, the request can wake its own process's creation task.
-- **The registry stores that attempts failed, and not why.** A store's error can
-  hold connection details, and callers would show it to users. It is in the log.
-- **The v2 API's creation is left as it is, and removed with v2.** Keeping it
-  adds no code. Removing the cancel first would leave a failed v2 creation
-  pending, with nothing to finish it. `reserve`, `Reservation`, and
-  `PartitionAlreadyConfirmedError` go when v2 does.
-- **The v3 API's projects have a partition namespace of their own.** Names in two
-  namespaces never collide, so a v3 project may have any valid partition name,
-  also one with a `/`. A listing or a lookup by UUID in one API never finds a
-  project of the other. Their partitions can be in the same stores, since every
-  store goes by the UUID.
+  it (see [Creation](#creation)). The registry cannot tell a running
+  creation from a stopped one, so a creation that stopped partway stays
+  pending until a caller deletes it: the registry offers the deletion and
+  holds no policy on when to give up.
 - **`list_partitions` selects partitions by name prefix.**
   - The registry records every registered partition. The transaction that
     reserves a name writes the partition's row, and the transaction that
@@ -1194,27 +1066,34 @@ differs where a store is remote:
   handle for a partition the caller found, and the registry for a name
   alone.
 - **A lookup that returns a pending partition's reservation**, so that
-  whoever meets the partition can finish or cancel its creation. A lookup would
-  then do a creation's work, in a request that only wanted to read, and would
-  act beside a creation that may still be running. A creation round finishes the
-  partition under a lease, and nobody has to meet it first.
+  another process can finish or cancel a creation whose process stopped.
+  Deleting the pending partition with `unregister_uuid`, by the UUID
+  `PartitionPendingError` carries, and creating it again does the same: a
+  lookup of a partition before its confirmation raises, so a pending
+  partition holds no records, and the retry loses only the UUID, which
+  nothing depends on. Returning the reservation would also need guarantees
+  the registry does not give:
+  - The registry cannot tell a creation that is running from one that
+    stopped, so a second holder of the reservation would act beside a
+    creation that may still be running. A creation's own `confirm` could
+    then find its partition already confirmed by the other holder, an
+    outcome no creation meets while the reservation has one holder.
+  - Confirming is correct after every store has created the partition, so
+    the reservation could be returned only inside the partition manager, by
+    an operation that runs every store's `create_partition` again before
+    confirming. Stores already accept a repeated `create_partition` on
+    several processes at once; the manager would no longer call it once per
+    partition.
+  - A lookup would return a reservation or a registration, or a separate
+    method would return the reservation alone, for a capability that
+    deletion and creation already give.
 
-### Creation
-
-- **Creation jobs for the v2 API too.** The job would have to store the project's
-  description and configuration, for an API that is being removed.
-- **The request makes the first attempt, and the rounds repeat it.** A project
-  would be ready sooner by up to about a second. Attempts would then start in
-  two places, and a client that disconnects would leave a claim for the rounds
-  to wait out.
-- **A limit on the number of attempts.** A partition over the limit would need a
-  state of its own, failed, and somebody to act on it. A store that is down for
-  an hour would leave every project created in that hour failed, although each
-  would succeed on the next attempt.
-- **Holding back a deleted partition's purge until the open attempt's lease has
-  passed.** The deletion would copy `creation_claimable_at` to the tombstone. A
-  retention that is long enough for the slowest write is also longer than a
-  60-second attempt, so this would guard against nothing new.
+  S3 handles stopped multipart uploads the same way: a client with permission
+  lists incomplete uploads and aborts them by upload id, and a lifecycle rule
+  aborts those not completed within a number of days. PostgreSQL lets a session
+  other than the one that prepared a transaction commit it, because the prepared
+  transaction holds all of its work durably; a pending partition holds no such
+  record of its stores' creations.
 
 ### Listing
 
@@ -1307,12 +1186,12 @@ differs where a store is remote:
   group's prefix by replacing its final delimiter with the character whose
   code point is one higher, so one read on the primary key that begins at
   that string returns the first name of the next group.
-- **Returning how long each listed partition has been pending**, in place of its
-  registration time. The time is the database clock's, so a caller that
-  subtracts it from its own clock's time gets a duration that includes the
-  difference between the two clocks. That is too small to matter for finding a
-  creation that has been stuck for minutes, and the time itself is what a
-  caller shows.
+- **Returning each listed partition's registration time.** The time is the
+  database clock's. A caller that subtracts it from its own clock's time
+  gets a duration that includes the difference between the two clocks. A
+  pending duration computed in the call's read, from the database's clock
+  alone, would avoid that; `list_partitions` returns neither, and an
+  operator reads `registered_at` from the table.
 
 ## Consequences
 
@@ -1325,12 +1204,6 @@ differs where a store is remote:
   and dropped by the purge rounds of a manager over the same stores, and
   read and written through the handles its owner gets from the store.
 - Stores address partitions by UUID.
-- A pending partition becomes live without its creator, as long as one process
-  that runs the namespace's creation rounds is up and its stores answer. A
-  partition whose stores always refuse it stays pending, with growing
-  `creation_attempts`, until it is deleted.
-- A v2 partition can still be left pending by a process that stops, until a
-  caller deletes it.
 - A call to `list_partitions` reads the registry at most once and returns at
   most `limit` partitions from the prefix's range of the primary key. A
   listing of more partitions than one call's limit is several calls, each a

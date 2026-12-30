@@ -5,10 +5,9 @@ The registry keeps a table of registered partitions and a queue of deleted
 partitions' UUIDs. A registered partition is keyed by namespace and partition
 name, and holds its UUID and whether it is live; queued UUIDs are claimed in
 the order they come due. The primary key arbitrates registration across
-processes, a conditional update marks a partition live, and unregistration is
-one transaction. A pending partition's row is also its creation job. A claim is
-a lease on a creation job or a tombstone, taken by one short write and ended by
-another.
+processes, a conditional update confirms a reservation, unregistration is one
+transaction, and a purge claim is a lease on a tombstone, taken by one short
+write and ended by another.
 """
 
 import logging
@@ -63,7 +62,6 @@ from .data_types import (
     validate_partition_namespace,
 )
 from .partition_registry import (
-    CreationClaim,
     PartitionRegistry,
     Registration,
     Reservation,
@@ -102,30 +100,10 @@ class PartitionRow(BasePartitionRegistry):
     partition_uuid: MappedColumn[UUID] = mapped_column(
         Uuid, nullable=False, unique=True
     )
-    # Whether the partition's creation is confirmed; it is pending until then.
+    # Whether the partition's reservation is confirmed; it is pending until then.
     live: MappedColumn[bool] = mapped_column(Boolean, nullable=False)
     registered_at: MappedColumn[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
-    )
-    # Claims taken on the partition's creation job, the open claim included. It
-    # only grows, so it also tells the latest claim from earlier ones.
-    creation_attempts: MappedColumn[int] = mapped_column(
-        Integer, nullable=False, default=0
-    )
-    # When a claim may next take the partition's creation job. None when there
-    # is no job: the partition is live, or pending under a reservation.
-    creation_claimable_at: MappedColumn[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-
-    __table_args__ = (
-        Index(
-            "partition_registry_pt__ns_ca",
-            "partition_namespace",
-            "creation_claimable_at",
-            postgresql_where=creation_claimable_at.is_not(None),
-            sqlite_where=creation_claimable_at.is_not(None),
-        ),
     )
 
 
@@ -198,16 +176,6 @@ class SQLAlchemyPartitionRegistryParams(BaseModel):
             further attempt without progress (default: 30).
         max_purge_retry_backoff_seconds (int):
             The longest the purge retry backoff grows to (default: 86400).
-        creation_lease_seconds (int):
-            Seconds a creation round's claim holds its job, on the database
-            clock, and the longest its attempt waits for the stores. The
-            retention must exceed it (default: 60).
-        base_creation_retry_backoff_seconds (int):
-            Seconds before a creation job is claimable again after a failed
-            attempt, or after the lease of a claim never ended, doubled for
-            each further attempt (default: 1).
-        max_creation_retry_backoff_seconds (int):
-            The longest the creation retry backoff grows to (default: 300).
     """
 
     engine: InstanceOf[AsyncEngine] = Field(
@@ -255,27 +223,6 @@ class SQLAlchemyPartitionRegistryParams(BaseModel):
     max_purge_retry_backoff_seconds: int = Field(
         86400, gt=0, description="The longest the purge retry backoff grows to"
     )
-    creation_lease_seconds: int = Field(
-        60,
-        gt=0,
-        description=(
-            "Seconds a creation round's claim holds its job, on the database "
-            "clock, and the longest its attempt waits for the stores. The "
-            "retention must exceed it"
-        ),
-    )
-    base_creation_retry_backoff_seconds: int = Field(
-        1,
-        gt=0,
-        description=(
-            "Seconds before a creation job is claimable again after a failed "
-            "attempt, or after the lease of a claim never ended, doubled for "
-            "each further attempt"
-        ),
-    )
-    max_creation_retry_backoff_seconds: int = Field(
-        300, gt=0, description="The longest the creation retry backoff grows to"
-    )
 
     @field_validator("engine")
     @classmethod
@@ -314,9 +261,7 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
     No transaction stays open during a purge round.
 
     A tombstone whose purge rounds keep failing is retried without end, at
-    most `max_purge_retry_backoff_seconds` after each failure. A pending
-    partition whose attempts keep failing is retried the same way, at most
-    `max_creation_retry_backoff_seconds` after each failure.
+    most `max_purge_retry_backoff_seconds` after each failure.
     """
 
     def __init__(self, params: SQLAlchemyPartitionRegistryParams) -> None:
@@ -327,13 +272,6 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
         self._purge_lease_seconds = params.purge_lease_seconds
         self._base_purge_retry_backoff_seconds = params.base_purge_retry_backoff_seconds
         self._max_purge_retry_backoff_seconds = params.max_purge_retry_backoff_seconds
-        self._creation_lease_seconds = params.creation_lease_seconds
-        self._base_creation_retry_backoff_seconds = (
-            params.base_creation_retry_backoff_seconds
-        )
-        self._max_creation_retry_backoff_seconds = (
-            params.max_creation_retry_backoff_seconds
-        )
 
     @override
     async def prepare(self) -> None:
@@ -345,29 +283,7 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
         pass
 
     @override
-    async def _register(self, partition_name: str) -> UUID:
-        return await self._mint_pending_partition(
-            partition_name, creation_claimable_at=func.now()
-        )
-
-    @override
     async def _reserve(self, partition_name: str) -> Reservation:
-        return _SQLAlchemyReservation(
-            partition_name=partition_name,
-            partition_uuid=await self._mint_pending_partition(
-                partition_name, creation_claimable_at=None
-            ),
-            engine=self._engine,
-            partition_namespace=self._partition_namespace,
-        )
-
-    async def _mint_pending_partition(
-        self,
-        partition_name: str,
-        *,
-        creation_claimable_at: ColumnElement[datetime] | None,
-    ) -> UUID:
-        """Insert a pending partition under a name and a freshly minted UUID, and return the UUID."""
         # The primary key arbitrates the partition name across processes.
         # An insert rejected for another reason, such as a minted UUID that is
         # registered or awaiting purge, is tried again with a fresh one.
@@ -375,11 +291,7 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
         while True:
             partition_uuid = uuid4()
             try:
-                await self._insert_pending_partition(
-                    partition_name,
-                    partition_uuid,
-                    creation_claimable_at=creation_claimable_at,
-                )
+                await self._insert_pending_partition(partition_name, partition_uuid)
             except _RegistryInsertRejectedError as err:
                 attempts += 1
                 if attempts >= _MAX_MINT_ATTEMPTS:
@@ -395,14 +307,15 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
                     err,
                 )
                 continue
-            return partition_uuid
+            return _SQLAlchemyReservation(
+                partition_name=partition_name,
+                partition_uuid=partition_uuid,
+                engine=self._engine,
+                partition_namespace=self._partition_namespace,
+            )
 
     async def _insert_pending_partition(
-        self,
-        partition_name: str,
-        partition_uuid: UUID,
-        *,
-        creation_claimable_at: ColumnElement[datetime] | None,
+        self, partition_name: str, partition_uuid: UUID
     ) -> None:
         # The queue check runs after the insert, which waits for a concurrent
         # deletion of a partition with the same UUID to commit, so the check
@@ -417,7 +330,6 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
                         partition_uuid=partition_uuid,
                         live=False,
                         registered_at=func.now(),
-                        creation_claimable_at=creation_claimable_at,
                     )
                 )
                 queued = (
@@ -457,7 +369,6 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
                         PartitionRow.partition_uuid,
                         PartitionRow.live,
                         PartitionRow.registered_at,
-                        PartitionRow.creation_attempts,
                     ).where(
                         PartitionRow.partition_namespace == self._partition_namespace,
                         PartitionRow.partition_name == partition_name,
@@ -472,7 +383,6 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
                 partition_name,
                 row.partition_uuid,
                 ensure_tz_aware(row.registered_at),
-                row.creation_attempts,
             )
         return row.partition_uuid
 
@@ -485,7 +395,6 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
                         PartitionRow.partition_name,
                         PartitionRow.live,
                         PartitionRow.registered_at,
-                        PartitionRow.creation_attempts,
                     ).where(
                         PartitionRow.partition_namespace == self._partition_namespace,
                         PartitionRow.partition_uuid == partition_uuid,
@@ -500,7 +409,6 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
                 row.partition_name,
                 partition_uuid,
                 ensure_tz_aware(row.registered_at),
-                row.creation_attempts,
             )
         return row.partition_name
 
@@ -537,8 +445,6 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
                         PartitionRow.partition_name,
                         PartitionRow.partition_uuid,
                         PartitionRow.live,
-                        PartitionRow.registered_at,
-                        PartitionRow.creation_attempts,
                     )
                     .where(*conditions)
                     .order_by(PartitionRow.partition_name)
@@ -550,8 +456,6 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
                 partition_name=row.partition_name,
                 partition_uuid=row.partition_uuid,
                 live=row.live,
-                registered_at=ensure_tz_aware(row.registered_at),
-                creation_attempts=row.creation_attempts,
             )
             for row in rows
         ]
@@ -573,68 +477,6 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
                 self._partition_namespace,
                 PartitionRow.partition_uuid == partition_uuid,
             )
-
-    @override
-    async def claim_creation(self) -> CreationClaim | None:
-        # One committed write claims the job that came due first and counts the
-        # attempt; the attempt then runs with no transaction open. The lease
-        # only spreads the work, since attempts are safe to repeat. A NULL
-        # `creation_claimable_at`, which means no job, is never due.
-        first_due = (
-            select(PartitionRow.partition_uuid)
-            .where(
-                PartitionRow.partition_namespace == self._partition_namespace,
-                PartitionRow.creation_claimable_at <= func.now(),
-            )
-            .order_by(PartitionRow.creation_claimable_at)
-            .limit(1)
-            # SQLite drops this; there the claim's write serializes claims.
-            .with_for_update(skip_locked=True)
-            .scalar_subquery()
-        )
-        async with write_connection(self._engine) as connection:
-            row = (
-                await connection.execute(
-                    update(PartitionRow)
-                    .where(PartitionRow.partition_uuid == first_due)
-                    .values(
-                        creation_attempts=PartitionRow.creation_attempts + 1,
-                        creation_claimable_at=_seconds_from_now(
-                            self._engine.dialect.name,
-                            self._creation_lease_seconds
-                            + _retry_backoff_seconds(
-                                self._engine.dialect.name,
-                                PartitionRow.creation_attempts + 1,
-                                base_seconds=self._base_creation_retry_backoff_seconds,
-                                max_seconds=self._max_creation_retry_backoff_seconds,
-                            ),
-                        ),
-                    )
-                    .returning(
-                        PartitionRow.partition_name,
-                        PartitionRow.partition_uuid,
-                        PartitionRow.creation_attempts,
-                    )
-                )
-            ).one_or_none()
-        if row is None:
-            return None
-        if row.creation_attempts > 1:
-            logger.warning(
-                "Creation of partition %s is on attempt %d",
-                row.partition_uuid,
-                row.creation_attempts,
-            )
-        return _SQLAlchemyCreationClaim(
-            partition_name=row.partition_name,
-            partition_uuid=row.partition_uuid,
-            lease_seconds=self._creation_lease_seconds,
-            attempt=row.creation_attempts,
-            engine=self._engine,
-            partition_namespace=self._partition_namespace,
-            base_retry_backoff_seconds=self._base_creation_retry_backoff_seconds,
-            max_retry_backoff_seconds=self._max_creation_retry_backoff_seconds,
-        )
 
     @override
     async def claim_tombstone(self) -> TombstoneClaim | None:
@@ -675,7 +517,7 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
                         claimable_at=_seconds_from_now(
                             self._engine.dialect.name,
                             self._purge_lease_seconds
-                            + _retry_backoff_seconds(
+                            + _purge_retry_backoff_seconds(
                                 self._engine.dialect.name,
                                 PurgeQueueRow.attempts_without_progress + 1,
                                 base_seconds=self._base_purge_retry_backoff_seconds,
@@ -775,76 +617,6 @@ class _SQLAlchemyReservation(Reservation):
 
 
 @dataclass(frozen=True)
-class _SQLAlchemyCreationClaim(CreationClaim):
-    """A creation claim whose methods write the registry's tables directly."""
-
-    # The claim's attempt number, from 1.
-    attempt: int
-    engine: AsyncEngine = field(repr=False, compare=False)
-    partition_namespace: str = field(repr=False)
-    base_retry_backoff_seconds: int = field(repr=False)
-    max_retry_backoff_seconds: int = field(repr=False)
-
-    @override
-    async def confirm(self) -> None:
-        # Not conditioned on the attempt: an attempt that ran to its end created
-        # the partition in every store, whichever attempt is the latest.
-        async with write_connection(self.engine) as connection:
-            confirmed = await connection.execute(
-                update(PartitionRow)
-                .where(
-                    PartitionRow.partition_namespace == self.partition_namespace,
-                    PartitionRow.partition_uuid == self.partition_uuid,
-                    PartitionRow.live.is_(False),
-                )
-                .values(live=True, creation_claimable_at=None)
-            )
-            if confirmed.rowcount == 1:
-                return
-            registered = (
-                await connection.execute(
-                    select(PartitionRow.partition_uuid).where(
-                        PartitionRow.partition_namespace == self.partition_namespace,
-                        PartitionRow.partition_uuid == self.partition_uuid,
-                    )
-                )
-            ).scalar_one_or_none()
-        if registered is None:
-            raise PartitionDeletedError(
-                self.partition_namespace, self.partition_name, self.partition_uuid
-            )
-
-    @override
-    async def fail(self, error: Exception) -> None:
-        error.add_note(
-            f"Creation of partition {self.partition_uuid}, attempt {self.attempt}"
-        )
-        # Conditioned on the attempt, so it leaves a later attempt's lease as
-        # it is.
-        async with write_connection(self.engine) as connection:
-            await connection.execute(
-                update(PartitionRow)
-                .where(
-                    PartitionRow.partition_namespace == self.partition_namespace,
-                    PartitionRow.partition_uuid == self.partition_uuid,
-                    PartitionRow.live.is_(False),
-                    PartitionRow.creation_attempts == self.attempt,
-                )
-                .values(
-                    creation_claimable_at=_seconds_from_now(
-                        self.engine.dialect.name,
-                        _retry_backoff_seconds(
-                            self.engine.dialect.name,
-                            PartitionRow.creation_attempts,
-                            base_seconds=self.base_retry_backoff_seconds,
-                            max_seconds=self.max_retry_backoff_seconds,
-                        ),
-                    )
-                )
-            )
-
-
-@dataclass(frozen=True)
 class _SQLAlchemyRegistration(Registration):
     """A registration whose method reads the registry's tables directly."""
 
@@ -927,7 +699,7 @@ class _SQLAlchemyTombstoneClaim(TombstoneClaim):
                 .values(
                     claimable_at=_seconds_from_now(
                         self.engine.dialect.name,
-                        _retry_backoff_seconds(
+                        _purge_retry_backoff_seconds(
                             self.engine.dialect.name,
                             PurgeQueueRow.attempts_without_progress,
                             base_seconds=self.base_purge_retry_backoff_seconds,
@@ -1044,17 +816,17 @@ def _seconds_from_now(
     return func.now() + literal(timedelta(seconds=1), Interval) * seconds
 
 
-def _retry_backoff_seconds(
+def _purge_retry_backoff_seconds(
     dialect_name: str,
     attempts: ColumnElement[int] | InstrumentedAttribute[int],
     *,
     base_seconds: int,
     max_seconds: int,
 ) -> ColumnElement[int]:
-    """The retry backoff in seconds after `attempts` attempts, computed by the database: `base_seconds` doubled for each attempt after the first, at most `max_seconds`."""
+    """The purge retry backoff in seconds after `attempts` attempts, computed by the database: `base_seconds` doubled for each attempt after the first, at most `max_seconds`."""
     # 1 << (a - 1) is 2 ** (a - 1) on both dialects. The shift stops at the
     # first doubling that reaches `max_seconds`, so the backoff neither
-    # overflows nor wraps however many attempts there have been.
+    # overflows nor wraps however many attempts a tombstone has had.
     max_shift = 0
     while base_seconds << max_shift < max_seconds:
         max_shift += 1
