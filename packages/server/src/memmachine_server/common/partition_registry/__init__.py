@@ -8,12 +8,14 @@ from .data_types import (
     PartitionPendingError,
     validate_partition_name,
 )
+from .missing_stores_guard import MissingStoresGuard, StoresMissingError
 from .partition_manager import PartitionManager
 from .partition_registry import PartitionRegistry, Registration
 from .partitioned_store import PartitionedStore
 
 __all__ = [
     "ListedPartition",
+    "MissingStoresGuard",
     "PartitionAlreadyExistsError",
     "PartitionCreateAttemptsExhaustedError",
     "PartitionDeletedError",
@@ -22,5 +24,6 @@ __all__ = [
     "PartitionRegistry",
     "PartitionedStore",
     "Registration",
+    "StoresMissingError",
     "validate_partition_name",
 ]

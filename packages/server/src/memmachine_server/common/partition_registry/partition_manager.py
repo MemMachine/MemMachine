@@ -45,6 +45,74 @@ class PartitionManager:
         self._partitioned_stores = tuple(partitioned_stores)
         self._tracker = tracker
 
+    async def register_partition(self, partition_name: str) -> Registration:
+        """
+        Register a partition under a name, live at once, calling no store.
+
+        The partition has storage in no store yet. `create_partition_storage`
+        creates it in a store before the store is first written to.
+
+        Args:
+            partition_name (str): The name of the partition.
+
+        Returns:
+            Registration: The new partition's registration.
+
+        Raises:
+            ValueError:
+                If the partition name is invalid.
+            PartitionAlreadyExistsError:
+                If the name is taken, by a live or a pending partition.
+            PartitionCreateAttemptsExhaustedError:
+                If the registry gave up after repeated attempts to register
+                the free name failed.
+        """
+        async with self._tracker("register_partition"):
+            return await self._partition_registry.register(partition_name)
+
+    async def create_partition_storage(
+        self, partition_uuid: UUID, partitioned_stores: Iterable[PartitionedStore]
+    ) -> Registration | None:
+        """
+        Create what is missing of a live partition's storage in some of the manager's stores.
+
+        Called before the stores are written to for the partition, however
+        often. A partition that is deleted while this runs may get storage all
+        the same, which its purge rounds reclaim.
+
+        Args:
+            partition_uuid (UUID):
+                The partition's UUID.
+            partitioned_stores (Iterable[PartitionedStore]):
+                The stores about to be written to, each one of the manager's.
+
+        Returns:
+            Registration | None:
+                The partition's registration, once every given store has its
+                storage, or None, with nothing created, when no partition of
+                the namespace has the UUID, so the partition was deleted.
+
+        Raises:
+            ValueError:
+                If a store is not one of the manager's, whose purge rounds
+                would never reach it.
+            PartitionPendingError:
+                If the partition with the UUID is pending.
+            Exception:
+                Whatever a store raised while creating the storage.
+        """
+        stores = tuple(partitioned_stores)
+        for store in stores:
+            if not any(store is own_store for own_store in self._partitioned_stores):
+                raise ValueError(
+                    f"{type(store).__name__} is not one of the partition manager's stores"
+                )
+        async with self._tracker("create_partition_storage"):
+            registration = await self._partition_registry.resolve_uuid(partition_uuid)
+            if registration is not None:
+                await _create_in_stores(partition_uuid, stores)
+            return registration
+
     async def create_partition(self, partition_name: str) -> None:
         """
         Create a partition under a name: reserve the name, create the partition in every store, and confirm the reservation.
@@ -76,13 +144,8 @@ class PartitionManager:
         async with self._tracker("create_partition"):
             reservation = await self._partition_registry.reserve(partition_name)
             try:
-                await _on_every_store(
-                    "create",
-                    reservation.partition_uuid,
-                    [
-                        partitioned_store.create_partition(reservation.partition_uuid)
-                        for partitioned_store in self._partitioned_stores
-                    ],
+                await _create_in_stores(
+                    reservation.partition_uuid, self._partitioned_stores
                 )
                 await reservation.confirm()
             except BaseException:
@@ -257,6 +320,20 @@ class PartitionManager:
             ],
         )
         return False
+
+
+async def _create_in_stores(
+    partition_uuid: UUID, partitioned_stores: Iterable[PartitionedStore]
+) -> None:
+    """Create a partition's storage in every given store at once."""
+    await _on_every_store(
+        "create",
+        partition_uuid,
+        [
+            partitioned_store.create_partition(partition_uuid)
+            for partitioned_store in partitioned_stores
+        ],
+    )
 
 
 async def _end_claim(end: Awaitable[None]) -> None:

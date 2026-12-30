@@ -10,8 +10,10 @@ registered or queued partition carries, a deletion makes the partition
 unreachable when it returns, and a tombstone claim holds a deleted
 partition's tombstone under a lease.
 
-A reservation holds a new partition's name until the reservation is
-confirmed or canceled. Resolving a name or a UUID returns a `Registration`,
+Registering a name makes a partition that is live at once. A reservation
+holds a new partition's name until the reservation is confirmed or canceled,
+for an owner whose partition is not to be found before its stores have created
+it. Resolving a name or a UUID returns a `Registration`,
 whose `require_current` checks that the partition is still registered. A
 tombstone claim holds a deleted partition's tombstone until its holder ends it
 with `complete`, `progress`, or `fail`. Each acts on one partition alone.
@@ -243,6 +245,54 @@ class PartitionRegistry(ABC):
     @abstractmethod
     async def startup(self) -> None:
         """Start the registry on the durable resources `prepare` created."""
+        raise NotImplementedError
+
+    async def register(self, partition_name: str) -> Registration:
+        """
+        Register a new partition under a name and a freshly minted UUID, live at once.
+
+        Args:
+            partition_name (str): The name of the partition.
+
+        Returns:
+            Registration: The new partition's registration.
+
+        Raises:
+            ValueError:
+                If the partition name is invalid.
+            PartitionAlreadyExistsError:
+                If the name is taken, by a live or a pending partition.
+            PartitionCreateAttemptsExhaustedError:
+                If the registry gave up after repeated attempts to register
+                the free name failed.
+        """
+        validate_partition_name(partition_name)
+        return self._registration(partition_name, await self._register(partition_name))
+
+    @abstractmethod
+    async def _register(self, partition_name: str) -> UUID:
+        """
+        Register a new partition under a name and a freshly minted UUID, live at once, and return the UUID.
+
+        Called by `register` with a valid name, concurrently with any other
+        call on any process. The partition name is arbitrated across
+        processes, and the UUID is one no registered or queued partition
+        carries.
+
+        Args:
+            partition_name (str): The name of the partition.
+
+        Returns:
+            UUID: The new partition's UUID.
+
+        Raises:
+            PartitionAlreadyExistsError:
+                If the partition name is taken, by a live or a pending
+                partition.
+            PartitionCreateAttemptsExhaustedError:
+                If the registry gave up after repeated attempts to register
+                the free partition name failed.
+        """
         raise NotImplementedError
 
     async def reserve(self, partition_name: str) -> Reservation:

@@ -963,22 +963,27 @@ class SQLAlchemySegmentStore(SegmentStore):
             # Materialized before the insert so an unloadable codec config
             # fails without writing a row no handle could use.
             await self._load_payload_codec(config)
-            try:
-                async with write_session(self._create_session) as session:
-                    await session.execute(
-                        insert(PartitionRow).values(
-                            partition_uuid=partition_uuid,
-                            payload_codec_config=encode_payload_codec_config(
-                                config.payload_codec_config
-                            ),
+            # Most calls are for a partition that exists, and end with this
+            # read, without a write.
+            partition_row = await self._get_partition_row(partition_uuid)
+            if partition_row is None:
+                try:
+                    async with write_session(self._create_session) as session:
+                        await session.execute(
+                            insert(PartitionRow).values(
+                                partition_uuid=partition_uuid,
+                                payload_codec_config=encode_payload_codec_config(
+                                    config.payload_codec_config
+                                ),
+                            )
                         )
-                    )
-            except IntegrityError:
-                # A conflicting row means a repeat creation, which succeeds
-                # with the same configuration.
-                partition_row = await self._get_partition_row(partition_uuid)
-                if partition_row is None:
-                    raise
+                except IntegrityError:
+                    # Another call created the partition since the read.
+                    partition_row = await self._get_partition_row(partition_uuid)
+                    if partition_row is None:
+                        raise
+            if partition_row is not None:
+                # A repeated creation succeeds with the same configuration.
                 SQLAlchemySegmentStore._raise_if_partition_config_mismatch(
                     partition_row, config
                 )
