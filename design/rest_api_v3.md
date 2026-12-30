@@ -227,8 +227,10 @@ later. A collection is a set of things of one kind, such as `/events`.
   collection defines.
 - **What isn't one of these is a `POST` to a verb** under what it works on, such as
   `/episodic-memory/search`.
-- **An `{id}` in a path is always the server's,** or a name that can't be used by two
-  things at once.
+- **An id in a path is always the server's.** A caller's own id can hold personal
+  data, such as an email address, and paths end up in access logs, proxies, and error
+  reports. [Zep](https://help.getzep.com/v4/migrating-from-v3) stopped using its
+  callers' ids in URLs for this reason.
 
 Google, HubSpot, and Square pair single routes with named batch routes in the same way.
 
@@ -236,9 +238,10 @@ Google, HubSpot, and Square pair single routes with named batch routes in the sa
 
 | Method and path | Effect | Success |
 |---|---|---|
-| `POST /projects` | Create, with a `name` and an optional `description` | 202 |
-| `GET /projects` | List by name, in pages, with an optional `prefix` and `state` | 200 |
+| `POST /projects` | Create, with an `external_id` and an optional `description` | 202 |
+| `GET /projects` | List by `external_id`, in pages, with an optional `prefix` and `state` | 200 |
 | `GET /projects/{project}` | Read | 200 |
+| `POST /projects/batch-get` | Read many, by `id` or by `external_id` | 200 |
 | `PATCH /projects/{project}` | Change the `description` | 200 |
 | `DELETE /projects/{project}` | Delete it with everything in it | 204 |
 
@@ -259,12 +262,33 @@ known only to the request. v3 has neither.
 **Listing** is for whatever is built on top, such as a dashboard. With
 `state=creating` and each project's `created_at`, it finds those that are stuck.
 
-**Names.** Creating a name that is taken answers 409. After a deletion answers, no
-request can reach the project's data, and its purge continues in the background. A
-project created again under the name is a new one.
+Its `prefix` selects the projects whose `external_id` starts with it, such as those of one
+organization.
 
-A name can't contain `/`. The server registers a v2 project under
-`org_id/project_id`, so no v3 name can be a v2 project's.
+**Two ids, as for an event.** `{project}` in every path is the project's `id`, which the
+server makes and never uses again. Creating answers with it. The `external_id` is the
+caller's own, such as the id of the user in its database. It is any string
+of up to 255 bytes of UTF-8 without a `/`. It is required, and only one project can have
+it at a time.
+
+- **A caller can keep either one.** With only its own id, it finds the project through
+  `batch-get`, for example once when a process starts.
+- **After a lost answer,** creating again answers 409 `project_exists`, and `batch-get`
+  then gives the `id`. A repeat isn't accepted as it is for an event, because two callers
+  that each believe they made a new project would share one memory.
+- **An old URL never reaches another project.** After a deletion answers, no request can
+  reach the project's data, and its purge continues in the background. A project created
+  again with the same `external_id` is a new one, with a new `id`.
+
+An `external_id` should still not be a name or an email address if the caller has
+something better, since the server stores it.
+
+Inside, the `id` is the partition's UUID and the `external_id` is its name, so the
+registry stays as it is. It already finds and deletes a partition by either one, and lists
+partitions by a prefix of their names.
+
+The `/` is refused because the server registers a v2 project under `org_id/project_id`, so
+no v3 project can take a v2 project's name.
 
 ### Events
 
@@ -752,7 +776,7 @@ resource with its own identity, and not a part of a project's name:
 
 The two things that v2's organization does have other places:
 
-- **Listing an organization's projects** is done by a prefix of their names.
+- **Listing an organization's projects** is done by a prefix of their `external_id`.
 - **Sharing a user's profile between projects** needs no level above them, since all of
   a user's work can be in one v3 project.
 
@@ -868,6 +892,9 @@ what a customer brings:
   request to every call, another program to run and release, and a second place
   where parameters and errors are defined. It would be worth it if agents needed a
   local program, but they can reach the server over HTTP or through a bridge.
+- **Put the caller's own id for a project in the path.** A caller then has no second id
+  to look up or keep. But a project is often one user, so the id of that user would be in
+  every URL, and an old URL could reach a new project under the same id.
 - **Put the project in a header.** Access logs and gateways see paths, and a
   missing header needs a rule of its own.
 
