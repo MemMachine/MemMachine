@@ -82,14 +82,9 @@ MemMachine works seamlessly with your favorite AI frameworks:
 
 | Framework | Description |
 |-----------|-------------|
-| [**LangChain**](integrations/langchain/) | Memory provider for LangChain agents |
-| [**LangGraph**](integrations/langgraph/) | Stateful memory for LangGraph workflows |
-| [**CrewAI**](integrations/crewai/) | Persistent memory for CrewAI multi-agent systems |
-| [**LlamaIndex**](integrations/llamaindex/) | Memory integration for LlamaIndex applications |
-| [**AWS Strands**](integrations/aws_strands_agent_sdk/) | Memory for AWS Strands Agent SDK |
+| [**LangGraph**](https://docs.memmachine.ai/install_guide/integrate/LangGraph) | Stateful memory for LangGraph workflows |
 | [**n8n**](integrations/n8n/) | No-code workflow automation integration |
 | [**Dify**](integrations/dify/) | Memory backend for Dify AI applications |
-| [**FastGPT**](integrations/fastgpt/) | Integration with FastGPT platform |
 
 </div>
 
