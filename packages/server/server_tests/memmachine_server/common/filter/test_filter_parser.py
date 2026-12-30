@@ -49,6 +49,53 @@ def test_parse_filter_empty_string() -> None:
     assert parse_filter(None) is None
 
 
+@pytest.mark.parametrize(
+    ("literal", "value"),
+    [("-2", -2), ("-5", -5), ("-2.5", -2.5), ("+3", 3), ("+0.5", 0.5), ("-0", 0)],
+)
+def test_signed_numbers(literal: str, value: float) -> None:
+    assert parse_filter(f"m.x < {literal}") == Comparison("m.x", "<", value)
+
+
+def test_signed_membership() -> None:
+    assert parse_filter("m.x IN (-1, 2, +3)") == In("m.x", [-1, 2, 3])
+    with pytest.raises(FilterParseError, match="got float"):
+        parse_filter("m.x IN (-1, -2.5, +3)")
+
+
+@pytest.mark.parametrize(
+    "literal",
+    ["-abc", "+true", "- 5", "--5", "-.5", "-", "1-2", "-1e3", "foo-bar", "2025-01-01"],
+)
+def test_invalid_signs(literal: str) -> None:
+    with pytest.raises(FilterParseError):
+        parse_filter(f"m.x = {literal}")
+
+
+@pytest.mark.parametrize(
+    ("spec", "position"),
+    [
+        ('m.x = "5"', 6),
+        ("m.city = café", 12),
+        ("m.x = 5;", 7),
+        ("  m.x = 5 @", 10),
+        ("m.x = 'abc", 6),
+    ],
+)
+def test_unexpected_character(spec: str, position: int) -> None:
+    with pytest.raises(FilterParseError) as exc:
+        parse_filter(spec)
+    assert (
+        str(exc.value)
+        == f"Unexpected character {spec[position]!r} at position {position}"
+    )
+
+
+def test_quoted_characters() -> None:
+    expr = parse_filter("m.x = 'O''Brien café -+\";@'")
+    assert expr == Comparison("m.x", "=", "O'Brien café -+\";@")
+
+
 def test_parse_filter_simple_equality() -> None:
     expr = parse_filter("owner = 'alice'")
     assert expr == Comparison(field="owner", op="=", value="alice")
