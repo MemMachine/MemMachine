@@ -165,6 +165,46 @@ A component's name is permanent. The ingot store keeps a consumer's progress
 under its name, and a consumer registered under another name starts from the
 first event. A path can therefore be renamed only if the consumer's name stays.
 
+### Adding a memory
+
+A new memory is one class, and one line in the deployment's configuration. Nothing in the
+server, the event routes, or another memory changes for it.
+
+```python
+class Component(ABC):
+    name: str  # its path, and its consumer's name
+
+    def get_partitioned_stores(self) -> Sequence[PartitionedStore]: ...
+    def get_ingot_consumer(self) -> IngotConsumer | None: ...
+    def get_router(self) -> APIRouter: ...
+    def get_mcp_server(self) -> FastMCP | None: ...
+```
+
+The signatures are a sketch. `PartitionedStore` is the partition registry's, and
+`IngotConsumer` is the ingot store's, with one method for added events and one for
+deleted ones. The component's class for its configuration is its own too.
+
+What a consumer has to do is the same for every memory:
+
+1. **Take every event.** It gets all events of all projects, from the first one, also if
+   it is added years later. An event with nothing in it for this memory, such as a kind of
+   block that it doesn't know, is a success with nothing stored.
+2. **Return only when its work is finished.** A memory with a queue of its own that
+   returned early would report events as processed that aren't, and lose them if the queue
+   is lost. If the work is slow, the call takes long.
+3. **Be safe to repeat.** An event can be handed to it again, to two workers at once, or
+   after a later one. No order is promised, so a memory that needs one sorts by the
+   event's own time.
+4. **Key what it derives by the event's server id,** and remove it when the event is
+   deleted. A memory that combines events decides what a deletion does to the
+   combination.
+5. **Raise if it fails.** The event comes again until it succeeds, and other projects go
+   on meanwhile. An event that was accepted is never skipped: if a memory can't process
+   it, that is a fault to repair in the memory.
+
+One set of tests checks these rules for any component, as the vector stores' contract
+tests do for a store.
+
 ## Two planes
 
 The *control plane* decides which projects exist: `/projects`, and
@@ -238,12 +278,14 @@ Google, HubSpot, and Square pair single routes with named batch routes in the sa
 
 | Method and path | Effect | Success |
 |---|---|---|
-| `POST /projects` | Create, with an `external_id` and an optional `description` | 202 |
+| `POST /projects` | Create, with an `external_id` | 202 |
 | `GET /projects` | List by `external_id`, in pages, with an optional `prefix` and `state` | 200 |
 | `GET /projects/{project}` | Read | 200 |
 | `POST /projects/batch-get` | Read many, by `id` or by `external_id` | 200 |
-| `PATCH /projects/{project}` | Change the `description` | 200 |
 | `DELETE /projects/{project}` | Delete it with everything in it | 204 |
+
+A project has nothing to describe it or to change. v2's has a description, which no code
+uses. What a user sees of a project belongs to the application above.
 
 **Creating.** The request stores the project and answers. Its storage is then made in
 the background and retried until it is done, whatever process stops. A project's
@@ -462,8 +504,7 @@ conflict. An integration has to take it from something that doesn't change.
 then removes what it derived from the event alone. Semantic memory doesn't do
 this today ([#2005](https://github.com/MemMachine/MemMachine/issues/2005)).
 A memory that combines many events into one piece of data decides for itself
-what a deletion does to it, and offers its own route to delete that data, as
-semantic memory does for features.
+what a deletion does to it, and can offer a route of its own to delete that data.
 
 **Finding events.**
 
@@ -473,17 +514,25 @@ semantic memory does for features.
 - **By what they say:** search a memory, within a range of time if needed. Each of
   episodic memory's hits has its event's `id` and `external_id`.
 
-**Processing status.** Reading an event says how far each memory that consumes
-events has got with it:
+**Processing status.** An add answers once the event is stored, before any memory has
+worked on it. To see how far they are, read the event:
 
 ```json
-{"processing": {"episodic-memory": "done", "semantic-memory": "retrying"}}
+{"processing": {"episodic-memory": "processed"}}
 ```
 
-A status is `pending`, `retrying` after a failed attempt, or `done`. There is no
-`failed`, since the ingot store retries until an attempt succeeds. An option
-for an add to wait until processing is done can come later without changing
-anything here.
+There is one entry for each memory that consumes events:
+
+| Status | Meaning |
+|---|---|
+| `pending` | The memory hasn't finished with the event |
+| `retrying` | The same, and its last attempt failed |
+| `processed` | The memory has finished: everything that it derives from the event is written |
+
+`processed` doesn't promise that a search finds the event at that moment. A database with
+replicas can answer from one that is a little behind, and the server can't tell. There is
+no `failed`, since an attempt is repeated until one succeeds. An option for an add to wait
+until its events are processed can come later without changing anything here.
 
 #### What this asks of the ingot store
 
@@ -497,8 +546,8 @@ ingots only by an id that the store makes. The event routes also need to:
    repeated add and to find an event by its `external_id`.
 2. **Page through a partition's live ingots in the order of acceptance.** The
    store already numbers them in that order.
-3. **Ask, for given ingots, how far each consumer is:** done, not done, or failed
-   at least once. The store already records this for its own use.
+3. **Ask, for given ingots, how far each consumer is:** finished, not finished, or not
+   finished with a failed last attempt. The store already records this for its own use.
 4. **Give the ingots of one add incarnation UUIDs that sort in the order of its list.**
    It makes as many UUIDs as it needs, sorts them, and hands them out in turn.
 
@@ -509,12 +558,12 @@ change what the store keeps, since that is what is hard to add afterward:
 |---|---|---|
 | List, find, or count events by time, source, or property | A consumer that keeps their ids and those fields, but no content | No |
 | Delete all events before a date, or of a source | Find them through such a consumer, and delete by id | No |
-| Wait until an event has been processed | Ask for the status until it is done | No |
+| Wait until an event has been processed | Ask for the status until it is `processed` | No |
 | Add an identical event again and succeed | The event routes compare the refused events with the stored ones, and send the rest | No |
 | Derive one partition again, for a new embedder | One consumer starts one partition over | No, but the store needs an operation for it |
 | Encrypt what an event says | The content is encrypted, and the properties are not, so a name never goes in a property | No |
 | Images, audio, and files | An event refers to them, or the limit on an ingot's size grows | No, if events refer to them |
-| Refuse an add while a partition has too much waiting | A new error, which says to try again | No |
+| Refuse an add while a partition has too much waiting | A 429, as for any other [limit](#rate-limits) | No |
 
 One thing can't be added later: the order of acceptance has to be stored from the first
 release, since it can't be recovered. #2025 stores it.
@@ -547,20 +596,10 @@ ahead](https://arxiv.org/abs/2409.01666) for many passages of one document. An o
 rank can be added as an option.
 
 **Filters are structured.** `filter` is a JSON tree and not a language to learn, so the
-OpenAPI document describes it fully and a mistake in it is refused:
-
-```json
-{"and": [
-  {"field": "memmachine_role", "op": "=", "value": "user"},
-  {"field": "channel", "op": "=", "value": "mobile"},
-  {"not": {"field": "priority", "op": "<", "value": 3}}
-]}
-```
-
-The tree joins conditions with `and`, `or`, and `not`. An `op` is `=`, `!=`, `<`, `<=`,
-`>`, `>=`, `in`, or `missing`. It names properties, the well-known ones and the caller's
-own, and never a field or the context. #1579 works out how each vector store evaluates
-such a tree.
+OpenAPI document describes it fully and a mistake in it is refused. It names properties,
+the well-known ones and the caller's own, and never a field or the context. Its operators,
+and what they do with a missing value or another type, are those of the server's filters
+([#1616](https://github.com/MemMachine/MemMachine/pull/1616)) and aren't decided here.
 
 **Indexes change how fast a search is, and never what it finds.** The well-known
 properties are always indexed, with the timestamp and the stream. A deployment can declare
@@ -602,37 +641,16 @@ addition: embeddings rank them poorly. It would be one more optional parameter.
 
 ### Semantic memory
 
-Semantic memory has no owner at present, and nothing else in this design depends on
-it, so version 3 can ship without it. This is the least that serves it, under
-`.../semantic-memory`:
+**This design leaves semantic memory's API undefined, and keeps its place.** The name
+`semantic-memory` is reserved for it. Whoever comes to own it designs its routes and tools,
+and mounts it [as any other memory](#adding-a-memory). Version 3 ships without it, and
+nothing else here depends on it.
 
-| Method and path | Effect | Success |
-|---|---|---|
-| `POST /search` | Find features by a query | 200 |
-| `GET /features` | List features, in pages | 200 |
-| `DELETE /features/{feature_id}` | Delete one | 204 |
-
-It works with the categories of the deployment's configuration. v2's other routes,
-for set types, sets, categories, templates, tags, and writing features by hand, have
-no counterpart until somebody owns them. Whoever does can add them under the same
-path.
-
-Semantic memory itself stays as it is. The component around it does four things:
-
-1. **It passes the partition's UUID as both the organization and the project.**
-   Semantic memory puts both into its sets' ids as text, which is ambiguous for
-   names ([#1716](https://github.com/MemMachine/MemMachine/issues/1716)) and
-   not for UUIDs. It does not have to record anything new.
-2. **It treats another project's feature as one that doesn't exist.** A feature
-   has its set's id, and the id shows the partition by its prefix.
-3. **It hands events to semantic memory as the episodes it expects,** and reads
-   their content back from the ingot store. An event's `processing` is then `done`
-   once semantic memory has queued it, not once it has extracted features.
-4. **It deletes a partition's sets by the same prefix,** which v2 can't do reliably
-   ([#1732](https://github.com/MemMachine/MemMachine/issues/1732)).
-
-The project is then semantic memory's top level. A user's profile is shared by all of
-their conversations in that project.
+Today's semantic memory doesn't meet the rules for a consumer yet. It returns once an event
+is in its own queue, and keeps what it derived from a deleted event
+([#2005](https://github.com/MemMachine/MemMachine/issues/2005)). It also builds its sets'
+ids from names, which can collide
+([#1716](https://github.com/MemMachine/MemMachine/issues/1716)).
 
 ## MCP
 
@@ -680,9 +698,6 @@ Version 3 has no such program.
 A FastMCP application can be mounted under a path with a parameter, and its tools
 can read the parameter (checked with fastmcp 4.0.3 and Starlette 1.6.0).
 
-Semantic memory gets a tool when it has an owner and its results are good enough to
-put in front of a model. It is then a tool of its own, under its own path.
-
 ## Clients
 
 - **Python has an asynchronous client and a synchronous one,** with the same
@@ -698,26 +713,117 @@ put in front of a model. It is then a tool of its own, under its own path.
 
 ## Errors
 
-One handler turns every error into one form, including malformed requests and
-uncaught exceptions:
+One handler turns every error into one form, including malformed requests, unknown paths,
+and uncaught exceptions:
 
 ```json
-{"error": {"code": "event_conflict", "message": "..."}}
+{
+  "error": {
+    "code": "invalid_request",
+    "message": "The request has 1 invalid field.",
+    "retryable": false,
+    "request_id": "0f6c1a9e-6a0e-4b52-9a55-3f0b8f0f6c21",
+    "fields": [{"path": "/items/0/timestamp", "message": "It has no offset from UTC."}]
+  }
+}
 ```
 
-A client matches on `code`. The codes are a closed set in the OpenAPI document.
+- **`code`** is what a program matches. There is one for each thing that a caller would do
+  differently, and not one for each cause.
+- **`message`** is for a person, and can change at any time. It never holds an event's
+  content, an exception's text, or a traceback.
+- **`retryable`** says whether the same request can succeed later without a change.
+- **`request_id`** is made by the server for each request. It is also in the header
+  `X-Request-ID` of every answer, and in the server's log, where the cause is.
 
-| Status | Meaning for the client | Example codes |
-|---|---|---|
-| 404 | The thing in the path doesn't exist | `project_not_found`, `event_not_found` |
-| 409 | The request conflicts with the present state | `project_exists`, `project_creating`, `event_conflict` |
-| 413 | Split the request | `request_too_large` |
-| 422 | Correct the request | `invalid_request` |
-| 503 | Try again later | `store_unavailable`, `provider_unavailable` |
-| 500 | A server fault | `internal` |
+A few codes have a further field, which the table names.
 
-No answer carries a traceback or an exception's text. #2135 asks the same
-question of v2. The components raise typed errors and choose no statuses.
+| Status | Code | When | What the caller does | `retryable` |
+|---|---|---|---|---|
+| 404 | `route_not_found` | No such path, or a memory that isn't mounted | Correct the URL, or the deployment | No |
+| 404 | `project_not_found` | The project never existed or was deleted | Create one, or stop | No |
+| 404 | `event_not_found` | The same, for one event | Drop the reference | No |
+| 405 | `method_not_allowed` | The path has no such method | Correct the method | No |
+| 409 | `project_exists` | Another project has the `external_id` | Find it with `batch-get` | No |
+| 409 | `project_creating` | The project isn't ready | Wait | Yes |
+| 409 | `event_conflict` | Events with these `external_ids` are stored with other content | Correct the ids, or delete the stored events first | No |
+| 413 | `request_too_large` | Too many items, or too many bytes in all | Split the request | No |
+| 413 | `event_too_large` | One event is over the limit. `fields` names it | Shorten it, since splitting the batch doesn't help | No |
+| 422 | `invalid_request` | The request isn't valid JSON, or breaks a rule. `fields` lists every fault | Correct the request | No |
+| 429 | `rate_limited` | Too many requests, or too much work waiting | Wait | Yes |
+| 500 | `internal_error` | A fault in the server | Try a few times, then report the `request_id` | Yes |
+| 503 | `unavailable` | A database or a model doesn't answer | Wait | Yes |
+
+**A request can be sent again after a lost answer,** when nobody knows whether it took
+effect. So no error has to say whether it did.
+
+- Reading and searching change nothing.
+- Adding an event again gives the same `id`, and deleting it again succeeds.
+- Creating a project again answers `project_exists`, and `batch-get` then finds it. Deleting
+  it again answers `project_not_found`, so it is gone.
+
+One case is left to the caller: an add that is sent again after somebody deleted the event
+stores it again, as a new event.
+
+**Clients wait and retry** if `retryable` is true, a limited number of times. They wait for
+as long as `Retry-After` says, or else longer after each attempt, with some randomness so
+that many clients don't return at once.
+
+**Something in front of the server can answer too,** in a form of its own: a gateway with
+401, 403, or 429, and a proxy with 502 or 504. If an answer doesn't have the form above, a
+client goes by its status, and retries on 429, 502, 503, and 504.
+
+**A component can define codes of its own,** such as `segment_not_found`, with one of the
+statuses above. It raises typed errors, and one table maps each to its code. No component
+writes an error's answer itself.
+
+**An MCP tool** answers an error with its message, and with whether trying again can help.
+It leaves out the rest, which a model can't use.
+
+### Rate limits
+
+**Limits are enforced in front of the server, and this API says what the answer is.** A
+limit has to count a customer's requests over all of the server's processes, and has to
+know the customer. A gateway does both, and the server does neither: it authenticates no
+one. It also stops a flood before it costs the server anything.
+
+- **The answer is 429** with `Retry-After` in seconds. The client libraries obey it
+  whether it comes from a gateway or the server, and whatever its body is.
+- **A gateway can limit by path.** The project and the component are in it, so adds and
+  searches can have limits of their own, as can one project.
+- **The size of a request is limited by the server,** with 413, since only the server knows
+  what an event is.
+- **A limit on work that is waiting** can be added to the server later. A gateway counts
+  requests, and can't see that a project's events arrive faster than its memories process
+  them. It would be a 429 as well, so clients wouldn't change.
+
+## Compatibility
+
+From its release on, v3 changes only in ways that a correct client doesn't notice.
+
+| Can change within v3 | Needs a new version |
+|---|---|
+| A new route, or a new memory | Removing or renaming a route, field, parameter, or code |
+| A new optional field or parameter in a request, which does nothing if it is left out | A new required one, or making an optional one required |
+| A new field in an answer | Changing a field's type or meaning |
+| A new error code, with a status from the table above | Another status or code for a case that has one |
+| A new `state`, processing status, act, or kind of block | Removing one |
+| Accepting what was refused, or a higher limit | Refusing what was accepted, or a lower limit |
+| The text of a `message` | A default, or the order of a list |
+
+What a client has to do for this to hold, which the client libraries do:
+
+- **Ignore a field in an answer that it doesn't know.**
+- **Go by `retryable` and the status** for a code that it doesn't know.
+- **Treat a `state` or a processing status that it doesn't know as not finished,** and show
+  or skip an act or a kind of block that it doesn't know.
+
+The server does the opposite, and refuses a field that it doesn't know. So a new client that
+uses a new field with an older server gets an error, and not an answer that ignored it.
+
+**A memory can break its own API without a new version of the rest.** Its owner mounts the
+new API beside the old one under another path, over the same data, and removes the old path
+with the next version of the whole.
 
 ## Paging
 
@@ -912,10 +1018,9 @@ Each step is a pull request or a short stack, and leaves the server working.
    ([#2041](https://github.com/MemMachine/MemMachine/pull/2041)).
 6. Episodic memory's `search` and `expand`, and the MCP tools for them.
 7. The Python and TypeScript clients, and the documentation.
-8. Semantic memory's three routes, if they are wanted.
-9. Remove v2 and the MCP server at `/mcp`. This also removes semantic memory's other
+8. Remove v2 and the MCP server at `/mcp`. This also removes semantic memory's other
    routes, unless somebody has taken them over by then.
 
-From step 5 until step 9, both versions are served. They don't share data,
+From step 5 until step 8, both versions are served. They don't share data,
 because the data model changes too much: a v2 project isn't visible as a v3
 project, and a client moves by adding its events to a new one.
