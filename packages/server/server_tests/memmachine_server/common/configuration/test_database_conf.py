@@ -294,6 +294,7 @@ def test_milvus_conf_defaults():
     assert conf.db_name == ""
     assert conf.request_timeout_seconds == 30
     assert conf.max_varchar_length == 65535
+    assert conf.max_top_k == 16384
     assert conf.purge_batch_size == 10000
 
 
@@ -336,8 +337,10 @@ def test_milvus_conf_accepts_a_server_uri(uri):
     assert MilvusConf(uri=uri).uri == uri
 
 
-@pytest.mark.parametrize("setting", ["max_varchar_length", "purge_batch_size"])
-def test_milvus_conf_rejects_a_length_or_batch_size_that_is_not_positive(setting):
+@pytest.mark.parametrize(
+    "setting", ["max_varchar_length", "max_top_k", "purge_batch_size"]
+)
+def test_milvus_conf_rejects_a_limit_that_is_not_positive(setting):
     with pytest.raises(ValueError, match=setting):
         MilvusConf.model_validate({setting: 0})
 

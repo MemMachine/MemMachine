@@ -39,6 +39,11 @@ class VectorStorePartition(ABC):
     store evaluates the whole filter language during a search.
     """
 
+    @property
+    def max_query_limit(self) -> int | None:
+        """Largest supported query limit, or None if the store declares no bound."""
+        return None
+
     @abstractmethod
     async def upsert(
         self,
@@ -108,9 +113,9 @@ class VectorStorePartition(ABC):
             UndeclaredPropertyKeyError:
                 If the filter names a key the store has not declared.
             ValueError:
-                If the limit is not positive, a query vector does not have
-                the store's dimensions or has a coordinate that is not
-                finite, or the score threshold is not finite.
+                If the limit is not positive or exceeds `max_query_limit`,
+                a query vector has the wrong dimensions or a non-finite
+                coordinate, or the score threshold is not finite.
         """
         raise NotImplementedError
 

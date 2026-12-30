@@ -42,8 +42,10 @@ registry](partition_registry.md),
   SQL-style null evaluation does not give on its own.
 - **Scores** are the server's (cosine similarity, inner product, and the
   square root of Milvus's squared Euclidean distance).
-- **Server-configured limits stay the server's.** A search `limit` reaches the
-  server, which refuses one above `quotaAndLimits.limits.topK`. A declared
+- **Server-configured limits.** Set `max_top_k` (default 16,384) to match
+  `quotaAndLimits.limits.topK` on the Milvus server. Event memory caps the
+  extra candidates it requests for episode deduplication at that limit.
+  A requested `top_k` above it returns HTTP 422. A declared
   string's VARCHAR length is `max_varchar_length` (65,535 unless configured,
   within `proxy.maxVarCharLength`), and a purge batch `purge_batch_size`
   (10,000 unless configured, within

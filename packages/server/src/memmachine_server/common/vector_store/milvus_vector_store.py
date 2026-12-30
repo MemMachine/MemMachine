@@ -221,6 +221,7 @@ class MilvusVectorStorePartition(VectorStorePartition):
         store_schema: VectorStoreSchema,
         tracker: OperationTracker,
         request_timeout_seconds: int,
+        max_top_k: int,
     ) -> None:
         """Initialize with a Milvus client and the partition the handle is bound to."""
         self._client = client
@@ -229,6 +230,12 @@ class MilvusVectorStorePartition(VectorStorePartition):
         self._store_schema = store_schema
         self._tracker = tracker
         self._request_timeout_seconds = request_timeout_seconds
+        self._max_top_k = max_top_k
+
+    @property
+    @override
+    def max_query_limit(self) -> int:
+        return self._max_top_k
 
     @override
     async def upsert(self, *, records: Iterable[Record]) -> None:
@@ -304,6 +311,10 @@ class MilvusVectorStorePartition(VectorStorePartition):
                 )
             validate_score_threshold(score_threshold)
             validate_limit(limit)
+            if limit > self._max_top_k:
+                raise ValueError(
+                    f"Search limit {limit} exceeds Milvus topK {self._max_top_k}"
+                )
             if property_filter is not None:
                 validate_supported_filter(
                     property_filter, self._store_schema.indexed_properties
@@ -421,6 +432,8 @@ class MilvusVectorStoreParams(VectorStoreParams):
             Bytes a declared string property can hold: the length of its
             VARCHAR field, at most the server's proxy.maxVarCharLength
             (default: 65535).
+        max_top_k (int):
+            Maximum search limit, matching quotaAndLimits.limits.topK (default: 16384).
         purge_batch_size (int):
             The most entities one `purge_partition` call lists and deletes, at
             most the server's quotaAndLimits.limits.maxQueryResultWindow
@@ -444,6 +457,11 @@ class MilvusVectorStoreParams(VectorStoreParams):
             "Bytes a declared string property can hold: the length of its "
             "VARCHAR field, at most the server's proxy.maxVarCharLength"
         ),
+    )
+    max_top_k: int = Field(
+        default=16384,
+        gt=0,
+        description="Maximum search limit. Match Milvus quotaAndLimits.limits.topK.",
     )
     purge_batch_size: int = Field(
         10000,
@@ -487,6 +505,7 @@ class MilvusVectorStore(VectorStore):
         self._collection_name = f"{_COLLECTION_NAME_PREFIX}{params.vector_store_name}"
         self._request_timeout_seconds = params.request_timeout_seconds
         self._max_varchar_length = params.max_varchar_length
+        self._max_top_k = params.max_top_k
         self._purge_batch_size = params.purge_batch_size
 
     @staticmethod
@@ -638,6 +657,7 @@ class MilvusVectorStore(VectorStore):
             store_schema=self._store_schema,
             tracker=self._tracker,
             request_timeout_seconds=self._request_timeout_seconds,
+            max_top_k=self._max_top_k,
         )
 
     @override

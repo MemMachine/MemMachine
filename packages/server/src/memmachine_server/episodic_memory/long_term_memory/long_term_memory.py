@@ -258,10 +258,14 @@ class LongTermMemory:
         # segments per episode under non-passthrough segmenters, and we dedup
         # them by episode uid below. Without headroom, the dedup loop can
         # return fewer than `num_episodes_limit` distinct episodes.
-        vector_search_limit = max(
-            num_episodes_limit * _EVENT_BACKEND_DEDUP_OVERFETCH,
-            num_episodes_limit,
-        )
+        vector_search_limit = num_episodes_limit * _EVENT_BACKEND_DEDUP_OVERFETCH
+        maximum = event_memory_partition.max_vector_search_limit
+        if maximum is not None:
+            if num_episodes_limit > maximum:
+                raise ValueError(
+                    f"top_k {num_episodes_limit} exceeds the vector store limit of {maximum}"
+                )
+            vector_search_limit = min(vector_search_limit, maximum)
         result = await event_memory_partition.query(
             query,
             vector_search_limit=vector_search_limit,

@@ -377,7 +377,8 @@ async def test_every_request_carries_the_timeout(store, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "setting", ["request_timeout_seconds", "max_varchar_length", "purge_batch_size"]
+    "setting",
+    ["request_timeout_seconds", "max_varchar_length", "max_top_k", "purge_batch_size"],
 )
 def test_a_setting_that_is_not_positive_is_refused(setting):
     with pytest.raises(ValueError, match=setting):
@@ -389,6 +390,23 @@ def test_a_setting_that_is_not_positive_is_refused(setting):
             ),
             **{setting: 0},
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("options", "maximum"), [({}, 16384), ({"max_top_k": 32768}, 32768)]
+)
+async def test_top_k_limit_is_checked_before_search(options, maximum):
+    client = AsyncMilvusClient()
+    try:
+        store = MilvusVectorStore(_params(client, **options))
+        partition = await store.get_partition(uuid4())
+        assert partition.max_query_limit == maximum
+        assert await partition.query(query_vectors=[], limit=maximum) == []
+        with pytest.raises(ValueError, match=str(maximum)):
+            await partition.query(query_vectors=[], limit=maximum + 1)
+    finally:
+        await client.close()
 
 
 @pytest_asyncio.fixture
@@ -623,7 +641,10 @@ class TestUpsertAndQuery:
         ) == sorted(record.uuid for record in records)
 
     @pytest.mark.asyncio
-    async def test_a_query_may_ask_for_hundreds_of_results(self, partition):
+    @pytest.mark.parametrize("limit", [200, 16384])
+    async def test_a_query_may_ask_for_more_results_than_records(
+        self, partition, limit
+    ):
         records = [
             _make_record(vector=_normalize([1.0, float(i), 0.0])) for i in range(3)
         ]
@@ -631,7 +652,7 @@ class TestUpsertAndQuery:
         await _settle(partition)
 
         [result] = await partition.query(
-            query_vectors=[_normalize([1.0, 0.0, 0.0])], limit=200
+            query_vectors=[_normalize([1.0, 0.0, 0.0])], limit=limit
         )
 
         assert {match.record_uuid for match in result.matches} == {
@@ -1500,6 +1521,7 @@ def _partition_on(client: AsyncMilvusClient) -> MilvusVectorStorePartition:
         ),
         tracker=OperationTracker(None, prefix="test"),
         request_timeout_seconds=REQUEST_TIMEOUT_SECONDS,
+        max_top_k=16384,
     )
 
 
