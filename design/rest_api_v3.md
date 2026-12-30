@@ -79,23 +79,33 @@ store fixes this, by making one durable write from which every memory then works
 
 ## Words
 
-- **Partition:** one memory, isolated from every other: nothing is shared or searched
-  across two of them. It is usually the memory of one user (see [What a partition is
-  for](#what-a-partition-is-for)). The API uses the code's word, from the [partition
-  registry](partition_registry.md), so that both say the same.
+- **Project:** one memory, isolated from every other: nothing is shared or searched
+  across two of them. It can be the memory of one user, of a team, or of one piece of
+  work (see [What a project is for](#what-a-project-is-for)).
+- **Partition:** the same thing in the server's code, from the [partition
+  registry](partition_registry.md). Only the routes, the clients, and the
+  documentation for users say "project". A v3 project isn't a v2 project, which belongs
+  to an organization.
 - **Stream:** events that belong together and follow one another, such as a chat, a
-  run of a coding agent, or the commits of a repository. A partition holds many.
+  run of a coding agent, or the commits of a repository. A project holds many.
 - **Event:** one thing that happened, as the caller recorded it. It replaces the
   episode.
-- **Component:** a part of the server that is mounted under a partition. The
+- **Component:** a part of the server that is mounted under a project. The
   event store and each memory are components.
 
-## What a partition is for
+## What a project is for
 
-A partition holds everything that should be remembered together. For an assistant or
-a coding agent, that is one user: all of their conversations, in all of their
-projects. A group that wants to share a memory has a partition of its own, and an
-application searches both for a member of it.
+**Everyone and everything in a project shares one memory. If two users shouldn't see each
+other's memories, give them separate projects.** Nothing else isolates them: a property
+such as the author's id only narrows a search, and one forgotten filter would show one
+user's memories to another. An application whose users have nothing to do with each other
+therefore creates a project for each, and not one for itself. The documentation says so
+first, and its examples do it.
+
+How much shares a memory is the application's choice. For an assistant or a coding agent,
+it is usually everything of one user: all of their conversations, about all of their
+work. A user who wants work kept apart has several projects. A group that wants to share
+a memory has a project of its own, and an application searches both for a member of it.
 
 v2 never settled this. Its scope is called a project in the API and a session in the
 code. Short-term memory treats it as a single conversation, with one summary for all
@@ -103,19 +113,18 @@ of it. Semantic memory treats it as a part of an organization, and keeps a user'
 profile outside of it. Each reading suits another scope, so none of them works well
 together with the others.
 
-Partitions are fully isolated: nothing searches two of them at once, and dividing one
-means adding its events again elsewhere. So a partition should be as wide as what is
-remembered together, and properties narrow a search within it. A project is usually
-too narrow. It can be as short as one pull request, and little is worth remembering
-in a scope that ends so soon.
+Nothing searches two projects at once, and dividing one means adding its events again
+elsewhere. So a project should be as wide as what is remembered together, and properties
+narrow a search within it. One for each pull request would be too narrow, since little is
+worth remembering in a scope that ends so soon.
 
 With one scope that means one memory, each thing has one place:
 
 | | Where it goes |
 |---|---|
-| A user, or a group that shares a memory | The partition |
+| A user, or a group that shares a memory | The project |
 | A chat, an agent's run, or a repository's commits | The event's `stream_id` |
-| A project | A property of the event |
+| A repository, or another subject of the work | A property of the event |
 | Who said something | Properties for the author's id and role, and the context for the name |
 
 ## Components are mounted
@@ -124,14 +133,14 @@ A component is defined in one place and registered once, under one name:
 
 | It supplies | What the server does with it |
 |---|---|
-| Routes | Mounts them at `/partitions/{partition}/{component}` |
-| Storage for each partition | Creates and purges it with the partition, through the partition registry |
+| Routes | Mounts them at `/projects/{project}/{component}` |
+| Storage for each project | Creates and purges it with the project, through the partition registry |
 | An ingot consumer, if it derives data from events | Registers it with the ingot store, and runs its jobs |
-| MCP tools, if it has any | Serves them at `/partitions/{partition}/{component}/mcp` |
+| MCP tools, if it has any | Serves them at `/projects/{project}/{component}/mcp` |
 
-This works like mounting file systems. The server owns the partition's path and
+This works like mounting file systems. The server owns the project's path and
 knows nothing of what is below a component's. A component sees only its own
-part of the path, and is handed a partition that the server has already
+part of the path, and is handed a project that the server has already
 resolved.
 
 What follows:
@@ -143,10 +152,10 @@ What follows:
 - **Adding a memory changes no existing route,** and neither does removing one.
   A memory that a deployment doesn't list isn't mounted, so its paths answer 404.
 - **A component can't be reached without a scope.** Its code runs only once the
-  server has found the partition, and it is given that partition, not the text
+  server has found the project, and it is given that project, not the text
   of the path.
 - **Components don't call each other's routes** or import each other's API
-  models. They share the partition, the error type, and the paging form, and
+  models. They share the project, the error type, and the paging form, and
   nothing else.
 
 The event store is a component that has no consumer: it is the source that the
@@ -158,19 +167,19 @@ first event. A path can therefore be renamed only if the consumer's name stays.
 
 ## Two planes
 
-The *control plane* decides which partitions exist: `/partitions`, and
-`/partitions/{partition}` itself. The *data plane* is everything below a partition:
+The *control plane* decides which projects exist: `/projects`, and
+`/projects/{project}` itself. The *data plane* is everything below a project:
 its events, and what is derived from them.
 
-An application needs the control plane when it sets a partition up, and the data
+An application needs the control plane when it sets a project up, and the data
 plane from then on. The client libraries keep them apart: the client manages
-partitions, and gives out a *handle* on one partition, which has that partition's
+projects, and gives out a *handle* on one project, which has that project's
 data plane and no way to name another.
 
 This limits what code can do by mistake. It isn't access control: the server
 authenticates no one, and a deployment that needs that puts a gateway in front of
-it. The planes and the partition are both in the path, so a gateway can limit a
-credential to one partition's data plane by a prefix.
+it. The planes and the project are both in the path, so a gateway can limit a
+credential to one project's data plane by a prefix.
 
 ## Routes
 
@@ -181,8 +190,8 @@ Three rules hold for every route:
 - **An unknown field is refused** with 422. v2 ignores one, so a misspelled id
   silently selects another project
   ([#2069](https://github.com/MemMachine/MemMachine/issues/2069)).
-- **There is no default partition.**
-- **A partition in the path that doesn't exist answers 404. Deleting something
+- **There is no default project.**
+- **A project in the path that doesn't exist answers 404. Deleting something
   else that doesn't exist answers 204,** so a deletion can be repeated after a
   lost answer.
 
@@ -223,36 +232,36 @@ later. A collection is a set of things of one kind, such as `/events`.
 
 Google, HubSpot, and Square pair single routes with named batch routes in the same way.
 
-### Partitions
+### Projects
 
 | Method and path | Effect | Success |
 |---|---|---|
-| `POST /partitions` | Create, with a `name` and an optional `description` | 202 |
-| `GET /partitions` | List by name, in pages, with an optional `prefix` and `state` | 200 |
-| `GET /partitions/{partition}` | Read | 200 |
-| `PATCH /partitions/{partition}` | Change the `description` | 200 |
-| `DELETE /partitions/{partition}` | Delete it with everything in it | 204 |
+| `POST /projects` | Create, with a `name` and an optional `description` | 202 |
+| `GET /projects` | List by name, in pages, with an optional `prefix` and `state` | 200 |
+| `GET /projects/{project}` | Read | 200 |
+| `PATCH /projects/{project}` | Change the `description` | 200 |
+| `DELETE /projects/{project}` | Delete it with everything in it | 204 |
 
-**Creating.** The request stores the partition and answers. Its storage is then made in
-the background and retried until it is done, whatever process stops. A partition's
+**Creating.** The request stores the project and answers. Its storage is then made in
+the background and retried until it is done, whatever process stops. A project's
 `state` is `creating` or `ready`, and the client libraries wait for `ready` unless
-told not to. Until then, a request to its data answers 409 `partition_creating`, which
+told not to. Until then, a request to its data answers 409 `project_creating`, which
 says that trying again will help. It isn't a 503, since the server works and only this
-partition isn't ready.
+project isn't ready.
 
-There is no cancellation. Whoever doesn't want a partition that is being created
+There is no cancellation. Whoever doesn't want a project that is being created
 deletes it, as any other. v2 creates within the request, and cancels when that fails.
-If the cancellation fails too, or the process stops, the partition stays pending and
+If the cancellation fails too, or the process stops, the project stays pending and
 nothing finishes it. Two things kept v2 from creating in the background: an add or a
-search could create a project and needed it at once, and the project's settings were
+search could create a project and needed it at once, and its settings were
 known only to the request. v3 has neither.
 
 **Listing** is for whatever is built on top, such as a dashboard. With
-`state=creating` and each partition's `created_at`, it finds those that are stuck.
+`state=creating` and each project's `created_at`, it finds those that are stuck.
 
 **Names.** Creating a name that is taken answers 409. After a deletion answers, no
-request can reach the partition's data, and its purge continues in the background. A
-partition created again under the name is a new one.
+request can reach the project's data, and its purge continues in the background. A
+project created again under the name is a new one.
 
 A name can't contain `/`. The server registers a v2 project under
 `org_id/project_id`, so no v3 name can be a v2 project's.
@@ -336,7 +345,7 @@ prefix today, so it has to change to let callers write these.
 answers with `received_at`, when the server stored it, which helps to explain a late or
 imported event. The second isn't called `created_at`. In most APIs that is when the
 server created the object, but v2 and Redis Agent Memory use it for when the event
-happened, so on an event it can be read either way. For a partition, which only has
+happened, so on an event it can be read either way. For a project, which only has
 the first meaning, `created_at` is clear.
 
 Times are accepted and returned to the microsecond, since some agents record several
@@ -360,7 +369,7 @@ finds it.
 - **`external_id`, which the caller chooses:** the event's id in the system that it
   comes from, such as a message's id or a commit's hash. It is any string of up to
   1,000 bytes of UTF-8, compared byte for byte. It is required, and only one event in
-  the partition can have it at a time. After deleting the event, the caller may use it
+  the project can have it at a time. After deleting the event, the caller may use it
   again, for anything.
 
 Whoever keeps a reference to an event keeps its `id`, which is also what most would
@@ -590,7 +599,7 @@ Semantic memory itself stays as it is. The component around it does four things:
    Semantic memory puts both into its sets' ids as text, which is ambiguous for
    names ([#1716](https://github.com/MemMachine/MemMachine/issues/1716)) and
    not for UUIDs. It does not have to record anything new.
-2. **It treats another partition's feature as one that doesn't exist.** A feature
+2. **It treats another project's feature as one that doesn't exist.** A feature
    has its set's id, and the id shows the partition by its prefix.
 3. **It hands events to semantic memory as the episodes it expects,** and reads
    their content back from the ingot store. An event's `processing` is then `done`
@@ -598,29 +607,29 @@ Semantic memory itself stays as it is. The component around it does four things:
 4. **It deletes a partition's sets by the same prefix,** which v2 can't do reliably
    ([#1732](https://github.com/MemMachine/MemMachine/issues/1732)).
 
-The partition is then semantic memory's top level. A user's profile is shared by all
-of their conversations and projects, since these are in the user's one partition.
+The project is then semantic memory's top level. A user's profile is shared by all of
+their conversations in that project.
 
 ## MCP
 
 Each memory defines its own MCP tools, and the server serves them under the memory's
-path. Whoever configures the agent gives it that URL, which names one partition.
+path. Whoever configures the agent gives it that URL, which names one project.
 
-- **The model never sees a partition.** No tool takes one, and no answer asks for
+- **The model never sees a project.** No tool takes one, and no answer asks for
   one. In v2 the model can pass any `org_id` and `proj_id`, which makes it an
   administrator instead of a user of memory
   ([#1278](https://github.com/MemMachine/MemMachine/issues/1278)).
 - **It has no control plane.** A tool belongs to a component, and a component is
-  given one partition, already resolved. The same rule holds for its routes.
+  given one project, already resolved. The same rule holds for its routes.
 - **A tool and a route call the same function,** so what they do can't diverge. The
   tool only takes less, and turns the answer into text.
 - **It offers less than the data plane.** It only reads. The application adds
   events as they happen, and deletes them, rather than the model choosing what
   to remember or forget
   ([#1910](https://github.com/MemMachine/MemMachine/issues/1910)).
-- **There is no default partition.** v2 makes one up from the host's MAC address
+- **There is no default project.** v2 makes one up from the host's MAC address
   ([#1750](https://github.com/MemMachine/MemMachine/issues/1750)). Here a URL without
-  a partition doesn't exist.
+  a project doesn't exist.
 
 The tools for episodic memory:
 
@@ -658,7 +667,7 @@ put in front of a model. It is then a tool of its own, under its own path.
   the asynchronous one, or shares all but its transport, so the two can't drift
   apart.
 - **TypeScript has one client,** which is asynchronous already.
-- **Both give out handles on a partition** (see [Two planes](#two-planes)), and
+- **Both give out handles on a project** (see [Two planes](#two-planes)), and
   both can format a memory's answer as text for a model.
 - **Each memory's part of a client belongs to that memory's owner,** as its routes
   do.
@@ -676,8 +685,8 @@ A client matches on `code`. The codes are a closed set in the OpenAPI document.
 
 | Status | Meaning for the client | Example codes |
 |---|---|---|
-| 404 | The thing in the path doesn't exist | `partition_not_found`, `event_not_found` |
-| 409 | The request conflicts with the present state | `partition_exists`, `partition_creating`, `event_conflict` |
+| 404 | The thing in the path doesn't exist | `project_not_found`, `event_not_found` |
+| 409 | The request conflicts with the present state | `project_exists`, `project_creating`, `event_conflict` |
 | 413 | Split the request | `request_too_large` |
 | 422 | Correct the request | `invalid_request` |
 | 503 | Try again later | `store_unavailable`, `provider_unavailable` |
@@ -702,7 +711,7 @@ something is added or deleted between two pages.
 | `config` in `POST /projects` | It exposes the backend and the ids of resources. |
 | `/memories/search`, `/memories/list` | Each memory defines its own routes for the data it derives. Listing raw events is the event store's. |
 | Organizations | See [No organizations](#no-organizations). |
-| `/projects/episode_count/get` | Nothing in the server needs it. Both clients and the CLI offer it, so if it has users, it can return as a field of the partition. |
+| `/projects/episode_count/get` | Nothing in the server needs it. Both clients and the CLI offer it, so if it has users, it can return as a field of the project. |
 | `agent_mode` | It wraps a search in an LLM's loop. The caller's own agent can do that with `search` and `expand`. |
 
 ### No organizations
@@ -723,29 +732,29 @@ still decides who shares semantic memory's sets, which makes it dangerous:
 - **Nothing deletes an organization's data.** No route deletes an organization, or a
   set ([#2004](https://github.com/MemMachine/MemMachine/issues/2004)).
 
-A level above partitions would need a lifecycle of its own: creating it, deleting it
+A level above projects would need a lifecycle of its own: creating it, deleting it
 with everything below it, and saying who may use it. The server doesn't need one. An
 application or a platform above it knows its organizations already, and can keep a
-list of the partitions that belong to each. That is cheap, and lets it decide what an
+list of the projects that belong to each. That is cheap, and lets it decide what an
 organization means.
 
 If the server ever needs such a level, for permissions or billing, it has to be a
-resource with its own identity, and not a part of a partition's name:
+resource with its own identity, and not a part of a project's name:
 
 - **Rights and bills need something to belong to.** With only a name, there is nowhere
   to store a limit, a member, or an owner.
 - **A name is not an identity.** If an organization is deleted and another one takes
-  its name, it would take over the rights and the partitions of the first.
-- **Changing it must not mean renaming.** Moving a partition to another organization,
+  its name, it would take over the rights and the projects of the first.
+- **Changing it must not mean renaming.** Moving a project to another organization,
   or renaming the organization, would change the names that every client uses.
 - **A mistake must be refused.** A misspelled part of a name is just another name, and
   creates another organization.
 
 The two things that v2's organization does have other places:
 
-- **Listing projects** is done by a prefix of the partition's name.
-- **Sharing a user's profile between projects** needs no level above the partition,
-  since the user's projects are in one partition.
+- **Listing an organization's projects** is done by a prefix of their names.
+- **Sharing a user's profile between projects** needs no level above them, since all of
+  a user's work can be in one v3 project.
 
 Sets for a whole organization would also not scale. Semantic memory works through a
 set's messages one after another for each category, with a call to a language model
@@ -784,29 +793,29 @@ grow with the time that it is away:
 So the server reports, for each consumer, how far it is behind and how old its oldest
 unapplied deletion is.
 
-## Settings for a partition
+## Settings for a project
 
 The first version has none. The deployment's configuration decides which memories
-exist and how each works, and every partition gets the same. Episodic memory's
+exist and how each works, and every project gets the same. Episodic memory's
 segmenter and deriver in particular are not for a shared service to vary; an
 application that needs another uses MemMachine as a library.
 
 The reranker is the deployment's too. v2 lets each project choose one at creation and
 never change it, so a project can be left naming one that is gone
 ([#2071](https://github.com/MemMachine/MemMachine/issues/2071)). It affects no stored
-data, so it can become a partition's setting, or a parameter of a search, without
+data, so it can become a project's setting, or a parameter of a search, without
 changing any data or breaking a client.
 
-If a component needs a setting for each partition, the mount already says where it
+If a component needs a setting for each project, the mount already says where it
 goes:
 
-- **Each component keeps its own settings** in its own storage for the partition,
+- **Each component keeps its own settings** in its own storage for the project,
   and is the only one that reads them. v2 has one record that several components
   read, so a change for one touches all.
-- **At creation,** `POST /partitions` would take a section for each component,
+- **At creation,** `POST /projects` would take a section for each component,
   under the component's name. The server gives each component its section, and
   refuses a name that no component has. Everything is created in one step, so no
-  partition is left half configured.
+  project is left half configured.
 - **Afterward,** the component's own routes would change the settings that can
   change. One that shapes stored data can't.
 
@@ -819,7 +828,7 @@ what a customer brings:
   data lives. Vectors of two embedders can't be compared and can differ in length, so an
   embedder needs vector storage set up for it.
 - **A key for a language model** can be used in a shared deployment, since it stores
-  nothing. It would belong to a customer, and serve all of that customer's partitions.
+  nothing. It would belong to a customer, and serve all of that customer's projects.
   Processing runs after the add has answered, so a key can't come with a request.
 - **The address of a customer's own model** could be used against others. It needs
   protection from reaching the internal network and from receiving the deployment's
@@ -837,28 +846,29 @@ what a customer brings:
   and each new memory changes it. A caller that wants two memories can send two
   requests at once. A shared route could embed the query once for several memories.
   If that ever matters, the server can keep a short-lived cache of query embeddings,
-  separate for each partition so that nobody learns what others search for. A small
+  separate for each project so that nobody learns what others search for. A small
   saving in cost isn't worth an API that is harder to use.
 - **Change v2 in place.** Nearly every path, method, body, and error changes, so
   every client breaks either way. A new version lets each one move when it is
   ready.
 - **Let the ingot store list events by time, source, or property.** Each field would
   change its tables, and the store would have to know what an event is.
-- **Call a partition something else in public**
-  ([#1812](https://github.com/MemMachine/MemMachine/issues/1812)). Any other name would
-  have to be translated between the code and the API. "Project" is wrong for one user's
-  memory, which spans projects that can be short. "User" and "tenant" don't fit a group,
-  or a customer with many partitions. "Namespace" is the best of the others:
-  [Supermemory](https://supermemory.ai/docs/concepts/container-tags) uses it for the
-  same thing. But the partition registry uses it for something else.
+- **Call a project something else**
+  ([#1812](https://github.com/MemMachine/MemMachine/issues/1812)). "Project" is a
+  familiar word that fits a person's memory, a team's, and a piece of work's. It says
+  little about what is inside, so the documentation has to. "Partition" would match the
+  code, and "namespace" is used by
+  [Supermemory](https://supermemory.ai/docs/concepts/container-tags) for the same thing,
+  but both are too technical. "Memory bank" says what it is, but is two words and an odd
+  image. "User" and "tenant" don't fit a group, or a customer with many projects.
 - **Call it v1,** as #1690 does. An earlier v1 API was removed, and a v1 that is
   newer than v2 misleads.
 - **Make the MCP server a client of this API,** in a program of its own. That
-  gives it one partition and no control plane, which the mount gives too. It adds a
+  gives it one project and no control plane, which the mount gives too. It adds a
   request to every call, another program to run and release, and a second place
   where parameters and errors are defined. It would be worth it if agents needed a
   local program, but they can reach the server over HTTP or through a bridge.
-- **Put the partition in a header.** Access logs and gateways see paths, and a
+- **Put the project in a header.** Access logs and gateways see paths, and a
   missing header needs a rule of its own.
 
 ## Order of work
@@ -869,8 +879,8 @@ Each step is a pull request or a short stack, and leaves the server working.
 2. Remove `/config`, and the settings routes under `/memory`. This breaks v2
    clients that use them.
 3. The event model (#1909), and the ingot store (#2025) with what is needed above.
-4. The mount: a component's registration, partition resolution, errors, paging,
-   and the partition routes with creation in the background.
+4. The mount: a component's registration, project resolution, errors, paging,
+   and the project routes with creation in the background.
 5. The event routes, with episodic memory as the first consumer
    ([#2041](https://github.com/MemMachine/MemMachine/pull/2041)).
 6. Episodic memory's `search` and `expand`, and the MCP tools for them.
@@ -881,4 +891,4 @@ Each step is a pull request or a short stack, and leaves the server working.
 
 From step 5 until step 9, both versions are served. They don't share data,
 because the data model changes too much: a v2 project isn't visible as a v3
-partition, and a client moves by adding its events to a new partition.
+project, and a client moves by adding its events to a new one.
