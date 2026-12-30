@@ -64,10 +64,10 @@ starts empty in every store.
 
 - A *partition namespace* is a scope of partition names with one registry,
   shared by every process that serves the namespace.
-- A partition is *pending* from the reservation of its name until the
-  reservation is confirmed, and *live* from the confirmation until the
-  partition is deleted. A pending partition holds its name, and a lookup of
-  it raises `PartitionPendingError`.
+- A partition is *live* from its registration until it is deleted. If its name
+  was reserved instead, it is *pending* until the reservation is confirmed,
+  and live from then on (see [Creation](#creation)). A pending partition holds
+  its name, and a lookup of it raises `PartitionPendingError`.
 - Deleting a partition queues its *tombstone*, an entry holding the
   partition's UUID until the partition's records are purged.
 - The *retention* is how long a tombstone waits after its partition's
@@ -93,32 +93,32 @@ starts empty in every store.
 ### Roles
 
 - **The registry** belongs to one partition namespace, whose name it is given
-  when it is built. It arbitrates creation, returns a live partition's
-  registration by its name or its UUID, lists the namespace's partitions by
-  name prefix, deletes a partition by its name or its UUID in one transaction
-  that queues its tombstone, and hands out claims on due tombstones under
-  leases, with backoff. It is the catalog: it holds partition names, UUIDs,
-  and tombstones, has no reference to the stores, calls no owner code, and
-  holds none of the owner's resources, so an owner may partition stores or
-  any other resource by its partitions' UUIDs. `PartitionRegistry`
-  (`common/partition_registry/`) is the ABC: its methods that take a name or
-  a listing's arguments validate them. `prepare`, `startup`, and
-  `claim_tombstone` are an implementation's own, and every other public
-  method calls a step an implementation supplies.
+  when it is built. It registers partitions and arbitrates their names,
+  returns a live partition's registration by its name or its UUID, lists the
+  namespace's partitions by name prefix, deletes a partition by its name or
+  its UUID in one transaction that queues its tombstone, and hands out claims
+  on due tombstones under leases, with backoff. It is the catalog: it holds
+  partition names, UUIDs, and tombstones, has no reference to the stores,
+  calls no owner code, and holds none of the owner's resources, so an owner
+  may partition stores or any other resource by its partitions' UUIDs.
+  `PartitionRegistry` (`common/partition_registry/`) is the ABC: its methods
+  that take a name or a listing's arguments validate them. `prepare`,
+  `startup`, and `claim_tombstone` are an implementation's own, and every
+  other public method calls a step an implementation supplies.
   `SQLAlchemyPartitionRegistry` is its one implementation. It supports
-  PostgreSQL and SQLite 3.35 or newer (for `RETURNING`), and its params
-  refuse any other dialect or an older SQLite.
+  PostgreSQL and SQLite 3.35 or newer (for `RETURNING`), and its params refuse
+  any other dialect or an older SQLite.
 - **The partition manager** (`PartitionManager`) manages a namespace's
-  partitions in every store that holds them. It creates partitions, resolves and
-  deletes them by name or by UUID, lists them by name prefix, and runs purge
-  rounds (see [Creation](#creation) and [Deletion and
-  purge](#deletion-and-purge)). Each step runs on every store at once, and
+  partitions in every store that holds them. It registers partitions, creates
+  their storage, resolves and deletes them by name or by UUID, lists them by
+  name prefix, and runs purge rounds (see [Creation](#creation) and [Deletion
+  and purge](#deletion-and-purge)). Each step runs on every store at once, and
   the manager waits for every store, so the stores that succeed keep their
-  progress while another is down. The manager logs each error and raises
-  one: the error of the failing store that comes first in the order the
-  manager was given its stores. The owner's manager creates, resolves, and
-  deletes the owner's partitions; in the server, the namespace's purge rounds
-  run on another manager over the same stores, run by the registry's builder.
+  progress while another is down. The manager logs each error and raises one:
+  the error of the failing store that comes first in the order the manager was
+  given its stores. The owner's manager creates, resolves, and deletes the
+  owner's partitions; in the server, the namespace's purge rounds run on
+  another manager over the same stores, run by the registry's builder.
 - **The owner** is the memory system. It holds its stores and the
   namespace's registry, builds its partition manager over them, creates,
   gets, and deletes partitions through the manager, reaches a live partition's
@@ -159,14 +159,18 @@ Any partition manager of a namespace, in any process, may run the namespace's
 purge rounds, and a round purges only the stores its manager was given, so a
 round leaves the records in any store its manager lacks, and once it completes
 the tombstone, no later round removes them. Every manager of a namespace must
-therefore be given the same stores. Processes that share partitions use the
-same namespace, because the same name in two namespaces is two separate
-partitions. The registry checks neither the managers' stores nor the
-processes' namespaces, because a namespace kept apart on purpose looks the
-same as a misconfigured one, and checking the stores would mean keeping in the
-registry the ids that the configuration gives them, which are not stable. A
-store that names a native resource, such as a vector store's collection, names
-it with a store name of its own, independent of the namespace.
+therefore be given the same stores. Where the stores can differ between
+processes, such as while a deployment adds a memory, each manager is also
+given a `MissingStoresGuard`, which keeps its rounds from completing a
+tombstone while it lacks a store (see [Deletion and
+purge](#deletion-and-purge)). Processes that share partitions use the same
+namespace, because the same name in two namespaces is two separate partitions.
+The registry checks neither the managers' stores nor the processes'
+namespaces, because a namespace kept apart on purpose looks the same as a
+misconfigured one, and checking the stores would mean keeping in the registry
+the ids that the configuration gives them, which are not stable. A store that
+names a native resource, such as a vector store's collection, names it with a
+store name of its own, independent of the namespace.
 
 ### Interface
 
@@ -174,6 +178,7 @@ it with a store name of its own, independent of the namespace.
 class PartitionRegistry(ABC):
     async def prepare(self) -> None: ...
     async def startup(self) -> None: ...
+    async def register(self, partition_name: str) -> Registration: ...
     async def reserve(self, partition_name: str) -> Reservation: ...
     async def resolve(self, partition_name: str) -> Registration | None: ...
     async def resolve_uuid(self, partition_uuid: UUID) -> Registration | None: ...
@@ -187,6 +192,7 @@ class PartitionRegistry(ABC):
 
     # Supplied by an implementation, with prepare, startup, and
     # claim_tombstone.
+    async def _register(self, partition_name: str) -> UUID: ...
     async def _reserve(self, partition_name: str) -> Reservation: ...
     async def _resolve(self, partition_name: str) -> UUID | None: ...
     async def _resolve_uuid(self, partition_uuid: UUID) -> str | None: ...
@@ -236,6 +242,10 @@ class PartitionManager:
         *,
         tracker: OperationTracker,
     ) -> None: ...
+    async def register_partition(self, partition_name: str) -> Registration: ...
+    async def create_partition_storage(
+        self, partition_uuid: UUID, partitioned_stores: Iterable[PartitionedStore]
+    ) -> Registration | None: ...
     async def create_partition(self, partition_name: str) -> None: ...
     async def resolve_partition(self, partition_name: str) -> Registration | None: ...
     async def resolve_partition_uuid(
@@ -248,11 +258,19 @@ class PartitionManager:
     async def delete_partition(self, partition_name: str) -> None: ...
     async def delete_partition_uuid(self, partition_uuid: UUID) -> None: ...
     async def run_purge_round(self) -> bool: ...
+
+
+class MissingStoresGuard(PartitionedStore):
+    def __init__(
+        self, find_missing_names: Callable[[], Awaitable[Collection[str]]]
+    ) -> None: ...
 ```
 
 A store's side of the lifecycle is addressed by a partition's UUID.
-`create_partition` creates the storage a partition keeps for itself, raising on
-failure, and is safe to repeat. `purge_partition` deletes some or all of a
+`create_partition` creates what is missing of the storage a partition keeps for
+itself, raising on failure, and changes nothing that exists. It is safe to repeat
+at any time, on two processes at once, and when the partition has records.
+`purge_partition` deletes some or all of a
 deleted partition's records from storage the partition shares with other
 partitions, is safe to repeat and to run on two processes at once, and returns
 `False` if the purge is finished in that store (see [Terms](#terms)), and `True`
@@ -359,6 +377,11 @@ which locates the partition's records, since every store holds them under
 it, and the columns that schedule the rounds.
 
 ### Operations
+
+**`register(partition_name) -> Registration`** (`_register`). Registers a
+partition that is live at once. It is `reserve`'s transaction (below), with the
+same errors, except that the row is live from the start, so nothing is left to
+confirm.
 
 **`reserve(partition_name) -> Reservation`** (`_reserve`). Mints a random
 UUID (version 4) and inserts the partition's row, pending, with
@@ -511,9 +534,9 @@ namespace's queue.
 
 | Object | Operations | Returned by | Carries |
 |---|---|---|---|
-| `PartitionRegistry` | `reserve`, `resolve`, `resolve_uuid`, `list_partitions`, `unregister`, `unregister_uuid`, `claim_tombstone` | | |
+| `PartitionRegistry` | `register`, `reserve`, `resolve`, `resolve_uuid`, `list_partitions`, `unregister`, `unregister_uuid`, `claim_tombstone` | | |
 | `Reservation` | `confirm`, `cancel` | `reserve` | the name and the minted UUID |
-| `Registration` | `require_current` | `resolve`, `resolve_uuid` | the name and the UUID the lookup found |
+| `Registration` | `require_current` | `register`, `resolve`, `resolve_uuid` | the name and the UUID that the call registered or found |
 | `TombstoneClaim` | `complete`, `progress`, `fail` | `claim_tombstone` | the partition's UUID and the claim's generation |
 
 - **Why handles.** Each later step needs what its earlier call produced:
@@ -568,6 +591,46 @@ namespace's queue.
   call.
 
 ### Creation
+
+An owner creates a partition in one of two ways:
+
+- **It registers the partition, and each store's part is created when it is
+  first needed.** The partition is live at once, and no process can leave it
+  unfinished. The projects of the v3 API are to be created this way.
+- **It reserves the name, creates the partition in every store, and confirms.**
+  Nobody finds the partition before every store has it. The v2 API's projects,
+  event memory's partitions, and semantic memory's partition are created this
+  way.
+
+#### Registered, with storage created when needed
+
+`register_partition(partition_name)` is the registry's `register`: one
+transaction, which calls no store.
+
+`create_partition_storage(partition_uuid, partitioned_stores)` prepares some of
+the manager's stores for being written to. It looks the partition up by its UUID.
+If the partition is live, it runs the given stores' `create_partition` and
+returns the registration. If no partition has the UUID, it creates nothing and
+returns `None`. The owner calls it before it writes to those stores for the
+partition, however often. One rule therefore serves a new partition, a store that
+is added when partitions exist already, and a creation that stopped partway.
+
+- **Nothing records which stores have a partition's storage.** Such a record
+  could be wrong. Creating what is missing cannot. A repeated call costs a read of
+  the registry, and in each store a read or a statement that changes nothing.
+- **A partition without storage has no records yet, and is not a deleted one.** A
+  store finds nothing in both cases, so the owner asks the registry which it is:
+  `create_partition_storage` returns `None` for a deleted partition alone. A read
+  of a live partition without storage answers that it is empty, and creates
+  nothing. Work that took it for deleted would be skipped, and nothing would show
+  it.
+- **Each given store must be one of the manager's,** or the call raises
+  `ValueError`: purge rounds would never reach another store.
+- **A partition can be deleted between the check and the creation.** The storage
+  that is then created is like a write that lands late, and the purge removes it
+  (see [Fencing](#fencing)).
+
+#### Reserved, then confirmed
 
 The manager's `create_partition(partition_name)` reserves the name, which
 mints the UUID and leaves the partition pending, creates the partition in
@@ -646,7 +709,8 @@ The owner fences each of its operations with the partition's registration.
   transaction.
 
 A write can still land in a deleted partition, when the deletion commits while
-the write is in flight. No store refuses it, and no query begun after the
+the write is in flight, and so can the creation of its storage in a store. What
+follows holds for both. No store refuses it, and no query begun after the
 deletion returns it, so the purge reclaims it, which is why a tombstone waits
 out a retention before its purge starts. The retention is chosen to exceed how
 long a write can be in flight after the owner's check that admits it. That
@@ -709,6 +773,24 @@ which the partition manager logs (see
 write to a tombstone after its insert advancing `claim_generation` or
 deleting the tombstone: a write that left the generation as it was would
 let an earlier claim's end take effect after it.
+
+**A round on a manager that lacks a store** would delete the tombstone, and leave
+the partition's records in that store for good. A `MissingStoresGuard`, given to
+the manager as one more store, prevents that. It is built with a function that
+finds the names of whatever has stores that the manager was not given, such as
+registered memories that the process does not serve.
+
+- Its purge has nothing to do, so rounds go on until every other store is empty.
+- Its drop raises `StoresMissingError` while anything is missing. The other
+  stores' drops run all the same. The round fails like any round in which a store
+  raises, so the tombstone stays and backs off.
+- A later round completes the tombstone, on this process once nothing is missing,
+  or on one that has every store.
+
+The guard asks in each round, since a memory can be registered while the process
+runs. That misses nothing if a memory is registered before it creates any
+storage. A store that holds records of the partition then belongs to a memory
+that was registered before the partition was deleted, and so before the round.
 
 ### Event memory on the registry
 
@@ -862,6 +944,15 @@ differs where a store is remote:
   creation from a stopped one, so a creation that stopped partway stays
   pending until a caller deletes it: the registry offers the deletion and
   holds no policy on when to give up.
+- **A partition whose stores can be created later is registered live.** A pending
+  state would say that every store has the partition, which stops being true when
+  a store is added. It would also need something to finish the creations that
+  stopped. Without it, there is nothing to finish.
+- **A guard among the stores ends no purge early, and the registry stays as it
+  is.** The registry knows no stores, and a round that raises already keeps its
+  tombstone and backs off. The guard raises in the drop, not in the purge. A raise
+  in the purge would fail every round, so the other stores would purge one batch
+  per backoff and never be dropped.
 - **`list_partitions` selects partitions by name prefix.**
   - The registry records every registered partition. The transaction that
     reserves a name writes the partition's row, and the transaction that
@@ -1011,6 +1102,11 @@ differs where a store is remote:
   covers every claim left unended. Nothing important rests on the release,
   since a round is safe to repeat, and it can be added later on the same
   columns, with no schema change.
+- **A background job that finishes pending partitions**, claimed under a lease as
+  a tombstone is. It would finish what a stopped creation left. A partition would
+  still have to wait for the slowest of its stores, its callers would have to
+  handle one that is not ready, and a store added later would need another
+  mechanism.
 - **Storage first, registry last**, with no pending state. A creation that
   stops before it registers, or that loses the race for the name and stops
   before it drops what it made, would leave storage that nothing records, so
@@ -1205,6 +1301,10 @@ differs where a store is remote:
   these reads is one indexed read on the registry's database.
 - A deleted tenant's records stay in the stores until its purge, after the
   retention; they are unreachable from the deletion's commit.
+- A registered partition is live, and can lack storage in any store. Whoever reads
+  a store for it treats that as empty.
+- A purge waits, without limit, while its manager lacks a store that the guard
+  reports. The stores it has are emptied meanwhile.
 - A store's partitions are created by its owner's partition manager, purged
   and dropped by the purge rounds of a manager over the same stores, and
   read and written by its owner.

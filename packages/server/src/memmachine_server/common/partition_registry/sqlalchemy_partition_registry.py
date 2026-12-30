@@ -283,7 +283,20 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
         pass
 
     @override
+    async def _register(self, partition_name: str) -> UUID:
+        return await self._mint_partition(partition_name, live=True)
+
+    @override
     async def _reserve(self, partition_name: str) -> Reservation:
+        return _SQLAlchemyReservation(
+            partition_name=partition_name,
+            partition_uuid=await self._mint_partition(partition_name, live=False),
+            engine=self._engine,
+            partition_namespace=self._partition_namespace,
+        )
+
+    async def _mint_partition(self, partition_name: str, *, live: bool) -> UUID:
+        """Insert a partition, live or pending, under a name and a freshly minted UUID, and return the UUID."""
         # The primary key arbitrates the partition name across processes.
         # An insert rejected for another reason, such as a minted UUID that is
         # registered or awaiting purge, is tried again with a fresh one.
@@ -291,7 +304,7 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
         while True:
             partition_uuid = uuid4()
             try:
-                await self._insert_pending_partition(partition_name, partition_uuid)
+                await self._insert_partition(partition_name, partition_uuid, live=live)
             except _RegistryInsertRejectedError as err:
                 attempts += 1
                 if attempts >= _MAX_MINT_ATTEMPTS:
@@ -307,15 +320,10 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
                     err,
                 )
                 continue
-            return _SQLAlchemyReservation(
-                partition_name=partition_name,
-                partition_uuid=partition_uuid,
-                engine=self._engine,
-                partition_namespace=self._partition_namespace,
-            )
+            return partition_uuid
 
-    async def _insert_pending_partition(
-        self, partition_name: str, partition_uuid: UUID
+    async def _insert_partition(
+        self, partition_name: str, partition_uuid: UUID, *, live: bool
     ) -> None:
         # The queue check runs after the insert, which waits for a concurrent
         # deletion of a partition with the same UUID to commit, so the check
@@ -328,7 +336,7 @@ class SQLAlchemyPartitionRegistry(PartitionRegistry):
                         partition_namespace=self._partition_namespace,
                         partition_name=partition_name,
                         partition_uuid=partition_uuid,
-                        live=False,
+                        live=live,
                         registered_at=func.now(),
                     )
                 )

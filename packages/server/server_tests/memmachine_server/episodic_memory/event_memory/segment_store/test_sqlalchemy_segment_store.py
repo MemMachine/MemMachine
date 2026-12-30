@@ -1457,6 +1457,31 @@ async def test_concurrent_creates_of_one_partition_all_succeed_and_record_it_onc
 
 
 @pytest.mark.asyncio
+async def test_creating_a_partition_again_keeps_its_segments_and_writes_nothing(
+    store: SQLAlchemySegmentStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    partition = await _created(store)
+    segment = _seg()
+    await partition.add_segments(_links(segment))
+
+    def refuse_to_write(*_args: object) -> None:
+        raise AssertionError("a repeated creation wrote to the store")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            "memmachine_server.episodic_memory.event_memory.segment_store."
+            "sqlalchemy_segment_store.write_session",
+            refuse_to_write,
+        )
+        await store.create_partition(PARTITION_UUID)
+
+    async with store._create_session() as session:
+        stored = (await session.execute(select(SegmentRow.uuid))).scalars().all()
+    assert stored == [segment.uuid]
+
+
+@pytest.mark.asyncio
 async def test_a_create_whose_conflicting_row_is_dropped_before_it_reads_the_row_raises(
     store: SQLAlchemySegmentStore,
     monkeypatch: pytest.MonkeyPatch,
@@ -1465,13 +1490,20 @@ async def test_a_create_whose_conflicting_row_is_dropped_before_it_reads_the_row
     await store.create_partition(PARTITION_UUID)
     read_partition_row = store._get_partition_row
 
-    async def dropped_first(partition_uuid: UUID) -> PartitionRow | None:
+    reads = 0
+
+    async def created_then_dropped(partition_uuid: UUID) -> PartitionRow | None:
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            # Stands in for a read before another call created the partition.
+            return None
         # Stands in for a drop that commits between the conflict and the read.
         await store.drop_partition(partition_uuid)
         return await read_partition_row(partition_uuid)
 
     with monkeypatch.context() as patched:
-        patched.setattr(store, "_get_partition_row", dropped_first)
+        patched.setattr(store, "_get_partition_row", created_then_dropped)
         with pytest.raises(IntegrityError):
             await store.create_partition(PARTITION_UUID)
     assert await store.get_partition(PARTITION_UUID) is None
