@@ -1,7 +1,6 @@
 # Configuration: one file, read once, used as written
 
-**Status: proposal.** Nothing here is implemented. [Open
-questions](#open-questions) lists what is undecided.
+**Status: proposal.** Nothing here is implemented.
 
 The person who runs the server owns the configuration file. The server reads it once
 when it starts, checks all of it, reports every mistake together, and never writes it.
@@ -16,8 +15,8 @@ that builds what the file lists, `memmachine-server prepare`, and how a user get
 
 - **The HTTP API v3 ([#2153])** decides the API. This design only says what v2 answers for
   a memory that the file doesn't list.
-- **Settings of a project or of a semantic set** are designed as if they don't exist. They
-  have to be gone before the new file arrives (see [Order of work](#order-of-work)).
+- **Settings of a project or of a semantic set** are designed as if they don't exist. Step 3
+  of the [order of work](#order-of-work) removes them before the new file arrives.
 - **Starting and stopping ([#2124])** begins where this design ends (see [Where this
   design ends](#where-this-design-ends)).
 
@@ -356,6 +355,11 @@ The Python client names both memories in every search, and the TypeScript client
 tools do unless told otherwise. All of that would fail on a server that lists only one of them,
 so they stop naming memories by default in the same release.
 
+**The server doesn't mention a memory that was taken off the list.** It does what it would do
+if that memory had never been listed. [#2153] says that the server reports at startup a
+consumer that is registered but not listed. That sentence has to change there. The ingot store
+can still report each consumer's backlog in its metrics, since the backlog is its own data.
+
 **Deleting a project reaches only the listed memories,** so the data of one that isn't listed
 stays, and no later project may be able to reach it. Episodic memory already keeps its data
 under the project's UUID. Semantic memory names a project's sets by the project's *name*, which
@@ -378,9 +382,10 @@ its workers. Separate replicas need neither.
   container][fastapi] for a cluster, but names Compose on one server as a case for several
   workers, since Compose doesn't balance requests by itself. Our Compose file drops its fixed
   container name and port, and its guide shows a proxy in front of several replicas.
-- **Our sizing tool counts on 8 workers for each server,** as measured in `tools/sizing`. The
-  same machine runs 8 replicas instead, with as many connections to PostgreSQL. The tool and
-  its guide change with this step.
+- **Our sizing tool counts on 8 workers for each server,** and the hosted platform was measured
+  with 8 (`tools/sizing`). The same machine runs 8 replicas instead, with as many connections to
+  PostgreSQL. The pull request that removes the workers measures this again, and changes the
+  tool and its guide. Whoever runs several workers changes to replicas when they upgrade.
 - **Replicas need PostgreSQL and Qdrant or Milvus.** A SQLite file belongs to one server.
 - **The Helm chart keeps one replica for now.** `prepare` may run only once and with no server
   running, and the chart runs it in an init container, which runs for every replica. Changing
@@ -441,9 +446,12 @@ otherwise, and leaves the server working.
    `--with-config-api`, and `MEMMACHINE_CONFIG_API`. The server uses one of those models,
    `ResourceStatus`, and keeps a copy until step 5. Closes [#1752], [#1973], and [#1926]. It is
    the first half of step 2 in [#2153].
-2. **One process for each server.** It waits for [question 1](#open-questions).
+2. **One process for each server.**
 3. **Remove what is saved for a project or a set,** and name a project's semantic sets by its
-   UUID. See [question 2](#open-questions).
+   UUID. A project saves its reranker, and a set its embedder and language model, all by ids
+   from the file. This includes the settings routes in step 2 of [#2153], and the fields for
+   these settings when a project is created. The hosted platform's API offers the same fields
+   (`docs/platform.openapi.json`), so whoever runs it has to know before this is released.
 4. **Components take their settings objects.** One pull request for each kind of component. The
    old builders fill the new objects, as they fill `Params` today. Closes [#1723] with the last
    one.
@@ -481,20 +489,6 @@ Seven open pull requests repair code that these steps delete: [#1846], [#1848], 
 - **The settings class in the component's own module.** The loader would need every extra, or
   would have to import a module only after reading the provider's name, and then the reference
   couldn't be generated without all extras.
-
-## Open questions
-
-1. **Does the hosted platform run several workers?** The sizing tool's numbers come from a
-   server and "the full platform" with 8 workers each. Whoever runs it has to change to
-   replicas before step 2.
-2. **Is anyone already removing the settings of projects and sets?** Both are saved in the
-   database and name ids from the file: a project its reranker, and a set its embedder and
-   language model. Step 5 can't come before they are gone. Step 2 of [#2153] covers the routes,
-   but not the settings of a set. Unless someone has it, step 3 does it.
-3. **Should the server mention a memory that was taken off the list?** [#2153] says yes: at
-   startup, for a consumer that is registered and not listed. Rule 5 says no. This document
-   follows rule 5. The ingot store can report the backlog in its own metrics, since the backlog
-   is its data. One of the two documents has to change.
 
 [#1600]: https://github.com/MemMachine/MemMachine/issues/1600
 [#1709]: https://github.com/MemMachine/MemMachine/issues/1709
