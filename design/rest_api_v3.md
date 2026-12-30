@@ -710,6 +710,8 @@ can read the parameter (checked with fastmcp 4.0.3 and Starlette 1.6.0).
   both can format a memory's answer as text for a model.
 - **Each memory's part of a client belongs to that memory's owner,** as its routes
   do.
+- **They raise a typed error for each code** (see [Errors in the
+  clients](#errors-in-the-clients)).
 
 ## Errors
 
@@ -779,6 +781,34 @@ writes an error's answer itself.
 
 **An MCP tool** answers an error with its message, and with whether trying again can help.
 It leaves out the rest, which a model can't use.
+
+### Errors in the clients
+
+The Python and TypeScript clients raise one type of error for each code, named after it:
+`project_exists` is `ProjectExistsError`. So an application catches the case that it can
+handle, and doesn't compare strings:
+
+```python
+try:
+    project = await client.create_project(external_id=user_id)
+except ProjectExistsError:
+    project = await client.get_project(external_id=user_id)
+```
+
+- **All of them share one base type,** `MemMachineAPIError`, with the status and every field
+  of the answer: `code`, `message`, `retryable`, `request_id`, and `fields`.
+- **An unknown code raises the base type,** so a client that is older than the server still
+  gives the application all that the server said.
+- **An answer in another form,** such as a gateway's, raises the base type without a code. A
+  429 raises `RateLimitedError` whoever sent it.
+- **No answer at all,** such as after a lost connection, raises `MemMachineConnectionError`,
+  which isn't an API error.
+- **The client has already retried.** If the error is one to retry, it is raised only once
+  the attempts are used up, so the application needs no loop of its own.
+- **A memory's own codes have types in that memory's part of the client.**
+
+The types are made from the same list of codes as the OpenAPI document, so neither can have
+one that the other lacks.
 
 ### Rate limits
 
