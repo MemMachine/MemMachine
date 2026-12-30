@@ -747,14 +747,20 @@ A few codes have a further field, which the table names.
 | 404 | `event_not_found` | The same, for one event | Drop the reference | No |
 | 405 | `method_not_allowed` | The path has no such method | Correct the method | No |
 | 409 | `project_exists` | Another project has the `external_id` | Find it with `batch-get` | No |
-| 409 | `project_creating` | The project isn't ready | Wait | Yes |
-| 409 | `event_conflict` | Events with these `external_ids` are stored with other content | Correct the ids, or delete the stored events first | No |
+| 409 | `project_creating` | The project isn't ready. The answer has `Retry-After` | Wait | Yes |
+| 409 | `event_conflict` | Events with these `external_ids` are stored with other content. The same content is no error, and answers with the stored event's `id` | Correct the ids, or delete the stored events first | No |
 | 413 | `request_too_large` | Too many items, or too many bytes in all | Split the request | No |
 | 413 | `event_too_large` | One event is over the limit. `fields` names it | Shorten it, since splitting the batch doesn't help | No |
 | 422 | `invalid_request` | The request isn't valid JSON, or breaks a rule. `fields` lists every fault | Correct the request | No |
 | 429 | `rate_limited` | Too many requests, or too much work waiting | Wait | Yes |
 | 500 | `internal_error` | A fault in the server | Try a few times, then report the `request_id` | Yes |
 | 503 | `unavailable` | A database or a model doesn't answer | Wait | Yes |
+
+**One status can have codes that differ in `retryable`,** so a client goes by `retryable`
+and not by the status. Pinecone's 409 is the same: `ALREADY_EXISTS` is final, and
+[`ABORTED`](https://docs.pinecone.io/reference/api/errors) is to be sent again once the
+index is ready. Google's rules would give `project_creating` a 503, since only waiting
+helps. But a 503 says that the server is in trouble, and monitoring and proxies act on it.
 
 **A request can be sent again after a lost answer,** when nobody knows whether it took
 effect. So no error has to say whether it did.
@@ -1042,15 +1048,18 @@ Each step is a pull request or a short stack, and leaves the server working.
 2. Remove `/config`, and the settings routes under `/memory`. This breaks v2
    clients that use them.
 3. The event model (#1909), and the ingot store (#2025) with what is needed above.
-4. The mount: a component's registration, project resolution, errors, paging,
-   and the project routes with creation in the background.
-5. The event routes, with episodic memory as the first consumer
+4. Creation in the background, in the partition registry
+   ([#1934](https://github.com/MemMachine/MemMachine/issues/1934)). A pending partition
+   gets a job that any process can claim, as a deleted one has for its purge.
+5. The mount: a component's registration, project resolution, errors, paging,
+   and the project routes.
+6. The event routes, with episodic memory as the first consumer
    ([#2041](https://github.com/MemMachine/MemMachine/pull/2041)).
-6. Episodic memory's `search` and `expand`, and the MCP tools for them.
-7. The Python and TypeScript clients, and the documentation.
-8. Remove v2 and the MCP server at `/mcp`. This also removes semantic memory's other
+7. Episodic memory's `search` and `expand`, and the MCP tools for them.
+8. The Python and TypeScript clients, and the documentation.
+9. Remove v2 and the MCP server at `/mcp`. This also removes semantic memory's other
    routes, unless somebody has taken them over by then.
 
-From step 5 until step 8, both versions are served. They don't share data,
+From step 6 until step 9, both versions are served. They don't share data,
 because the data model changes too much: a v2 project isn't visible as a v3
 project, and a client moves by adding its events to a new one.
