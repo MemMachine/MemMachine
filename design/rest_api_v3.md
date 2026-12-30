@@ -229,8 +229,9 @@ storage that was under way, so the purge finds those too.
 The additions:
 
 1. **A purge ends only on a server that has every registered memory.** Another server purges
-   what it has, and leaves the tombstone. Otherwise, a server with the old configuration
-   could end a purge during an update, and a new memory would keep the project's data.
+   what it has, and leaves the tombstone. In the [right order](#setting-up-a-server) of an
+   update, no such server runs. If somebody registers a memory too early, the purge waits,
+   and no data is left behind without a sign.
 2. **Each registration of a memory has storage of its own,** with nothing of another
    registration in it. So a memory can be unplugged as a whole (see [Setting up a
    server](#setting-up-a-server)).
@@ -991,7 +992,13 @@ reads has to decide what that means.
   events, its deletions, and the purges of deleted projects would otherwise pile up. So a mistake in
   the file is noticed at once, and destroys nothing. A server also doesn't register a
   memory by itself, since one with an old configuration would bring back what was unplugged.
-  A command does, before the first server with it starts.
+  A command does.
+
+**Registering is the switch, and every running server has to know the memory while it is
+on.** So a memory is added to the configuration of every server first, and then registered.
+Until then it gets no events and holds nothing, and a search in it finds nothing. To remove
+it, it is unregistered first, and then taken out of the configuration. No other flag is
+needed for an update of many servers.
 
 The server reports, for each memory, how far it is behind and how old its oldest unapplied
 deletion is, and how old the oldest tombstone is that is due.
