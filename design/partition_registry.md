@@ -724,12 +724,12 @@ let an earlier claim's end take effect after it.
   `startup` does nothing.
 - The service locator builds event memory over the deployment's two stores,
   gives the resource manager the same two stores for the namespace's purge
-  rounds, and gets a session's partition by get-or-create (see
-  [Creation](#creation)). It names a session's partition by the session id
-  when the id is a valid name, and by the id's hash otherwise. Preparing
-  storage (`prepare_event_memory_storage`) builds the namespace's registry
-  with `build_partition_registry` and calls its `prepare`; that registry is
-  not started and runs no purge rounds.
+  rounds, and gets a session's partition, raising
+  `EventMemoryPartitionMissingError` when there is none. It names a session's
+  partition by the session id when the id is a valid name, and by the id's hash
+  otherwise. Preparing storage (`prepare_event_memory_storage`) builds the
+  namespace's registry with `build_partition_registry` and calls its `prepare`;
+  that registry is not started and runs no purge rounds.
 - Event memory's deployment configuration
   (`episodic_memory.long_term_memory`) names the registry's database
   (`partition_registry`, required for the event backend) and the retention
