@@ -24,6 +24,7 @@ import uvicorn
 from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
+from pydantic import TypeAdapter
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ExceptionHandler, Lifespan
@@ -49,6 +50,20 @@ from memmachine_server.server.middleware import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _env_flag(name: str) -> bool:
+    """Read a boolean environment variable. Unset or empty is False.
+
+    The value is parsed with pydantic's boolean rules, so an unrecognized
+    value raises and stops the server from starting instead of silently
+    turning the API on.
+
+    Raises:
+        pydantic.ValidationError: If pydantic cannot parse the value as a boolean.
+
+    """
+    return TypeAdapter(bool).validate_python(os.getenv(name) or False)
 
 
 class MemMachineAPI(FastAPI):
@@ -97,7 +112,7 @@ class MemMachineAPI(FastAPI):
 
 app = MemMachineAPI(
     lifespan=mcp_http_lifespan,
-    with_config_api=bool(os.getenv("MEMMACHINE_CONFIG_API")),
+    with_config_api=_env_flag("MEMMACHINE_CONFIG_API"),
 )
 app.add_middleware(cast(type, AccessLogMiddleware))
 app.add_middleware(cast(type, RequestMetricsMiddleware))
@@ -107,7 +122,7 @@ def start_http() -> None:
     """Run the FastAPI HTTP application using the uvicorn server."""
     # For the single-worker case, the module-level `app` was created before
     # main() set the env var. Include the config router explicitly here.
-    if os.getenv("MEMMACHINE_CONFIG_API"):
+    if _env_flag("MEMMACHINE_CONFIG_API"):
         from memmachine_server.server.api_v2.config_router import config_router
 
         app.include_router(config_router, prefix="/api/v2")
