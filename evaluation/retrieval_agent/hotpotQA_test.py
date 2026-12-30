@@ -104,7 +104,7 @@ async def hotpotqa_ingest(dataset: list[dict[str, any]], config_path: str):
         if added_content % per_batch == 0 or sent == all_content[-1]:
             print(f"Adding batch of {len(episodes)} episodes...")
             t = time.perf_counter()
-            await memory.add_memory_episodes(episodes=episodes)
+            await agent_utils.add_episodes(resource_manager, memory, episodes)
             print(
                 f"Gathered and added {len(episodes)} episodes in {(time.perf_counter() - t):.3f}s"
             )

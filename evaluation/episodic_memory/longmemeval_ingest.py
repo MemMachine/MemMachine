@@ -4,139 +4,75 @@ import os
 from datetime import datetime
 from uuid import uuid4
 
-import boto3
-import neo4j
 import openai
 from dotenv import load_dotenv
+from longmemeval_memory import DEFAULT_DATABASE_DIRECTORY, open_event_memory
 from longmemeval_models import (
     LongMemEvalItem,
     load_longmemeval_dataset,
 )
-from memmachine_server.common.embedder.openai_embedder import (
-    OpenAIEmbedder,
-    OpenAIEmbedderParams,
+from memmachine_server.episodic_memory.event_memory.data_types import (
+    Event,
+    ProducerContext,
+    TextBlock,
 )
-from memmachine_server.common.reranker.amazon_bedrock_reranker import (
-    AmazonBedrockReranker,
-    AmazonBedrockRerankerParams,
-)
-from memmachine_server.common.utils import async_with
-from memmachine_server.common.vector_graph_store.neo4j_vector_graph_store import (
-    Neo4jVectorGraphStore,
-    Neo4jVectorGraphStoreParams,
-)
-from memmachine_server.episodic_memory.declarative_memory import (
-    ContentType,
-    DeclarativeMemory,
-    DeclarativeMemoryParams,
-    Episode,
-)
+from memmachine_server.episodic_memory.event_memory.event_memory import EventMemory
+
+
+async def ingest_question(event_memory: EventMemory, question: LongMemEvalItem) -> None:
+    """Ingest a question's conversations into a partition named after the question."""
+    await event_memory.create_partition(question.question_id)
+    partition = await event_memory.get_partition(question.question_id)
+    if partition is None:
+        raise RuntimeError(f"Partition {question.question_id!r} was deleted")
+
+    session_tasks = []
+    for session_id in question.session_id_map:
+        events = [
+            Event(
+                uuid=uuid4(),
+                timestamp=datetime.fromisoformat(turn.timestamp),
+                context=ProducerContext(
+                    producer="Assistant" if turn.role == "assistant" else "User"
+                ),
+                blocks=[TextBlock(text=turn.content.strip())],
+                properties={
+                    "longmemeval_session_id": session_id,
+                    "has_answer": turn.has_answer,
+                    "turn_id": turn.index,
+                },
+            )
+            for turn in question.get_session(session_id)
+        ]
+        session_tasks.append(partition.encode_events(events))
+
+    await asyncio.gather(*session_tasks)
 
 
 async def main():
     parser = argparse.ArgumentParser()
 
     parser.add_argument("--data-path", required=True, help="Path to the data file")
+    parser.add_argument(
+        "--database-directory",
+        default=DEFAULT_DATABASE_DIRECTORY,
+        help="Directory for the SQLite databases",
+    )
 
     args = parser.parse_args()
 
-    data_path = args.data_path
-
-    all_questions = load_longmemeval_dataset(data_path)
-    num_questions = len(all_questions)
-    print(f"{num_questions} total questions")
-
-    neo4j_driver = neo4j.AsyncGraphDatabase.driver(
-        uri=os.getenv("NEO4J_URI"),
-        auth=(
-            os.getenv("NEO4J_USERNAME"),
-            os.getenv("NEO4J_PASSWORD"),
-        ),
-    )
-
-    vector_graph_store = Neo4jVectorGraphStore(
-        Neo4jVectorGraphStoreParams(
-            driver=neo4j_driver,
-            range_index_creation_threshold=10000,
-            vector_index_creation_threshold=10000,
-        )
-    )
+    all_questions = load_longmemeval_dataset(args.data_path)
+    print(f"{len(all_questions)} total questions")
 
     openai_client = openai.AsyncOpenAI(
         api_key=os.getenv("OPENAI_API_KEY"),
     )
 
-    embedder = OpenAIEmbedder(
-        OpenAIEmbedderParams(
-            client=openai_client,
-            model="text-embedding-3-small",
-            dimensions=1536,
-            max_input_length=2048,
-        )
-    )
-
-    region = "us-west-2"
-    aws_client = boto3.client(
-        "bedrock-agent-runtime",
-        region_name=region,
-        aws_access_key_id=os.getenv("AWS_ACCESS_KEY_ID"),
-        aws_secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY"),
-    )
-
-    reranker = AmazonBedrockReranker(
-        AmazonBedrockRerankerParams(
-            client=aws_client,
-            region=region,
-            model_id="cohere.rerank-v3-5:0",
-        )
-    )
-
-    async def process_conversation(question: LongMemEvalItem):
-        group_id = question.question_id
-        session_ids = list(question.session_id_map.keys())
-
-        memory = DeclarativeMemory(
-            DeclarativeMemoryParams(
-                session_id=group_id,
-                vector_graph_store=vector_graph_store,
-                embedder=embedder,
-                reranker=reranker,
-                message_sentence_chunking=True,
-            )
-        )
-
-        session_tasks = []
-        for session_id in session_ids:
-            session = question.get_session(session_id)
-
-            episodes = []
-            for turn in session:
-                timestamp = datetime.fromisoformat(turn.timestamp)
-                episodes.append(
-                    Episode(
-                        uid=str(uuid4()),
-                        timestamp=timestamp,
-                        source="Assistant" if turn.role == "assistant" else "User",
-                        content_type=ContentType.MESSAGE,
-                        content=turn.content.strip(),
-                        user_metadata={
-                            "longmemeval_session_id": session_id,
-                            "has_answer": turn.has_answer,
-                            "turn_id": turn.index,
-                        },
-                    )
-                )
-
-            session_tasks.append(memory.add_episodes(episodes=episodes))
-
-        await asyncio.gather(*session_tasks)
-
-    semaphore = asyncio.Semaphore(1)
-    tasks = [
-        async_with(semaphore, process_conversation(question))
-        for question in all_questions
-    ]
-    await asyncio.gather(*tasks)
+    async with open_event_memory(
+        args.database_directory, openai_client
+    ) as event_memory:
+        for question in all_questions:
+            await ingest_question(event_memory, question)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
 -e ../../packages/common
-# postgres and bedrock: the providers the sample configurations in README.md use.
--e ../../packages/server[postgres,bedrock]
+# postgres, qdrant, and bedrock: the providers the sample configurations in README.md use.
+-e ../../packages/server[postgres,qdrant,bedrock]
 pandas>=2.2.0

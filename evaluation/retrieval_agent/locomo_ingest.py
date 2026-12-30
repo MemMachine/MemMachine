@@ -88,7 +88,9 @@ async def main():
                 conversation[f"{session_id}_date_time"]
             )
 
-            await memory.add_memory_episodes(
+            await agent_utils.add_episodes(
+                resource_manager,
+                memory,
                 episodes=[
                     Episode(
                         uid=str(uuid4()),
@@ -126,7 +128,7 @@ async def main():
                         },
                     )
                     for message_index, message in enumerate(session)
-                ]
+                ],
             )
 
     semaphore = asyncio.Semaphore(args.concurrency)

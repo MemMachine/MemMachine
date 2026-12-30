@@ -4,32 +4,22 @@ import json
 import os
 import time
 
-import boto3
-import neo4j
 from dotenv import load_dotenv
+from longmemeval_memory import DEFAULT_DATABASE_DIRECTORY, open_event_memory
 from longmemeval_models import (
     LongMemEvalItem,
     get_datetime_from_timestamp,
     load_longmemeval_dataset,
 )
-from memmachine_server.common.embedder.openai_embedder import (
-    OpenAIEmbedder,
-    OpenAIEmbedderParams,
-)
-from memmachine_server.common.reranker.amazon_bedrock_reranker import (
-    AmazonBedrockReranker,
-    AmazonBedrockRerankerParams,
-)
 from memmachine_server.common.utils import async_with
-from memmachine_server.common.vector_graph_store.neo4j_vector_graph_store import (
-    Neo4jVectorGraphStore,
-    Neo4jVectorGraphStoreParams,
-)
-from memmachine_server.episodic_memory.declarative_memory import (
-    DeclarativeMemory,
-    DeclarativeMemoryParams,
-)
+from memmachine_server.episodic_memory.event_memory.event_memory import EventMemory
 from openai import AsyncOpenAI
+
+MAX_TURN_COUNT = 100
+"""The most turns given to the answer model."""
+
+VECTOR_SEARCH_LIMIT = 200
+"""The sentences the vector search returns, more than the turns because a turn can match several times."""
 
 # Parts of prompt borrowed from Mastra's OM.
 # https://github.com/mastra-ai/mastra/blob/977b49e23d8b050a2c6a6a91c0aa38b28d6388ee/packages/memory/src/processors/observational-memory/observational-memory.ts#L312-L318
@@ -61,6 +51,11 @@ async def main():
     parser.add_argument(
         "--target-path", required=True, help="Path to the target data file"
     )
+    parser.add_argument(
+        "--database-directory",
+        default=DEFAULT_DATABASE_DIRECTORY,
+        help="Directory of the SQLite databases that longmemeval_ingest.py wrote",
+    )
 
     args = parser.parse_args()
 
@@ -69,47 +64,8 @@ async def main():
 
     all_questions = load_longmemeval_dataset(data_path)
 
-    neo4j_driver = neo4j.AsyncGraphDatabase.driver(
-        uri=os.getenv("NEO4J_URI"),
-        auth=(
-            os.getenv("NEO4J_USERNAME"),
-            os.getenv("NEO4J_PASSWORD"),
-        ),
-    )
-
-    vector_graph_store = Neo4jVectorGraphStore(
-        Neo4jVectorGraphStoreParams(
-            driver=neo4j_driver,
-            max_concurrent_transactions=1000,
-        )
-    )
-
     openai_client = AsyncOpenAI(
         api_key=os.getenv("OPENAI_API_KEY"),
-    )
-
-    embedder = OpenAIEmbedder(
-        OpenAIEmbedderParams(
-            client=openai_client,
-            model="text-embedding-3-small",
-            dimensions=1536,
-        )
-    )
-
-    region = "us-west-2"
-    aws_client = boto3.client(
-        "bedrock-agent-runtime",
-        region_name=region,
-        aws_access_key_id=os.getenv("AWS_ACCESS_KEY_ID"),
-        aws_secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY"),
-    )
-
-    reranker = AmazonBedrockReranker(
-        AmazonBedrockRerankerParams(
-            client=aws_client,
-            region=region,
-            model_id="cohere.rerank-v3-5:0",
-        )
     )
 
     async def qa_eval(
@@ -145,30 +101,29 @@ async def main():
         }
 
     async def process_question(
+        event_memory: EventMemory,
         question: LongMemEvalItem,
     ):
-        group_id = question.question_id
-
-        memory = DeclarativeMemory(
-            DeclarativeMemoryParams(
-                session_id=group_id,
-                vector_graph_store=vector_graph_store,
-                embedder=embedder,
-                reranker=reranker,
+        partition = await event_memory.get_partition(question.question_id)
+        if partition is None:
+            raise RuntimeError(
+                f"Question {question.question_id!r} has not been ingested into "
+                f"{args.database_directory!r}"
             )
-        )
 
         search_query = f"User: {question.question}"
 
         total_start = time.monotonic()
         memory_start = time.monotonic()
-        chunks = await memory.search(
-            query=search_query, max_num_episodes=100, expand_context=0
+        query_result = await partition.query(
+            search_query, vector_search_limit=VECTOR_SEARCH_LIMIT
         )
         memory_end = time.monotonic()
         memory_latency = memory_end - memory_start
 
-        formatted_context = memory.string_from_episode_context(chunks)
+        formatted_context = EventMemory.string_from_segment_context(
+            EventMemory.build_query_result_context(query_result, MAX_TURN_COUNT)
+        )
 
         response = await qa_eval(
             formatted_context,
@@ -190,7 +145,7 @@ async def main():
             f"Memory retrieval time: {memory_latency:.2f} seconds\n"
             f"LLM response time: {response['latency']:.2f} seconds\n"
             f"Total processing time: {total_latency:.2f} seconds\n"
-            f"MEMORIES_START\n{formatted_context}MEMORIES_END\n"
+            f"MEMORIES_START\n{formatted_context}\nMEMORIES_END\n"
         )
 
         return {
@@ -208,14 +163,15 @@ async def main():
         }
 
     semaphore = asyncio.Semaphore(5)
-    tasks = [
-        async_with(
-            semaphore,
-            process_question(question),
+    async with open_event_memory(
+        args.database_directory, openai_client
+    ) as event_memory:
+        results = await asyncio.gather(
+            *(
+                async_with(semaphore, process_question(event_memory, question))
+                for question in all_questions
+            )
         )
-        for question in all_questions
-    ]
-    results = await asyncio.gather(*tasks)
 
     with open(target_path, "w") as f:
         json.dump(results, f, indent=4)
