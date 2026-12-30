@@ -207,53 +207,51 @@ tests do for a store.
 
 ### Storage and deletion
 
-Projects and memories are added and removed independently, and a worker can be slow or die
-at any point. A database such as Qdrant or Milvus also can't refuse a write that arrives
-late. Four rules hold whatever the order and the delay:
+This uses the [partition registry](partition_registry.md) and its purge as they are, with
+two additions. A project is a partition, and every store of every memory is a partitioned
+store that holds its records under the project's UUID.
 
-1. **The partition registry and the ingot store decide what exists:** a project is in the
-   registry, and an event is in the ingot store. Their ids are never used again, so what is
-   deleted stays deleted. Every record in a memory carries the ids of its project and of
-   the events that it was made from.
-2. **A read returns only what exists.** A memory fetches its records first, then asks which
-   of their events exist, and drops the rest. So nothing deleted is ever returned.
-3. **Deleting erases at once, and a sweep erases what comes later.** The sweep goes through
-   every store, again and again, and erases each record or project's storage whose project
-   or event doesn't exist. It never counts a deletion as finished, so a write that lands
-   late is erased by the next round, however late it is. A round has to be shorter than
-   the time within which deleted data must be gone.
-4. **Each registration of a memory has storage of its own,** with nothing of another
+**Registering a project touches no store.** It adds one row to the registry, and the project
+is live.
+
+**Storage is created when it is first needed.** Before a store is written to for a project,
+the server checks that the project is live, and creates there what is missing. That is safe
+to repeat. The rule is the same for a new project, for a memory that is added years later,
+and for the ingot store. A project without storage has no events yet: a read answers that it
+is empty, and creates nothing. It must never be taken for a deleted project, or a new memory
+would skip every earlier event and nothing would show it.
+
+**Deleting a project** takes it out of the registry, so that nothing reaches it any more, and
+leaves a tombstone. After the retention, purge rounds remove everything under its UUID from
+every store, and then drop the tombstone. The retention outlasts every write or creation of
+storage that was under way, so the purge finds those too.
+
+The additions:
+
+1. **A purge ends only on a server that has every registered memory.** Another server purges
+   what it has, and leaves the tombstone. Otherwise, a server with the old configuration
+   could end a purge during an update, and a new memory would keep the project's data.
+2. **Each registration of a memory has storage of its own,** with nothing of another
    registration in it. So a memory can be unplugged as a whole (see [Setting up a
    server](#setting-up-a-server)).
 
-**Storage is created when it is first needed.** Before a store is written to for a project,
-the server creates there what is missing. That is safe to repeat. The rule is the same for a
-new project, for a memory that is added years later, and for the ingot store. A project
-without storage has no events yet: a read answers that it is empty, and creates nothing.
-It must never be taken for a deleted project, or a new memory would skip every earlier
-event and nothing would show it.
-
-**The sweep reads a record first, and then asks whether its source exists.** An event always
-exists before anything is made from it, so the sweep can't erase something new. If the
-registry or the ingot store doesn't answer, it erases nothing. A memory remembers which
-ingot store it belongs to, and the server doesn't start with another one. Otherwise, a
-wrong address in the configuration would empty every memory.
-
-**A record made from several events** isn't returned once one of them is gone. The memory
-decides what becomes of it, such as making it again from the others, and the sweep runs
-that same step.
+**Deleting an event** is the ingot store's: it tells every memory, again until each has
+succeeded, and once more after a delay, for writes that were under way. So a memory has to
+find everything that it made from an event by the event's id, also when a part of it is
+gone. Event memory finds an event's vectors through its segments today, so a vector that
+lands after them would be missed. A record that was made from several events is the memory's
+to decide on, such as making it again from the others.
 
 **Nothing deadlocks,** since each step is one short transaction in one database, and no lock
 is held while anything else is called.
 
-The rules were checked by trying every order of the steps for one project, one event, two
-memories, and two workers, with crashes and with writes that land at any later time. The
-code needs a test of the same kind.
+The rules for a project were checked by trying every order of the steps for one project, one
+event, two memories, two workers, and an old server, with crashes. The model assumes that
+the retention outlasts a write. The code needs a test of the same kind.
 
-**What is deleted can be more than projects and events.** A record is garbage once anything
-that it carries the id of is gone, so another kind of owner is one more id. Whatever changes
-how data is derived, such as another embedder, is a new registration, which starts from the
-first event. The old one is unplugged when the new one has caught up.
+**Whatever changes how data is derived,** such as another embedder, is a new registration of
+the memory, which starts from the first event. The old one is unplugged when the new one has
+caught up.
 
 ## Two planes
 
@@ -990,13 +988,13 @@ reads has to decide what that means.
   deadline. The command says which storage it was. The operator wipes it once no server is
   configured with it any more.
 - **A memory that is registered has to be configured, or the server doesn't start.** Its
-  events and deletions would otherwise pile up, and nothing would sweep it. So a mistake in
+  events, its deletions, and the purges of deleted projects would otherwise pile up. So a mistake in
   the file is noticed at once, and destroys nothing. A server also doesn't register a
   memory by itself, since one with an old configuration would bring back what was unplugged.
   A command does, before the first server with it starts.
 
-The server reports, for each memory, how far it is behind, how old its oldest unapplied
-deletion is, and when its last sweep ended.
+The server reports, for each memory, how far it is behind and how old its oldest unapplied
+deletion is, and how old the oldest tombstone is that is due.
 
 ## Settings for a project
 
@@ -1044,9 +1042,11 @@ what a customer brings:
 - **Create a project in the background, with a `creating` state.** Every client would
   have to wait for new projects, for storage that isn't needed until a memory gets an
   event. It would also need a second way to set up a memory that is added later.
-- **Finish the cleanup of a deleted project** after a delay, and then forget it. A write that
-  lands later stays for good, and so does what a server doesn't know of, such as one that
-  runs the old configuration during an update.
+- **Never drop a tombstone,** and repeat its purge for good. It would also find a write
+  that lands after any delay. In exchange, one row for each deletion would stay for ever,
+  and the purge would work differently from today's.
+- **Search every store for data without a source.** Every store would have to list all that
+  it holds, and each round would read all of it.
 - **Let each project choose its memories.** Every old project would have to be changed for a
   new memory, and one that is forgotten would miss it without a sign.
 - **Set up a new memory for all projects with a command,** when it is deployed. Servers that
@@ -1099,8 +1099,8 @@ Each step is a pull request or a short stack, and leaves the server working.
 3. The event model (#1909), and the ingot store (#2025) with what is needed above.
 4. The partition registry and the partition manager
    ([#2167](https://github.com/MemMachine/MemMachine/pull/2167)): registering a project in one
-   step, creating storage when it is first needed, and the sweep. The vector stores need a
-   way to list their records, and each record needs its event's id.
+   step, creating storage when it is first needed, and a purge that ends only with every
+   registered memory.
 5. The mount: a component's registration, project resolution, errors, paging,
    and the project routes.
 6. The event routes, with episodic memory as the first consumer
