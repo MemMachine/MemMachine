@@ -1,19 +1,14 @@
 """History ordering contracts shared by local and integration backends."""
 
 from datetime import UTC, datetime, timedelta, timezone
-from unittest.mock import create_autospec
 from uuid import UUID
 
 import pytest
 import pytest_asyncio
-from neo4j import AsyncDriver
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from memmachine_server.common.data_types import SimilarityMetric
 from memmachine_server.common.vector_store import VectorStoreSchema
-from memmachine_server.semantic_memory.storage.neo4j_semantic_storage import (
-    Neo4jSemanticStorage,
-)
 from memmachine_server.semantic_memory.storage.storage_base import SemanticStorage
 from memmachine_server.semantic_memory.storage.vector_store_semantic_storage import (
     VectorStoreSemanticStorage,
@@ -63,7 +58,6 @@ async def sqlite_vector_history_storage(sqlalchemy_sqlite_engine: AsyncEngine):
         "sqlite_pgvector_history_storage",
         "sqlite_vector_history_storage",
         pytest.param("pgvector_semantic_storage", marks=pytest.mark.integration),
-        pytest.param("neo4j_semantic_storage", marks=pytest.mark.integration),
     ]
 )
 def history_storage(request: pytest.FixtureRequest) -> SemanticStorage:
@@ -221,42 +215,3 @@ async def test_history_default_time_is_recent(
             older_than=datetime.now(UTC)
         )
     ] == ["defaults"]
-
-
-async def test_neo4j_history_query_orders_before_limit():
-    driver = create_autospec(AsyncDriver, instance=True)
-    driver.execute_query.return_value = ([], None, None)
-    storage = Neo4jSemanticStorage(driver)
-
-    assert [
-        history_id
-        async for history_id in storage.get_history_messages(
-            set_ids=["ordered"], is_ingested=False, limit=5
-        )
-    ] == []
-    query = driver.execute_query.call_args.args[0]
-    assert (
-        "ORDER BY coalesce(h.episode_created_at, h.created_at), h.history_id LIMIT $limit"
-        in " ".join(query.text.split())
-    )
-    assert driver.execute_query.call_args.kwargs == {
-        "set_ids": ["ordered"],
-        "is_ingested": False,
-        "limit": 5,
-    }
-
-
-async def test_neo4j_history_write_preserves_episode_time():
-    driver = create_autospec(AsyncDriver, instance=True)
-    storage = Neo4jSemanticStorage(driver)
-    created_at = datetime(2025, 1, 1, 12, 34, 56, 123456, tzinfo=UTC)
-    episode_id = UUID("550e8400-e29b-41d4-a716-446655440001")
-    await storage.add_history_to_set("ordered", episode_id, created_at=created_at)
-    kwargs = dict(driver.execute_query.call_args.kwargs)
-    assert kwargs == {
-        "set_id": "ordered",
-        "history_id": str(episode_id),
-        "registered_at": None,
-        "episode_created_at": created_at,
-    }
-    assert "WITH datetime() AS storage_now" in driver.execute_query.call_args.args[0]

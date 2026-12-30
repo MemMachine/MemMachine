@@ -39,8 +39,7 @@ memmachine-configure
 
 ## Configuration Steps
 The wizard will prompt you for various configuration options, including:
-- **Install Neo4j**: Option to install and configure a Neo4j database for memory storage.
-- Or **Use Existing Neo4j**: Provide connection details for an existing Neo4j instance.
+- **Vector Store**: Choose where the embeddings of long-term and semantic memory are stored.
 - **Large Language Model (LLM) Provider**: Choose from supported providers like OpenAI, AWS Bedrock, or Ollama.
 - **Model Selection**: Select the specific LLM and embedding models you wish to use.
 - **API Keys and Credentials**: Input necessary API keys or credentials for the selected LLM provider.
@@ -49,7 +48,7 @@ The wizard will prompt you for various configuration options, including:
 - **AWS Bedrock Settings**: If AWS Bedrock is selected, provide AWS credentials and region information.
 - **Server Settings**: Configure server-related settings such as host, port
 
-The wizard can generate an event-memory configuration backed by a VectorStore.
+Long-term memory and semantic memory both use the VectorStore you choose.
 If the Qdrant extra is installed, Qdrant is selected by default. If Qdrant is
 not installed but the Milvus extra is installed, Milvus is selected and the
 generated `uri` points at a Milvus server on `http://localhost:19530`. Without
@@ -67,15 +66,9 @@ file will be necessary after running the wizard.
 By default, the configuration file will be available in `<HOME>/.config/memmachine/cfg.yml`.
 
 __Note__:
-* The wizard will install Neo4j together with Java *natively* when the user
-  chooses `y` for "install Neo4j".
+* The wizard installs no database. If you choose Qdrant or Milvus, start it yourself.
 * The wizard will NOT install large language model such as Ollama.  User could either
   install them manually or use cloud-based LLM services such as OpenAI or AWS Bedrock.
-
-Platform-specific behavior:
-- **Windows**: Downloads and extracts the ZIP distributions of both Java and Neo4j.
-- **macOS**: Installs Java and Neo4j via `brew`.
-- **Linux**: Downloads and extracts the tar.gz distributions of Java and Neo4j.
 
 ## Completing the Setup
 Once all prompts are answered, the wizard will generate a `cfg.yml` file in

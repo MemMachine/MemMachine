@@ -11,6 +11,9 @@ from memmachine_server.common.errors import InvalidSetIdConfigurationError
 from memmachine_server.common.filter.filter_parser import parse_filter
 from memmachine_server.semantic_memory.semantic_memory import SemanticService
 from memmachine_server.semantic_memory.storage.storage_base import SemanticStorage
+from memmachine_server.semantic_memory.storage.vector_store_semantic_storage import (
+    VectorStoreSemanticStorage,
+)
 from server_tests.memmachine_server.semantic_memory.semantic_test_utils import (
     SpyEmbedder,
     add_history,
@@ -42,7 +45,11 @@ async def test_store_custom_embedder(
 
 async def test_use_length_embedder(
     semantic_service: SemanticService,
+    semantic_storage: SemanticStorage,
 ):
+    if isinstance(semantic_storage, VectorStoreSemanticStorage):
+        pytest.skip("A vector store has one number of dimensions")
+
     await semantic_service.set_set_id_config(
         set_id="user-length-1234",
         embedder_name="1234",
@@ -74,7 +81,11 @@ async def test_use_length_embedder(
 
 async def test_use_custom_embedder(
     semantic_service: SemanticService,
+    semantic_storage: SemanticStorage,
 ):
+    if isinstance(semantic_storage, VectorStoreSemanticStorage):
+        pytest.skip("A vector store has one number of dimensions")
+
     await semantic_service.set_set_id_config(
         set_id="user-custom",
         embedder_name="1",

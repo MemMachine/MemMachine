@@ -3,7 +3,11 @@ from unittest.mock import patch
 
 import pytest
 
-from memmachine_server.common.configuration import Configuration, DatabasesConf
+from memmachine_server.common.configuration import (
+    Configuration,
+    DatabasesConf,
+    SemanticMemoryStorageBackend,
+)
 from memmachine_server.installation.configuration_wizard import (
     ConfigurationWizard,
 )
@@ -12,7 +16,6 @@ from memmachine_server.installation.configuration_wizard import (
 @pytest.fixture
 def conf_args(tmp_path) -> ConfigurationWizard.Params:
     return ConfigurationWizard.Params(
-        neo4j_provided=True,
         destination=str(tmp_path),
         prompt=False,
     )
@@ -28,6 +31,11 @@ def test_configuration_wizard_all_default(mock_input, conf_args):
     assert config is not None
     assert config.retrieval_agent.llm_model == ConfigurationWizard.LANGUAGE_MODEL_NAME
     assert config.retrieval_agent.reranker == ConfigurationWizard.RERANKER_NAME
+    semantic_memory = config.semantic_memory
+    assert semantic_memory.enabled
+    assert semantic_memory.storage_backend == SemanticMemoryStorageBackend.VECTOR_STORE
+    assert semantic_memory.feature_store == ConfigurationWizard.SQLITE_DB_ID
+    assert semantic_memory.vector_collection == wizard.vector_store_id
     lm_confs = config.resources.language_models.openai_responses_language_model_confs
     assert len(lm_confs) == 1
     for lm_conf in lm_confs.values():
@@ -67,27 +75,6 @@ def test_configuration_with_prompt(mock_input, mock_milvus, mock_qdrant, conf_ar
         assert embedder.api_key.get_secret_value() == "api_key_value"
         assert embedder.base_url == "https://api.my-openai.com/v1"
         assert embedder.dimensions == 1536
-
-
-@patch("builtins.input")
-def test_configuration_neo4j(mock_input, conf_args):
-    conf_args.neo4j_provided = False
-    inputs = {
-        "model api key": "api_key_value",
-        "neo4j uri": "bolt://127.0.0.1:7687",
-        "neo4j username": "neo4j_user",
-        "neo4j password": "neo4j_password",
-    }
-    mock_input.side_effect = inputs.values()
-    wizard = ConfigurationWizard(conf_args)
-    conf_file = wizard.run_wizard()
-    config = Configuration.load_yml_file(conf_file)
-    neo4j_confs = config.resources.databases.neo4j_confs
-    assert len(neo4j_confs) == 1
-    for neo4j_conf in neo4j_confs.values():
-        assert neo4j_conf.uri == "bolt://127.0.0.1:7687"
-        assert neo4j_conf.user == "neo4j_user"
-        assert neo4j_conf.password.get_secret_value() == "neo4j_password"
 
 
 @patch.object(ConfigurationWizard, "_qdrant_available", return_value=False)
@@ -180,7 +167,6 @@ def test_get_provided_database_config(conf_args):
     wizard = ConfigurationWizard(conf_args)
     db_conf = wizard.database_conf
     assert isinstance(db_conf, DatabasesConf)
-    assert len(db_conf.neo4j_confs) == 1
     assert len(db_conf.relational_db_confs) == 1
 
 
@@ -369,17 +355,3 @@ def test_reranker_config(conf_args):
     assert len(rerankers_conf.rrf_hybrid) == 1
     assert len(rerankers_conf.amazon_bedrock) == 0
     assert len(rerankers_conf.cross_encoder) == 0
-
-
-@patch("builtins.input")
-def test_un_provided_neo4j(mock_input, conf_args):
-    mock_input.side_effect = ["bolt://localhost:7687", "neo4j", "password"]
-    conf_args.neo4j_provided = False
-    conf = ConfigurationWizard(conf_args)
-    db_conf = conf.database_conf
-    assert len(db_conf.neo4j_confs) == 1
-    neo4j_conf = db_conf.neo4j_confs[ConfigurationWizard.NEO4J_DB_ID]
-    assert neo4j_conf.uri == "bolt://localhost:7687"
-    assert neo4j_conf.user == "neo4j"
-    assert neo4j_conf.password.get_secret_value() == "password"
-    assert len(db_conf.relational_db_confs) == 1
