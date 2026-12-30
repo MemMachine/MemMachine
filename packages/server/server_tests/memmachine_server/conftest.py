@@ -20,6 +20,7 @@ from testcontainers.postgres import PostgresContainer
 from testcontainers.qdrant import QdrantContainer
 
 from memmachine_server.common.configuration.database_conf import QdrantConf
+from memmachine_server.common.data_types import SimilarityMetric
 from memmachine_server.common.embedder.openai_embedder import (
     OpenAIEmbedder,
     OpenAIEmbedderParams,
@@ -48,12 +49,20 @@ from memmachine_server.common.sql import (
     enable_sqlite_explicit_begin,
     enable_sqlite_foreign_keys,
 )
+from memmachine_server.common.vector_store import VectorStoreSchema
+from memmachine_server.common.vector_store.sqlite_vector_store import (
+    SQLiteVectorStore,
+    SQLiteVectorStoreParams,
+)
+from memmachine_server.common.vector_store.vector_search_engine.usearch_engine import (
+    USearchVectorSearchEngine,
+)
 from memmachine_server.semantic_memory.config_store.config_store_sqlalchemy import (
     BaseSemanticConfigStore,
     SemanticConfigStorageSqlAlchemy,
 )
-from memmachine_server.semantic_memory.storage.neo4j_semantic_storage import (
-    Neo4jSemanticStorage,
+from memmachine_server.semantic_memory.storage.vector_store_semantic_storage import (
+    VectorStoreSemanticStorage,
 )
 from server_tests.memmachine_server.common.reranker.fake_embedder import FakeEmbedder
 from server_tests.memmachine_server.semantic_memory.storage.in_memory_semantic_storage import (
@@ -420,14 +429,36 @@ async def neo4j_driver(neo4j_container):
 
 
 @pytest_asyncio.fixture
-async def neo4j_semantic_storage(neo4j_driver):
-    storage = Neo4jSemanticStorage(neo4j_driver)
+async def sqlite_vector_store_semantic_storage(sqlalchemy_sqlite_engine: AsyncEngine):
+    vector_store = SQLiteVectorStore(
+        SQLiteVectorStoreParams(
+            sqlalchemy_engine=sqlalchemy_sqlite_engine,
+            vector_store_name="semantic_memory",
+            store_schema=VectorStoreSchema(
+                vector_dimensions=2,
+                similarity_metric=SimilarityMetric.COSINE,
+                indexed_properties={},
+            ),
+            vector_search_engine_factory=lambda dimensions, metric: (
+                USearchVectorSearchEngine(
+                    num_dimensions=dimensions, similarity_metric=metric
+                )
+            ),
+        )
+    )
+    await vector_store.prepare()
+    await vector_store.startup()
+    partition_uuid = uuid4()
+    await vector_store.create_partition(partition_uuid)
+    storage = VectorStoreSemanticStorage(
+        sqlalchemy_sqlite_engine, await vector_store.get_partition(partition_uuid)
+    )
     await storage.prepare()
     await storage.startup()
-    await storage.delete_all()
     yield storage
     await storage.delete_all()
     await storage.cleanup()
+    await vector_store.shutdown()
 
 
 @pytest.fixture(scope="session")
@@ -493,8 +524,8 @@ def milvus_container():
 @pytest.fixture(
     params=[
         pytest.param("pgvector_semantic_storage", marks=pytest.mark.integration),
-        pytest.param("neo4j_semantic_storage", marks=pytest.mark.integration),
         "in_memory_semantic_storage",
+        "sqlite_vector_store_semantic_storage",
     ],
 )
 def semantic_storage(request):

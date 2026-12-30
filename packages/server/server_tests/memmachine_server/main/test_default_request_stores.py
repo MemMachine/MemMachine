@@ -11,7 +11,7 @@ writes the episode store, while a search on a new project need not read it.
 
 The database manager serves every SQL database from a SQLite file and every
 vector store from sqlite-vec, so the stores above it run unchanged. Only what
-has no local backend is faked: the pgvector and Neo4j semantic storages. The
+has no local backend is faked: the pgvector semantic storage. The
 getters record the id either way, so the faked stores still show which
 database the code asked for.
 Embedders and language models are faked; no store choice depends on them.
@@ -24,7 +24,6 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -41,7 +40,6 @@ from memmachine_server.common.configuration import (
 )
 from memmachine_server.common.configuration.database_conf import (
     DatabasesConf,
-    Neo4jConf,
     SqlAlchemyConf,
     SQLiteVecVectorStoreConf,
 )
@@ -76,7 +74,6 @@ _SQL_DATABASES = (
     "db_semantic_config",
 )
 _VECTOR_STORES = ("db_vectors", "db_collection")
-_GRAPH_DATABASES = ("db_semantic_graph",)
 
 
 class _UnusedLanguageModel(LanguageModel):
@@ -130,7 +127,6 @@ def _configuration(
     semantic_storage: dict[str, Any] = {
         SemanticMemoryStorageBackend.AUTO: {"database": "db_semantic"},
         SemanticMemoryStorageBackend.PGVECTOR: {"database": "db_semantic"},
-        SemanticMemoryStorageBackend.NEO4J: {"database": "db_semantic_graph"},
         SemanticMemoryStorageBackend.VECTOR_STORE: {
             "feature_store": "db_features",
             "vector_collection": "db_collection",
@@ -169,7 +165,6 @@ def _configuration(
                     name: SQLiteVecVectorStoreConf(path=str(tmp_path / f"{name}.db"))
                     for name in _VECTOR_STORES
                 },
-                neo4j_confs={name: Neo4jConf(host=name) for name in _GRAPH_DATABASES},
             ),
             embedders=EmbeddersConf.parse(
                 {
@@ -224,18 +219,12 @@ def _resource_manager(
         record(vector_store_id)
         return await get_vector_store(vector_store_id, **kwargs)
 
-    async def async_get_neo4j_driver(name: str, validate: bool = False) -> Any:
-        record(name)
-        return MagicMock()
-
     async def unreachable_getter(name: str, validate: bool = False) -> Any:
         raise AssertionError(f"the test serves no store of the kind of {name!r}")
 
     getters: dict[str, Callable[..., Awaitable[Any]]] = {
         "async_get_sql_engine": async_get_sql_engine,
         "get_vector_store": async_get_vector_store,
-        "async_get_neo4j_driver": async_get_neo4j_driver,
-        "async_get_nebula_client": unreachable_getter,
         "async_get_qdrant_client": unreachable_getter,
         "async_get_milvus_client": unreachable_getter,
     }
@@ -348,16 +337,11 @@ def _permutations() -> Iterable[Any]:
 
 @pytest.fixture
 def local_semantic_storage(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Serve the pgvector and Neo4j semantic storages from memory, as no local backend runs them."""
+    """Serve the pgvector semantic storage from memory, as no local backend runs it."""
     monkeypatch.setattr(
         semantic_manager,
         "_build_pgvector_semantic_storage",
         lambda engine, *, database, storage_backend: InMemorySemanticStorage(),
-    )
-    monkeypatch.setattr(
-        semantic_manager,
-        "Neo4jSemanticStorage",
-        lambda driver: InMemorySemanticStorage(),
     )
 
 

@@ -15,14 +15,30 @@ from memmachine_server.common.episode_store import (
 from memmachine_server.common.errors import InvalidArgumentError
 from memmachine_server.common.filter.filter_parser import FilterExpr, parse_filter
 from memmachine_server.semantic_memory.semantic_model import FeatureIdT, SemanticFeature
-from memmachine_server.semantic_memory.storage.neo4j_semantic_storage import (
-    Neo4jSemanticStorage,
-)
 from memmachine_server.semantic_memory.storage.storage_base import SemanticStorage
+from memmachine_server.semantic_memory.storage.vector_store_semantic_storage import (
+    VectorStoreSemanticStorage,
+)
+
+_EMBEDDING_DIMENSIONS = 2
 
 
 def _uid(label: str) -> UUID:
     return uuid5(NAMESPACE_URL, label)
+
+
+def _embedding(*leading_values: float) -> np.ndarray:
+    """An embedding of the given values, then zeros."""
+    embedding = np.zeros(_EMBEDDING_DIMENSIONS)
+    embedding[: len(leading_values)] = leading_values
+    return embedding
+
+
+async def _let_storage_clock_advance(storage: SemanticStorage) -> None:
+    """Wait until the storage's clock gives a later time."""
+    # SQLite's CURRENT_TIMESTAMP has whole seconds.
+    has_whole_seconds = isinstance(storage, VectorStoreSemanticStorage)
+    await asyncio.sleep(1 if has_whole_seconds else 0.01)
 
 
 def _expr(spec: str | None) -> FilterExpr | None:
@@ -80,7 +96,7 @@ async def test_get_set_ids_starts_with(
         feature="likes",
         value="pizza",
         tag="food",
-        embedding=np.array([1.0] * 1536, dtype=float),
+        embedding=np.full(_EMBEDDING_DIMENSIONS, 1.0),
     )
     await semantic_storage.add_feature(
         set_id="user2",
@@ -88,7 +104,7 @@ async def test_get_set_ids_starts_with(
         feature="likes",
         value="sushi",
         tag="food",
-        embedding=np.array([0.0] * 1536, dtype=float),
+        embedding=np.full(_EMBEDDING_DIMENSIONS, 0.0),
     )
     await semantic_storage.add_feature(
         set_id="another",
@@ -96,7 +112,7 @@ async def test_get_set_ids_starts_with(
         feature="likes",
         value="burger",
         tag="food",
-        embedding=np.array([0.0] * 1536, dtype=float),
+        embedding=np.full(_EMBEDDING_DIMENSIONS, 0.0),
     )
 
     set_ids = sorted(await _collect(semantic_storage.get_set_ids_starts_with("user")))
@@ -121,7 +137,7 @@ async def test_get_set_ids_starts_with_with_cross_table(
         feature="likes",
         value="pizza",
         tag="food",
-        embedding=np.array([0.0] * 1536, dtype=float),
+        embedding=np.full(_EMBEDDING_DIMENSIONS, 0.0),
     )
 
     await semantic_storage.add_history_to_set(
@@ -145,9 +161,12 @@ async def test_get_set_ids_starts_with_with_cross_table(
 async def test_add_features_with_different_embedding_lengths(
     semantic_storage: SemanticStorage,
 ):
+    if isinstance(semantic_storage, VectorStoreSemanticStorage):
+        pytest.skip("A vector store has one number of dimensions")
+
     # Given two embeddings of different lengths
-    embed_a = np.array([0.1], dtype=float)
-    embed_b = np.array([1.0, 0.1], dtype=float)
+    embed_a = np.array([0.1])
+    embed_b = np.array([1.0, 0.1])
 
     # When we add them to the storage
     id_a = await semantic_storage.add_feature(
@@ -228,7 +247,7 @@ async def test_feature_value_comparison_filters(semantic_storage: SemanticStorag
             feature="rank",
             value=str(idx),
             tag="numeric",
-            embedding=np.array([float(idx)], dtype=float),
+            embedding=_embedding(float(idx)),
         )
         for idx in range(1, 4)
     ]
@@ -257,7 +276,7 @@ async def test_delete_feature(semantic_storage: SemanticStorage):
         feature="likes",
         value="pizza",
         tag="food",
-        embedding=np.array([1.0] * 1536, dtype=float),
+        embedding=np.full(_EMBEDDING_DIMENSIONS, 1.0),
     )
 
     # Given a storage with a single feature
@@ -337,7 +356,7 @@ async def test_get_feature_set_with_page_offset(
             feature="topic",
             value=f"value-{idx}",
             tag="facts",
-            embedding=np.array([float(idx), 1.0], dtype=float),
+            embedding=_embedding(float(idx), 1.0),
         )
         for idx in range(5)
     ]
@@ -382,10 +401,10 @@ async def test_get_feature_set_offset_without_limit_errors(
 
 @pytest_asyncio.fixture
 async def oposite_vector_features(semantic_storage: SemanticStorage):
-    embed_a = np.array([1.0], dtype=float)
+    embed_a = _embedding(1.0)
     value_a = "pizza"
 
-    embed_b = np.array([0.0], dtype=float)
+    embed_b = _embedding(0.0)
     value_b = "sushi"
 
     id_a = await semantic_storage.add_feature(
@@ -418,9 +437,6 @@ async def test_get_feature_set_basic_vector_search(
     semantic_storage: SemanticStorage,
     oposite_vector_features,
 ):
-    if isinstance(semantic_storage, Neo4jSemanticStorage):
-        pytest.skip("Neo4j aproximate kNN limitation")
-
     # Given a storage with fully distinct features
     embed_a, value_a = oposite_vector_features[0]
     _embed_b, value_b = oposite_vector_features[1]
@@ -466,70 +482,6 @@ async def test_get_feature_set_min_cos_vector_search(
     assert result_values == [value_a]
 
 
-@pytest.mark.asyncio
-async def test_set_embedding_length_fixed_per_set(
-    semantic_storage: SemanticStorage,
-):
-    if not isinstance(semantic_storage, Neo4jSemanticStorage):
-        pytest.skip("Neo4j-specific validation")
-
-    await semantic_storage.add_feature(
-        set_id="user",
-        category_name="default",
-        feature="likes",
-        value="pizza",
-        tag="food",
-        embedding=np.ones(2, dtype=float),
-    )
-
-    with pytest.raises(ValueError, match="Embedding"):
-        await semantic_storage.add_feature(
-            set_id="user",
-            category_name="default",
-            feature="likes",
-            value="sushi",
-            tag="food",
-            embedding=np.ones(3, dtype=float),
-        )
-
-
-@pytest.mark.asyncio
-async def test_update_feature_respects_set_embedding_length(
-    semantic_storage: SemanticStorage,
-):
-    if not isinstance(semantic_storage, Neo4jSemanticStorage):
-        pytest.skip("Neo4j-specific validation")
-
-    feature_id = await semantic_storage.add_feature(
-        set_id="user1",
-        category_name="default",
-        feature="likes",
-        value="pizza",
-        tag="food",
-        embedding=np.ones(2, dtype=float),
-    )
-    await semantic_storage.add_feature(
-        set_id="user2",
-        category_name="default",
-        feature="likes",
-        value="sushi",
-        tag="food",
-        embedding=np.ones(3, dtype=float),
-    )
-
-    with pytest.raises(ValueError, match="Embedding"):
-        await semantic_storage.update_feature(
-            feature_id,
-            set_id="user2",
-        )
-
-    with pytest.raises(ValueError, match="Embedding"):
-        await semantic_storage.update_feature(
-            feature_id,
-            embedding=np.ones(3, dtype=float),
-        )
-
-
 @pytest_asyncio.fixture
 async def feature_and_citations(
     semantic_storage: SemanticStorage,
@@ -564,7 +516,7 @@ async def feature_and_citations(
         feature="topic",
         value="ai",
         tag="facts",
-        embedding=np.array([1.0, 0.0]),
+        embedding=_embedding(1.0, 0.0),
     )
 
     yield feature_id, episode_ids
@@ -756,7 +708,7 @@ async def test_delete_history_set_handles_multiple_ids(
 
 @pytest.mark.asyncio
 async def test_complex_feature_lifecycle(semantic_storage: SemanticStorage):
-    embed = np.array([1.0] * 1536, dtype=float)
+    embed = np.full(_EMBEDDING_DIMENSIONS, 1.0)
 
     await semantic_storage.add_feature(
         set_id="user",
@@ -835,7 +787,7 @@ async def test_complex_feature_lifecycle(semantic_storage: SemanticStorage):
 
 @pytest.mark.asyncio
 async def test_filter_by_metadata_nullity(semantic_storage: SemanticStorage):
-    embed = np.array([1.0], dtype=float)
+    embed = _embedding(1.0)
     await semantic_storage.add_feature(
         set_id="user",
         category_name="default",
@@ -887,7 +839,7 @@ async def test_get_feature_set_unknown_filter_column_errors(
         feature="note",
         value="first",
         tag="misc",
-        embedding=np.array([1.0], dtype=float),
+        embedding=_embedding(1.0),
     )
 
     with pytest.raises(ValueError, match="Unknown filter field"):
@@ -907,7 +859,7 @@ async def test_delete_feature_set_unknown_filter_column_errors(
         feature="note",
         value="first",
         tag="misc",
-        embedding=np.array([1.0], dtype=float),
+        embedding=_embedding(1.0),
     )
 
     with pytest.raises(ValueError, match="Unknown filter field"):
@@ -938,7 +890,7 @@ async def test_complex_semantic_search_and_citations(
         feature="topic",
         value="ai",
         tag="facts",
-        embedding=np.array([1.0, 0.0]),
+        embedding=_embedding(1.0, 0.0),
     )
     await semantic_storage.add_citations(f_id, [history_id])
     await semantic_storage.add_feature(
@@ -947,7 +899,7 @@ async def test_complex_semantic_search_and_citations(
         feature="topic",
         value="music",
         tag="facts",
-        embedding=np.array([0.0, 1.0]),
+        embedding=_embedding(0.0, 1.0),
     )
 
     results = await _collect_feature_set(
@@ -955,7 +907,7 @@ async def test_complex_semantic_search_and_citations(
         filter_expr=_expr("set_id IN (user)"),
         page_size=10,
         vector_search_opts=SemanticStorage.VectorSearchOpts(
-            query_embedding=np.array([1.0, 0.0]),
+            query_embedding=_embedding(1.0, 0.0),
             min_distance=0.0,
         ),
         load_citations=True,
@@ -972,7 +924,7 @@ async def test_complex_semantic_search_and_citations(
         filter_expr=_expr("set_id IN (user)"),
         page_size=1,
         vector_search_opts=SemanticStorage.VectorSearchOpts(
-            query_embedding=np.array([1.0, 0.0]),
+            query_embedding=_embedding(1.0, 0.0),
             min_distance=0.5,
         ),
         # include_citations=False,
@@ -1137,9 +1089,9 @@ async def test_get_set_ids_with_older_than(
         history_id=early_history_id,
     )
 
-    await asyncio.sleep(0.01)
+    await _let_storage_clock_advance(semantic_storage)
     cutoff = datetime.now(UTC)
-    await asyncio.sleep(0.01)
+    await _let_storage_clock_advance(semantic_storage)
 
     recent_history_id = await _add_episode(episode_storage, content="recent")
     await semantic_storage.add_history_to_set(
@@ -1176,9 +1128,9 @@ async def test_get_set_ids_with_older_than_and_min_uningested(
         history_id=early_history_id,
     )
 
-    await asyncio.sleep(0.01)
+    await _let_storage_clock_advance(semantic_storage)
     cutoff = datetime.now(UTC)
-    await asyncio.sleep(0.01)
+    await _let_storage_clock_advance(semantic_storage)
 
     busy_history_ids = [
         await _add_episode(episode_storage, content=f"busy-{idx}") for idx in range(2)
@@ -1317,7 +1269,7 @@ async def test_purge_ingested_rows_empty_list(
 async def test_filter_features_by_created_at_date(
     semantic_storage: SemanticStorage,
 ):
-    embed = np.array([1.0], dtype=float)
+    embed = _embedding(1.0)
 
     # Add features at different times
     await semantic_storage.add_feature(
@@ -1329,9 +1281,9 @@ async def test_filter_features_by_created_at_date(
         embedding=embed,
     )
 
-    await asyncio.sleep(0.01)
+    await _let_storage_clock_advance(semantic_storage)
     cutoff = datetime.now(UTC)
-    await asyncio.sleep(0.01)
+    await _let_storage_clock_advance(semantic_storage)
 
     await semantic_storage.add_feature(
         set_id="user",
@@ -1363,7 +1315,7 @@ async def test_filter_features_by_created_at_date(
 async def test_filter_features_by_created_at_with_other_filters(
     semantic_storage: SemanticStorage,
 ):
-    embed = np.array([1.0], dtype=float)
+    embed = _embedding(1.0)
 
     # Add features with different tags at different times
     await semantic_storage.add_feature(
@@ -1384,9 +1336,9 @@ async def test_filter_features_by_created_at_with_other_filters(
         embedding=embed,
     )
 
-    await asyncio.sleep(0.01)
+    await _let_storage_clock_advance(semantic_storage)
     cutoff = datetime.now(UTC)
-    await asyncio.sleep(0.01)
+    await _let_storage_clock_advance(semantic_storage)
 
     await semantic_storage.add_feature(
         set_id="user1",
@@ -1429,7 +1381,7 @@ async def test_filter_features_by_created_at_with_other_filters(
 async def test_filter_features_by_created_at_range(
     semantic_storage: SemanticStorage,
 ):
-    embed = np.array([1.0], dtype=float)
+    embed = _embedding(1.0)
 
     # Add features at three different times
     await semantic_storage.add_feature(
@@ -1441,9 +1393,9 @@ async def test_filter_features_by_created_at_range(
         embedding=embed,
     )
 
-    await asyncio.sleep(0.01)
+    await _let_storage_clock_advance(semantic_storage)
     start_time = datetime.now(UTC)
-    await asyncio.sleep(0.01)
+    await _let_storage_clock_advance(semantic_storage)
 
     await semantic_storage.add_feature(
         set_id="user",
@@ -1454,9 +1406,9 @@ async def test_filter_features_by_created_at_range(
         embedding=embed,
     )
 
-    await asyncio.sleep(0.01)
+    await _let_storage_clock_advance(semantic_storage)
     end_time = datetime.now(UTC)
-    await asyncio.sleep(0.01)
+    await _let_storage_clock_advance(semantic_storage)
 
     await semantic_storage.add_feature(
         set_id="user",
@@ -1489,7 +1441,7 @@ async def test_add_feature_with_null_bytes_does_not_crash(
         feature="cultural\x00focus",
         value="D\x00a de Los Muertos",
         tag="Ins\x00ights",
-        embedding=np.array([1.0] * 1536, dtype=float),
+        embedding=np.full(_EMBEDDING_DIMENSIONS, 1.0),
     )
 
     stored = await semantic_storage.get_feature(feature_id)
@@ -1505,7 +1457,7 @@ async def test_filter_equality(semantic_storage: SemanticStorage):
             feature="rank",
             value=str(idx),
             tag="numeric",
-            embedding=np.array([float(idx)], dtype=float),
+            embedding=_embedding(float(idx)),
         )
         for idx in range(1, 4)
     ]
@@ -1530,7 +1482,7 @@ async def test_filter_not_equal(semantic_storage: SemanticStorage):
             feature="rank",
             value=str(idx),
             tag="numeric",
-            embedding=np.array([float(idx)], dtype=float),
+            embedding=_embedding(float(idx)),
         )
         for idx in range(1, 4)
     ]
@@ -1554,7 +1506,7 @@ async def test_filter_greater_equal(semantic_storage: SemanticStorage):
             feature="rank",
             value=str(idx),
             tag="numeric",
-            embedding=np.array([float(idx)], dtype=float),
+            embedding=_embedding(float(idx)),
         )
         for idx in range(1, 4)
     ]
@@ -1579,7 +1531,7 @@ async def test_filter_or(semantic_storage: SemanticStorage):
             feature="note",
             value=f"val-{set_id}",
             tag="misc",
-            embedding=np.array([1.0], dtype=float),
+            embedding=_embedding(1.0),
         )
         feature_ids.append(fid)
 
@@ -1602,7 +1554,7 @@ async def test_filter_not(semantic_storage: SemanticStorage):
             feature="rank",
             value=str(idx),
             tag="numeric",
-            embedding=np.array([float(idx)], dtype=float),
+            embedding=_embedding(float(idx)),
         )
         for idx in range(1, 4)
     ]

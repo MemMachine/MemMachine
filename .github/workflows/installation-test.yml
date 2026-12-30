@@ -191,13 +191,11 @@ jobs:
         shell: bash
         run: |
           # Inputs (in order of wizard prompts):
-          #   y     → install Neo4j locally
           #   (blank) → accept default vector store (sqlite_vector_store, since
           #             qdrant-client extra is not installed in this CI job)
           #   Ollama, qwen3:0.6b, (blank api key), base url, embedder model,
           #   embedder dims, host, port → standard LM / embedder / server config
           memmachine-configure << EOF
-          y
 
           Ollama
           qwen3:0.6b
@@ -208,26 +206,6 @@ jobs:
           localhost
           8080
           EOF
-
-      - name: Wait for Neo4j to be ready
-        shell: bash
-        run: |
-          set -eo pipefail
-          echo "Checking Neo4j HTTP port on localhost:7474..."
-
-          # Wait up to 120 seconds
-          count=0
-          until curl -sf http://localhost:7474/ > /dev/null || [ $count -eq 24 ]; do
-            echo "Waiting for Neo4j service ($((count * 5))/120s)..."
-            sleep 5
-            count=$((count + 1))
-          done
-
-          if [ $count -eq 24 ]; then
-            echo "Neo4j failed to start within 120 seconds"
-            exit 1
-          fi
-          echo "Neo4j is ready!"
 
       - name: Prepare the configured stores
         shell: bash

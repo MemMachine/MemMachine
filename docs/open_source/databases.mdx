@@ -100,16 +100,13 @@ This structure makes relationships a first-class citizen, meaning they're stored
 
 
 
-### How MemMachine Uses Neo4j
+### Data stored in Neo4j or NebulaGraph
 
-Semantic memory can store its features in Neo4j: set `semantic_memory.database`
-to a Neo4j database defined under `resources.databases`. Long-term memory does
-not use Neo4j.
-
-Upgrading does not carry over long-term memory that an earlier release stored
-in Neo4j or NebulaGraph. That data stays in the graph database: no search reads
-it and no purge reaches it, not even after its project is deleted. Delete it
-from the graph database, before or after upgrading, to free its space.
+MemMachine does not store memories in Neo4j or NebulaGraph. Upgrading does not
+carry over the long-term or semantic memory that an earlier release stored
+there: no search reads it and nothing deletes it, not even deleting its
+project. Delete it from the graph database, before or after upgrading, to free
+its space.
 
 ## PostgreSQL
 
