@@ -19,11 +19,12 @@ class PartitionManager:
     """
     The partitions of one partition namespace, in every store that holds them.
 
-    The registry names the namespace's partitions and mints their UUIDs, and
-    every store holds a partition's records under its UUID. Each step of a
-    partition's lifecycle runs on every store at once: every store finishes,
-    each error is logged, and the first failing store's error is raised, so
-    the stores that answer keep their progress while another is down.
+    The registry registers the namespace's partitions under the names their
+    owner chooses and mints their UUIDs, and every store holds a partition's
+    records under its UUID. Each step of a partition's lifecycle runs on every
+    store at once, and the manager waits for every store, so the stores that
+    succeed keep their progress while another is down. The manager logs each
+    error and raises the error of the failing store it was given first.
 
     Every partition manager of a namespace, in any process, must be given the
     same stores, since any of the managers may run the namespace's purge
@@ -269,7 +270,7 @@ async def _end_claim(end: Awaitable[None]) -> None:
 async def _on_every_store[T](
     step: str, partition_uuid: UUID, calls: Sequence[Awaitable[T]]
 ) -> list[T]:
-    """Run one step of a partition's lifecycle on every store at once; once every store has finished, log each error and raise the first."""
+    """Run one step of a partition's lifecycle on every store at once; once every store has finished, log each error and raise the first in the order of the calls."""
     values: list[T] = []
     errors: list[BaseException] = []
     for result in await asyncio.gather(*calls, return_exceptions=True):

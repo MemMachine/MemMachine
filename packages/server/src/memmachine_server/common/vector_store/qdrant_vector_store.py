@@ -142,9 +142,11 @@ class QdrantVectorStorePartition(VectorStorePartition):
         error raises at once.
         """
         try:
-            # Waiting for Qdrant to apply the write bounds its accepted but
-            # unapplied writes to those in flight, whose callers see the wait
-            # as latency, and reports a failure to apply.
+            # Waiting for Qdrant to apply the write makes it durable once it
+            # returns, since Qdrant syncs its write-ahead log before it
+            # applies a write whose caller waits. It also keeps accepted but
+            # unapplied writes from building up unseen, and reports a failure
+            # to apply.
             await self._client.upsert(
                 collection_name=self._vector_store_name,
                 points=points,
