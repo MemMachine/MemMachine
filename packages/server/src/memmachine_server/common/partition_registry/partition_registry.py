@@ -1,14 +1,18 @@
 """
-Abstract base classes for a partition registry, its reservations, registrations, and tombstone claims.
+Abstract base classes for a partition registry, its reservations, creation claims, registrations, and tombstone claims.
 
 A partition registry is the catalog of one partition namespace. A partition
 has a name, free for a later partition once the partition is deleted, and a
 UUID, which the registry mints for it alone. The registry records each
 partition's name, its UUID, and whether it is pending or live. Its calls are
-arbitrated across every process sharing it: a reservation mints a UUID no
+arbitrated across every process sharing it: a registration mints a UUID no
 registered or queued partition carries, a deletion makes the partition
-unreachable when it returns, and a tombstone claim holds a deleted
-partition's tombstone under a lease.
+unreachable when it returns, and a claim holds a pending partition's creation
+job, or a deleted partition's tombstone, under a lease.
+
+Registering a name makes a pending partition, which is a creation job until it
+is confirmed or deleted. A creation claim holds the job for one attempt, whose
+holder ends it with `confirm` or `fail`.
 
 A reservation holds a new partition's name until the reservation is
 confirmed or canceled. Resolving a name or a UUID returns a `Registration`,
@@ -130,6 +134,62 @@ class Reservation(ABC):
 
 
 @dataclass(frozen=True)
+class CreationClaim(ABC):
+    """
+    A creation round's claim on a pending partition's creation job, held under a lease.
+
+    Each claim is one attempt to create the partition in every store. Its
+    holder ends it with `confirm` once every store has created the partition,
+    or with `fail` and the error if the attempt raised. A claim never ended
+    keeps its attempt, and the job is claimable again once the claim's lease,
+    and then the backoff, have passed. So an attempt that outlasts its lease can
+    run beside a later one on the same partition.
+
+    Attributes:
+        partition_name (str):
+            The name the partition is registered under.
+        partition_uuid (UUID):
+            The partition's UUID.
+        lease_seconds (int):
+            How long the claim holds the job. An attempt should end within it.
+    """
+
+    partition_name: str
+    partition_uuid: UUID
+    lease_seconds: int
+
+    @abstractmethod
+    async def confirm(self) -> None:
+        """
+        Mark the partition live, now that every store has created it.
+
+        Succeeds under a claim whose lease has passed, and if another attempt
+        confirmed the partition already.
+
+        Raises:
+            PartitionDeletedError:
+                If the partition was deleted.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def fail(self, error: Exception) -> None:
+        """
+        Record that the attempt raised.
+
+        The job is claimable again after a backoff that grows with each
+        attempt, up to the registry's maximum backoff. Changes nothing if the
+        partition is no longer pending or a later attempt has begun. An
+        implementation may note the attempt on the error.
+
+        Args:
+            error (Exception):
+                What the attempt raised.
+        """
+        raise NotImplementedError
+
+
+@dataclass(frozen=True)
 class Registration(ABC):
     """
     A live partition's registration.
@@ -243,6 +303,73 @@ class PartitionRegistry(ABC):
     @abstractmethod
     async def startup(self) -> None:
         """Start the registry on the durable resources `prepare` created."""
+        raise NotImplementedError
+
+    async def register(self, partition_name: str) -> UUID:
+        """
+        Register a new pending partition under a name, as a creation job that is claimable at once.
+
+        The partition becomes live once a creation round has created it in
+        every store.
+
+        Args:
+            partition_name (str): The name of the partition.
+
+        Returns:
+            UUID: The new partition's UUID.
+
+        Raises:
+            ValueError:
+                If the partition name is invalid.
+            PartitionAlreadyExistsError:
+                If the name is taken, by a live or a pending partition.
+            PartitionCreateAttemptsExhaustedError:
+                If the registry gave up after repeated attempts to register
+                the free name failed.
+        """
+        validate_partition_name(partition_name)
+        return await self._register(partition_name)
+
+    @abstractmethod
+    async def _register(self, partition_name: str) -> UUID:
+        """
+        Register a new pending partition under a name, as a creation job that is claimable at once.
+
+        Called by `register` with a valid name, concurrently with any other
+        call on any process. The partition and its job are written atomically.
+        The partition name is arbitrated across processes, and the UUID is one
+        no registered or queued partition carries.
+
+        Args:
+            partition_name (str): The name of the partition.
+
+        Returns:
+            UUID: The new partition's UUID.
+
+        Raises:
+            PartitionAlreadyExistsError:
+                If the partition name is taken, by a live or a pending
+                partition.
+            PartitionCreateAttemptsExhaustedError:
+                If the registry gave up after repeated attempts to register
+                the free partition name failed.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def claim_creation(self) -> CreationClaim | None:
+        """
+        Claim the namespace's creation job that came due first.
+
+        A pending partition's job is due once it is registered, once its latest
+        claim's lease and then the backoff have passed, or once the backoff
+        after a failed attempt has passed. A partition pending under a
+        `Reservation` has no job. Safe to call from several processes at once.
+
+        Returns:
+            CreationClaim | None:
+                The claim, or None when no job is due.
+        """
         raise NotImplementedError
 
     async def reserve(self, partition_name: str) -> Reservation:

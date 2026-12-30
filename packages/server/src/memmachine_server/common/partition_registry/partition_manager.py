@@ -8,8 +8,12 @@ from uuid import UUID
 
 from memmachine_server.common.metrics_factory import OperationTracker
 
-from .data_types import ListedPartition, TombstoneClaimStaleError
-from .partition_registry import PartitionRegistry, Registration
+from .data_types import (
+    ListedPartition,
+    PartitionDeletedError,
+    TombstoneClaimStaleError,
+)
+from .partition_registry import CreationClaim, PartitionRegistry, Registration
 from .partitioned_store import PartitionedStore
 
 logger = logging.getLogger(__name__)
@@ -26,8 +30,9 @@ class PartitionManager:
     the stores that answer keep their progress while another is down.
 
     Every partition manager of a namespace, in any process, must be given the
-    same stores, since any of the managers may run the namespace's purge
-    rounds, and a round purges only the stores its manager was given.
+    same stores, since any of the managers may run the namespace's creation
+    rounds and purge rounds, and a round works only on the stores its manager
+    was given.
     Processes that share partitions must use the same namespace, since the
     same name in two namespaces is two separate partitions.
     """
@@ -43,6 +48,63 @@ class PartitionManager:
         self._partition_registry = partition_registry
         self._partitioned_stores = tuple(partitioned_stores)
         self._tracker = tracker
+
+    async def register_partition(self, partition_name: str) -> UUID:
+        """
+        Register a partition under a name, for creation rounds to create it in every store.
+
+        The partition is pending when this returns, and live once a creation
+        round of any process has created it. Its creation is attempted until it
+        succeeds or the partition is deleted. Calls no store.
+
+        Args:
+            partition_name (str): The name of the partition.
+
+        Returns:
+            UUID: The new partition's UUID.
+
+        Raises:
+            ValueError:
+                If the partition name is invalid.
+            PartitionAlreadyExistsError:
+                If the name is taken, by a live or a pending partition.
+            PartitionCreateAttemptsExhaustedError:
+                If the registry gave up after repeated attempts to register
+                the free name failed.
+        """
+        async with self._tracker("register_partition"):
+            return await self._partition_registry.register(partition_name)
+
+    async def run_creation_round(self) -> bool:
+        """
+        Run one creation round on the creation job that came due first.
+
+        The round claims the job, creates the partition in every store, and
+        marks it live. An attempt that raises, or whose stores take longer than
+        the claim's lease, fails the claim and raises. An attempt whose partition
+        was deleted meanwhile ends without an error, since purge rounds reclaim
+        what it created. A canceled round leaves its claim open: the job is
+        claimable again once the claim's lease, and then the backoff, have
+        passed.
+
+        Returns:
+            bool:
+                Whether a round ran: False when no creation job is due.
+        """
+        async with self._tracker("run_creation_round"):
+            claim = await self._partition_registry.claim_creation()
+            if claim is None:
+                return False
+            try:
+                # A store that never answers would otherwise hold up every
+                # other creation of this process.
+                async with asyncio.timeout(claim.lease_seconds):
+                    await self._create_in_every_store(claim.partition_uuid)
+                await _confirm_unless_deleted(claim)
+            except Exception as error:
+                await claim.fail(error)
+                raise
+            return True
 
     async def create_partition(self, partition_name: str) -> None:
         """
@@ -75,14 +137,7 @@ class PartitionManager:
         async with self._tracker("create_partition"):
             reservation = await self._partition_registry.reserve(partition_name)
             try:
-                await _on_every_store(
-                    "create",
-                    reservation.partition_uuid,
-                    [
-                        partitioned_store.create_partition(reservation.partition_uuid)
-                        for partitioned_store in self._partitioned_stores
-                    ],
-                )
+                await self._create_in_every_store(reservation.partition_uuid)
                 await reservation.confirm()
             except BaseException:
                 # The cancel logs an unexpected failure; the creation's error is
@@ -235,6 +290,16 @@ class PartitionManager:
             await _end_claim(claim.progress() if found_records else claim.complete())
             return True
 
+    async def _create_in_every_store(self, partition_uuid: UUID) -> None:
+        await _on_every_store(
+            "create",
+            partition_uuid,
+            [
+                partitioned_store.create_partition(partition_uuid)
+                for partitioned_store in self._partitioned_stores
+            ],
+        )
+
     async def _purge_partition(self, partition_uuid: UUID) -> bool:
         """Purge a deleted partition from every store and, once its purge is finished in every store, drop it from every store; return whether the purge needs another round."""
         found = await _on_every_store(
@@ -256,6 +321,14 @@ class PartitionManager:
             ],
         )
         return False
+
+
+async def _confirm_unless_deleted(claim: CreationClaim) -> None:
+    """Confirm a creation claim, logging that the partition was deleted meanwhile instead of raising."""
+    try:
+        await claim.confirm()
+    except PartitionDeletedError as deleted:
+        logger.info("%s while its creation was running", deleted)
 
 
 async def _end_claim(end: Awaitable[None]) -> None:

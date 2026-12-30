@@ -69,7 +69,34 @@ from memmachine_server.semantic_memory.storage.storage_base import SemanticStora
 
 logger = logging.getLogger(__name__)
 
+_PARTITION_REGISTRY_CREATION_PAUSE_SECONDS = 1.0
 _PARTITION_REGISTRY_PURGE_PAUSE_SECONDS = 1.0
+
+
+async def _run_creation_rounds_forever(
+    partition_manager: PartitionManager,
+    partition_namespace: str,
+) -> None:
+    """Run a partition namespace's creation rounds for as long as the task runs.
+
+    A round that created its partition is followed by the next at once, so
+    creations asked for together do not wait for one another's pause. The next
+    call follows a short pause when no job was due, or when the call raised; a
+    raise is logged. Other processes may run the same namespace's creation
+    rounds at the same time.
+
+    A module-level coroutine for the reason `_run_purge_rounds_forever` is.
+    """
+    while True:
+        try:
+            created = await partition_manager.run_creation_round()
+        except Exception:
+            logger.exception(
+                "Creation round of partition namespace %r failed", partition_namespace
+            )
+            created = False
+        if not created:
+            await asyncio.sleep(_PARTITION_REGISTRY_CREATION_PAUSE_SECONDS)
 
 
 async def _run_purge_rounds_forever(
@@ -126,9 +153,9 @@ class ResourceManagerImpl:
         self._semantic_manager: SemanticResourceManager | None = None
         self._segment_stores: dict[str, SegmentStore] = {}
         # The (database, partition namespace) pairs whose registry is started
-        # and purging.
+        # and whose rounds are running.
         self._started_partition_namespaces: set[tuple[str, str]] = set()
-        self._partition_registry_purge_tasks: list[asyncio.Task[None]] = []
+        self._partition_registry_round_tasks: list[asyncio.Task[None]] = []
 
         self._session_data_manager_lock = Lock()
         self._episodic_memory_manager_lock = Lock()
@@ -166,15 +193,15 @@ class ResourceManagerImpl:
 
     async def close(self) -> None:
         """Close resources and clean up state."""
-        purge_tasks = list(self._partition_registry_purge_tasks)
-        self._partition_registry_purge_tasks.clear()
+        round_tasks = list(self._partition_registry_round_tasks)
+        self._partition_registry_round_tasks.clear()
         self._started_partition_namespaces.clear()
         segment_stores = list(self._segment_stores.values())
         self._segment_stores.clear()
 
-        for purge_task in purge_tasks:
-            purge_task.cancel()
-        await asyncio.gather(*purge_tasks, return_exceptions=True)
+        for round_task in round_tasks:
+            round_task.cancel()
+        await asyncio.gather(*round_tasks, return_exceptions=True)
 
         tasks = []
         if self._semantic_manager is not None:
@@ -265,9 +292,11 @@ class ResourceManagerImpl:
         """Return a started registry of a partition namespace in a database.
 
         Each call builds a registry. The first call for a namespace in a
-        database starts its registry, and runs the namespace's purge rounds
-        over that call's `partitioned_stores` in the background until close(),
-        with the namespace as their metrics prefix.
+        database starts its registry, and runs the namespace's creation rounds
+        and purge rounds over that call's `partitioned_stores` in the background
+        until close(), with the namespace as their metrics prefix. Pending
+        partitions and tombstones that a stopped process left wait for that
+        call.
         """
         registry = await self.build_partition_registry(
             database,
@@ -280,21 +309,24 @@ class ResourceManagerImpl:
                 if key not in self._started_partition_namespaces:
                     await registry.startup()
                     self._started_partition_namespaces.add(key)
-                    self._partition_registry_purge_tasks.append(
-                        asyncio.create_task(
+                    partition_manager = PartitionManager(
+                        registry,
+                        partitioned_stores,
+                        tracker=OperationTracker(
+                            await ResourceManagerImpl.get_metrics_factory("prometheus"),
+                            prefix=partition_namespace,
+                        ),
+                    )
+                    # Two tasks, so a long purge holds up no creation.
+                    self._partition_registry_round_tasks.extend(
+                        asyncio.create_task(rounds)
+                        for rounds in (
+                            _run_creation_rounds_forever(
+                                partition_manager, partition_namespace
+                            ),
                             _run_purge_rounds_forever(
-                                PartitionManager(
-                                    registry,
-                                    partitioned_stores,
-                                    tracker=OperationTracker(
-                                        await ResourceManagerImpl.get_metrics_factory(
-                                            "prometheus"
-                                        ),
-                                        prefix=partition_namespace,
-                                    ),
-                                ),
-                                partition_namespace,
-                            )
+                                partition_manager, partition_namespace
+                            ),
                         )
                     )
         return registry
@@ -306,7 +338,7 @@ class ResourceManagerImpl:
         partition_namespace: str,
         tombstone_retention_seconds: int,
     ) -> PartitionRegistry:
-        """Build a registry of a partition namespace in a database, neither started nor running purge rounds."""
+        """Build a registry of a partition namespace in a database, neither started nor running its rounds."""
         return SQLAlchemyPartitionRegistry(
             SQLAlchemyPartitionRegistryParams(
                 engine=await self.get_sql_engine(database),

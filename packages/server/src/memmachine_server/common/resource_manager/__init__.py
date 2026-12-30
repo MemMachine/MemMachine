@@ -90,9 +90,9 @@ class CommonResourceManager(Protocol):
         Return a started registry of a partition namespace in a database.
 
         The first call for a namespace in a database starts its registry, and
-        runs the namespace's purge rounds over that call's `partitioned_stores`
-        in the background for as long as the resource manager is open, with the
-        namespace as their metrics prefix.
+        runs the namespace's creation rounds and purge rounds over that call's
+        `partitioned_stores` in the background for as long as the resource
+        manager is open, with the namespace as their metrics prefix.
         """
         raise NotImplementedError
 
@@ -103,7 +103,7 @@ class CommonResourceManager(Protocol):
         partition_namespace: str,
         tombstone_retention_seconds: int,
     ) -> PartitionRegistry:
-        """Build a registry of a partition namespace in a database, neither started nor running purge rounds."""
+        """Build a registry of a partition namespace in a database, neither started nor running its rounds."""
         raise NotImplementedError
 
     async def get_embedder(self, name: str) -> Embedder:

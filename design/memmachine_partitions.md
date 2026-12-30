@@ -156,6 +156,11 @@ they differ, it raises `SessionAlreadyExistsError`. The comparison covers the
 configuration only: the stored description is kept, whatever description the
 request has.
 
+MemMachine creates a partition within the request, and not [in the
+background](partition_registry.md#creation), because the session data store
+writes the request's description and configuration, which no other process has.
+The namespace therefore has no creation jobs.
+
 When a step of a creation raises, the partition manager cancels the reservation.
 Once the cancellation commits, the name is free, and the purge rounds delete
 what the stores created. When the cancellation fails, the failure is logged and

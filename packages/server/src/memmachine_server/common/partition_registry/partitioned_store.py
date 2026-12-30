@@ -12,10 +12,12 @@ class PartitionedStore(ABC):
     """
     A store whose records are divided into partitions, each identified by a UUID.
 
-    `create_partition` is called once for each partition; a call that raises
-    fails the partition's creation, and purging reclaims whatever the call
-    created. Once the partition is deleted, or its creation abandoned, and no
-    write to it can be in flight, `purge_partition` is called repeatedly, and
+    `create_partition` is called until every store of the partition has
+    succeeded in one attempt, so it is also called again on a store that
+    succeeded before. Once the partition is deleted, whether or not its creation
+    completed, and no write to it or creation of it can be in flight,
+    `purge_partition` is called repeatedly, reclaiming whatever the
+    `create_partition` calls and the writes left, and
     `drop_partition` once a `purge_partition` call reports the purge finished.
     Purges and drops may repeat in any order, and a purge or drop that raises
     is retried later. Each method is safe to repeat and to run on several
@@ -28,7 +30,12 @@ class PartitionedStore(ABC):
     @abstractmethod
     async def create_partition(self, partition_uuid: UUID) -> None:
         """
-        Create a partition's own storage.
+        Create whatever is missing of a partition's own storage.
+
+        A call changes nothing that exists already. It can run beside another
+        call for the partition, on this process or another, and can finish
+        after the partition is live and has records. A call that raises may
+        have created some of the storage, and a later call completes it.
 
         The UUID is one no other partition carries. A store whose partitions
         share all their storage has nothing to create.

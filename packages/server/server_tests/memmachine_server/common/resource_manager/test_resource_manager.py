@@ -271,12 +271,88 @@ async def test_purge_rounds_tick_and_survive_failures(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_get_partition_registry_starts_each_namespace_once_with_its_purge_rounds(
+async def test_creation_rounds_pause_only_when_no_job_was_due_or_a_round_failed(
+    monkeypatch,
+):
+    events: list[object] = []
+    finished = asyncio.Event()
+    outcomes = iter([True, True, ConnectionError("store down"), True, False])
+
+    async def scripted_round() -> bool:
+        outcome = next(outcomes, None)
+        if outcome is None:
+            finished.set()
+            await asyncio.Event().wait()
+        events.append(outcome if isinstance(outcome, bool) else "raised")
+        if isinstance(outcome, Exception):
+            raise outcome
+        return bool(outcome)
+
+    async def recorded_sleep(seconds: float) -> None:
+        events.append("pause")
+
+    partition_manager = _partition_manager()
+    partition_manager.run_creation_round.side_effect = scripted_round
+    monkeypatch.setattr(
+        resource_manager_module,
+        "asyncio",
+        MagicMock(wraps=asyncio, sleep=recorded_sleep),
+    )
+
+    task = asyncio.create_task(
+        resource_manager_module._run_creation_rounds_forever(partition_manager, "ns")
+    )
+    await asyncio.wait_for(finished.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert events == [True, True, "raised", "pause", True, False, "pause"]
+
+
+@pytest.mark.asyncio
+async def test_a_registered_partition_a_stopped_server_left_is_created_by_the_next(
     invalid_resource_manager, monkeypatch, tmp_path
 ):
-    """A namespace's first get starts its registry and runs its purge rounds
-    over the stores that get is given, later gets start nothing more, and
-    close() cancels the purges."""
+    engine = _sqlite_engine(tmp_path / "registry.db")
+    monkeypatch.setattr(
+        invalid_resource_manager, "get_sql_engine", AsyncMock(return_value=engine)
+    )
+    monkeypatch.setattr(
+        invalid_resource_manager._database_manager, "close", AsyncMock()
+    )
+    stopped = await invalid_resource_manager.build_partition_registry(
+        "db", partition_namespace="a", tombstone_retention_seconds=1
+    )
+    await stopped.prepare()
+    partition_uuid = await stopped.register("p")
+    store = create_autospec(PartitionedStore, instance=True)
+
+    registry = await invalid_resource_manager.get_partition_registry(
+        "db",
+        partition_namespace="a",
+        tombstone_retention_seconds=1,
+        partitioned_stores=[store],
+    )
+
+    for _ in range(1000):
+        if (await registry.list_partitions(limit=1))[0].live:
+            break
+        await asyncio.sleep(0.01)
+    else:
+        pytest.fail("The registered partition is still pending")
+    store.create_partition.assert_awaited_once_with(partition_uuid)
+    await invalid_resource_manager.close()
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_get_partition_registry_starts_each_namespace_once_with_its_rounds(
+    invalid_resource_manager, monkeypatch, tmp_path
+):
+    """A namespace's first get starts its registry and runs its creation
+    rounds and purge rounds over the stores that get is given, later gets start
+    nothing more, and close() cancels the rounds."""
     monkeypatch.setattr(
         resource_manager_module, "_PARTITION_REGISTRY_PURGE_PAUSE_SECONDS", 3600
     )
@@ -307,6 +383,17 @@ async def test_get_partition_registry_starts_each_namespace_once_with_its_purge_
     monkeypatch.setattr(
         resource_manager_module, "_run_purge_rounds_forever", recorded_sweeper
     )
+    creators: list[tuple[str, tuple[PartitionedStore, ...]]] = []
+
+    async def recorded_creator(
+        partition_manager: PartitionManager, partition_namespace: str
+    ) -> None:
+        creators.append((partition_namespace, partition_manager._partitioned_stores))
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(
+        resource_manager_module, "_run_creation_rounds_forever", recorded_creator
+    )
     store = create_autospec(PartitionedStore, instance=True)
     later_store = create_autospec(PartitionedStore, instance=True)
     other_store = create_autospec(PartitionedStore, instance=True)
@@ -336,10 +423,11 @@ async def test_get_partition_registry_starts_each_namespace_once_with_its_purge_
         assert isinstance(registry, SQLAlchemyPartitionRegistry)
         assert registry._partition_namespace == partition_namespace
     assert sweepers == [("a", (store,)), ("b", (other_store,))]
-    tasks = list(invalid_resource_manager._partition_registry_purge_tasks)
-    assert len(tasks) == 2
+    assert creators == sweepers
+    tasks = list(invalid_resource_manager._partition_registry_round_tasks)
+    assert len(tasks) == 4
 
-    # Bounded: close() waits for the purges it cancels.
+    # Bounded: close() waits for the rounds it cancels.
     await asyncio.wait_for(invalid_resource_manager.close(), 30)
 
     assert all(task.cancelled() for task in tasks)
@@ -578,7 +666,7 @@ def _sqlite_engine(path: Path) -> AsyncEngine:
 def _record_purge_rounds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> list[tuple[str, PartitionManager]]:
-    """Replace each purge task's purge rounds with a wait that never ends, and record the task's namespace and partition manager as the task is created."""
+    """Replace the background rounds with waits that never end, and record the namespace and partition manager of each purge task as it is created."""
     purge_rounds: list[tuple[str, PartitionManager]] = []
 
     async def wait_forever() -> None:
@@ -592,6 +680,11 @@ def _record_purge_rounds(
 
     monkeypatch.setattr(
         resource_manager_module, "_run_purge_rounds_forever", recorded_purge_rounds
+    )
+    monkeypatch.setattr(
+        resource_manager_module,
+        "_run_creation_rounds_forever",
+        lambda partition_manager, partition_namespace: wait_forever(),
     )
     return purge_rounds
 
@@ -610,7 +703,7 @@ async def test_purge_task_does_not_pin_the_manager(invalid_configure, monkeypatc
     task = asyncio.create_task(
         resource_manager_module._run_purge_rounds_forever(partition_manager, "ns")
     )
-    manager._partition_registry_purge_tasks.append(task)
+    manager._partition_registry_round_tasks.append(task)
     manager_ref = weakref.ref(manager)
     await asyncio.sleep(0)  # the loop makes its first call and parks in sleep
 
