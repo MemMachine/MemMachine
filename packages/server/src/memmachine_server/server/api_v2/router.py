@@ -76,6 +76,7 @@ from memmachine_server.common.configuration.episodic_config import (
 )
 from memmachine_server.common.errors import (
     ConfigurationError,
+    EpisodicMemoryDisabledError,
     InvalidArgumentError,
     ResourceNotFoundError,
     SessionAlreadyExistsError,
@@ -350,6 +351,8 @@ async def search_memories(
         return await search_target_memories(
             target_memories=target_memories, spec=spec, memmachine=memmachine
         )
+    except EpisodicMemoryDisabledError as e:
+        raise RestError(code=422, message=str(e)) from e
     except ValueError as e:
         raise RestError(code=422, message="invalid argument", ex=e) from e
     except PartitionPendingError as e:
