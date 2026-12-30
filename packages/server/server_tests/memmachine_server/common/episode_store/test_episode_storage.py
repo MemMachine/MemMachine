@@ -765,3 +765,19 @@ def _filter(spec: str) -> FilterExpr:
     expr = parse_filter(spec)
     assert expr is not None
     return expr
+
+
+@pytest.mark.asyncio
+async def test_large_episode_id_lists(sql_db_episode_storage: EpisodeStorage):
+    store = sql_db_episode_storage
+    first = await create_history_entry(store, content="first")
+    keep = await create_history_entry(store, content="keep")
+    last = await create_history_entry(store, content="last")
+    ids = [first, *(UUID(int=i) for i in range(32_767)), last, first]
+
+    fetched = await store.get_episodes(iter(ids))
+    assert sorted(ep.uid for ep in fetched) == sorted([first, last])
+
+    await store.delete_episodes(ids)
+    remaining = await store.get_episodes([first, keep, last])
+    assert [ep.uid for ep in remaining] == [keep]
