@@ -632,6 +632,15 @@ class SemanticService:
             if not valid_changing_embedder:
                 raise InvalidSetIdConfigurationError(set_id=set_id)
 
+            dimensions = self._semantic_storage.vector_dimensions
+            if embedder_name is not None and dimensions is not None:
+                embedder = await self._resource_manager.get_embedder(embedder_name)
+                if embedder.dimensions != dimensions:
+                    raise ValueError(
+                        f"Embedder {embedder_name!r} has {embedder.dimensions} dimensions; "
+                        f"the semantic store has {dimensions}"
+                    )
+
             # Reset any indexes that the set id may have referencing it.
             await self.delete_set_id(set_ids=[set_id])
 

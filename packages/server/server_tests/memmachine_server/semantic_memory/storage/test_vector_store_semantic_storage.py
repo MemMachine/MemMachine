@@ -5,7 +5,9 @@ from uuid import UUID, uuid4
 
 import numpy as np
 import pytest
+import pytest_asyncio
 from sqlalchemy import insert
+from sqlalchemy.exc import StatementError
 
 from memmachine_server.common.data_types import SimilarityMetric
 from memmachine_server.common.filter.filter_parser import parse_filter
@@ -503,3 +505,87 @@ async def test_deleting_more_features_than_sqlite_binds_removes_every_vector_rec
     finally:
         await storage.delete_all()
         await storage.cleanup()
+
+
+class TestSQLiteSemanticVectors:
+    @pytest_asyncio.fixture
+    async def semantic_storage(self, sqlalchemy_sqlite_engine):
+        from memmachine_server.common.vector_store.sqlite_vector_store import (
+            SQLiteVectorStore,
+            SQLiteVectorStoreParams,
+        )
+        from memmachine_server.common.vector_store.vector_search_engine.usearch_engine import (
+            USearchVectorSearchEngine,
+        )
+
+        store = SQLiteVectorStore(
+            SQLiteVectorStoreParams(
+                sqlalchemy_engine=sqlalchemy_sqlite_engine,
+                vector_store_name="semantic",
+                store_schema=VectorStoreSchema(
+                    vector_dimensions=2,
+                    similarity_metric=SimilarityMetric.COSINE,
+                    indexed_properties={},
+                ),
+                vector_search_engine_factory=lambda n, metric: (
+                    USearchVectorSearchEngine(
+                        num_dimensions=n, similarity_metric=metric
+                    )
+                ),
+            )
+        )
+        await store.prepare()
+        await store.startup()
+        try:
+            key = uuid4()
+            await store.create_partition(key)
+            storage = VectorStoreSemanticStorage(
+                sqlalchemy_sqlite_engine,
+                await store.get_partition(key),
+                vector_dimensions=store.store_schema.vector_dimensions,
+            )
+            await storage.prepare()
+            await storage.startup()
+            yield storage
+            await storage.cleanup()
+        finally:
+            await store.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_rejected_vector_leaves_no_feature(self, semantic_storage):
+        with pytest.raises(ValueError, match="3 dimensions"):
+            await semantic_storage.add_feature(
+                set_id="user",
+                category_name="food",
+                feature="fruit",
+                value="pear",
+                tag="likes",
+                embedding=np.ones(3),
+            )
+        assert [row async for row in semantic_storage.get_feature_set()] == []
+
+    @pytest.mark.asyncio
+    async def test_reject_incompatible_embedder(self, semantic_service):
+        with pytest.raises(ValueError, match=r"3 dimensions.*2"):
+            await semantic_service.set_set_id_config(set_id="user", embedder_name="3")
+        assert (
+            await semantic_service.get_set_id_config(set_id="user")
+        ).embedder_name is None
+        await semantic_service.set_set_id_config(set_id="user", embedder_name="2")
+
+    @pytest.mark.asyncio
+    async def test_failed_sql_insert_removes_vector(self, semantic_storage):
+        with pytest.raises(StatementError):
+            await semantic_storage.add_feature(
+                set_id="user",
+                category_name="food",
+                feature="fruit",
+                value="pear",
+                tag="likes",
+                embedding=np.ones(2),
+                metadata={"invalid_json": object()},
+            )
+        result = await semantic_storage._vector_partition.query(
+            query_vectors=[[1.0, 1.0]], limit=1
+        )
+        assert result[0].matches == []

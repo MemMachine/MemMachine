@@ -22,6 +22,7 @@ class SemanticStorage(ABC):
     """Base class for semantic storage backends."""
 
     backend_name: str | None = None
+    vector_dimensions: int | None = None
 
     @abstractmethod
     async def prepare(self) -> None:
