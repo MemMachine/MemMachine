@@ -4,18 +4,7 @@ import logging
 import traceback
 
 from fastapi.exceptions import HTTPException, RequestValidationError
-from memmachine_common.api.spec import InvalidNameError, RestErrorModel
-
-from memmachine_server.common.errors import (
-    InvalidArgumentError,
-    ResourceNotReadyError,
-    SessionAlreadyExistsError,
-    SessionNotFoundError,
-)
-from memmachine_server.common.partition_registry import (
-    PartitionCreateAttemptsExhaustedError,
-    PartitionPendingError,
-)
+from memmachine_common.api.spec import RestErrorModel
 
 logger = logging.getLogger(__name__)
 
@@ -41,37 +30,26 @@ class RestError(HTTPException):
         message: str,
         ex: Exception | None = None,
     ) -> None:
-        """Initialize RestError with structured error details."""
+        """
+        Initialize RestError with structured error details.
+
+        The traceback of `ex` is logged and left out of the details.
+        """
         self.payload: RestErrorModel | None = None
-        log_exc_info: Exception | None = None
+        self._ex = ex
         if ex is not None:
+            internal_error = str(ex)
             if isinstance(ex, RequestValidationError):
-                trace = ""
                 message = self.format_validation_error_message(ex)
-            elif self.is_known_error(ex):
-                trace = ""
-            elif isinstance(ex, ValueError) and code < 500:
-                # A ValueError answered with a 4xx is the caller's invalid
-                # argument: its message says what is wrong, and the server's
-                # stack adds nothing for the caller. The server's log keeps
-                # the stack, in case the ValueError came from a server bug.
-                trace = ""
-                log_exc_info = ex
-            else:
-                trace = "".join(
-                    traceback.format_exception(
-                        type(ex),
-                        ex,
-                        ex.__traceback__,
-                    )
-                ).strip()
+                # The exception's own text also gives the route's file and line.
+                internal_error = "\n".join(str(error) for error in ex.errors())
 
             self.payload = RestErrorModel(
                 code=code,
                 message=message,
                 exception=type(ex).__name__,
-                internal_error=str(ex),
-                trace=trace,
+                internal_error=internal_error,
+                trace="",
             )
 
         # Call HTTPException with structured detail
@@ -81,25 +59,19 @@ class RestError(HTTPException):
                 code,
                 message,
                 self.payload,
-                exc_info=log_exc_info,
+                exc_info=ex,
             )
             super().__init__(status_code=code, detail=self.payload.model_dump())
         else:
             logger.info("error handling request, code %d, message: %s", code, message)
             super().__init__(status_code=code, detail=message)
 
-    @staticmethod
-    def is_known_error(ex: Exception) -> bool:
-        known_errors = [
-            SessionAlreadyExistsError,
-            SessionNotFoundError,
-            InvalidNameError,
-            InvalidArgumentError,
-            ResourceNotReadyError,
-            PartitionPendingError,
-            PartitionCreateAttemptsExhaustedError,
-        ]
-        return any(isinstance(ex, err) for err in known_errors)
+    def include_traceback(self) -> None:
+        """Put the exception's traceback in the details, if there is an exception."""
+        if self.payload is None or self._ex is None:
+            return
+        self.payload.trace = "".join(traceback.format_exception(self._ex)).strip()
+        self.detail = self.payload.model_dump()
 
     @staticmethod
     def format_validation_error_message(exc: RequestValidationError) -> str:
