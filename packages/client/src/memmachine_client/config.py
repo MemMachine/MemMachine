@@ -275,8 +275,7 @@ class Config:
         self,
         embedder: str | None = None,
         reranker: str | None = None,
-        vector_graph_store: str | None = None,
-        backend: Literal["declarative", "event"] | None = None,
+        backend: Literal["event"] | None = None,
         vector_store: str | None = None,
         segment_store: str | None = None,
         enabled: bool | None = None,
@@ -292,13 +291,10 @@ class Config:
         Args:
             embedder: Name of the embedder to use for long-term memory
             reranker: Name of the reranker to use for long-term memory
-            vector_graph_store: Name of the vector graph store to use
-                (declarative backend only)
-            backend: Switch the long-term-memory backend. ``None`` keeps the
-                existing backend; ``"declarative"`` or ``"event"`` switches.
-            vector_store: VectorStore resource id (event backend only)
+            backend: Long-term memory backend. ``None`` (default) is the same
+                as ``"event"``.
+            vector_store: VectorStore resource id
             segment_store: SQL engine resource id backing the segment store
-                (event backend only)
             enabled: Whether long-term memory is enabled
             timeout: Request timeout in seconds (uses client default if not provided)
 
@@ -315,7 +311,6 @@ class Config:
             backend=backend,
             embedder=embedder,
             reranker=reranker,
-            vector_graph_store=vector_graph_store,
             vector_store=vector_store,
             segment_store=segment_store,
         )

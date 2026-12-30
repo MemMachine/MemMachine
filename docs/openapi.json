@@ -139,7 +139,7 @@
           "Configuration"
         ],
         "summary": "Update Episodic Memory Config",
-        "description": "Update episodic memory configuration.\n\n    This endpoint updates the episodic memory configuration at runtime,\n    including long-term memory settings.\n    Only the fields you supply are modified; omitted fields retain their\n    current values.\n\n    The configuration includes:\n    - long_term_memory: Long-term memory settings (embedder, reranker, vector_graph_store)\n    - long_term_memory_enabled: Whether long-term memory is enabled\n    - enabled: Whether episodic memory is enabled overall",
+        "description": "Update episodic memory configuration.\n\n    This endpoint updates the episodic memory configuration at runtime,\n    including long-term memory settings.\n    Only the fields you supply are modified; omitted fields retain their\n    current values.\n\n    The configuration includes:\n    - long_term_memory: Long-term memory settings (embedder, reranker, vector_store, segment_store)\n    - long_term_memory_enabled: Whether long-term memory is enabled\n    - enabled: Whether episodic memory is enabled overall",
         "operationId": "update_episodic_memory_config",
         "requestBody": {
           "content": {
@@ -181,7 +181,7 @@
           "Configuration"
         ],
         "summary": "Get Long Term Memory Config",
-        "description": "Get long-term memory configuration.\n\n    Returns the current long-term memory configuration including embedder,\n    reranker, vector graph store, and enabled status.",
+        "description": "Get long-term memory configuration.\n\n    Returns the current long-term memory configuration including embedder,\n    reranker, vector store, segment store, and enabled status.",
         "operationId": "get_long_term_memory_config_configuration",
         "responses": {
           "200": {
@@ -201,7 +201,7 @@
           "Configuration"
         ],
         "summary": "Update Long Term Memory Config",
-        "description": "Update long-term memory configuration.\n\n    This endpoint updates the long-term memory configuration at runtime.\n    Only the fields you supply are modified; omitted fields retain their\n    current values.\n\n    The configuration includes:\n    - embedder: The embedder resource to use for creating embeddings\n    - reranker: The reranker resource to use for search result reranking\n    - vector_graph_store: The database for storing long-term memories\n    - enabled: Whether long-term memory is enabled",
+        "description": "Update long-term memory configuration.\n\n    This endpoint updates the long-term memory configuration at runtime.\n    Only the fields you supply are modified; omitted fields retain their\n    current values.\n\n    The configuration includes:\n    - embedder: The embedder resource to use for creating embeddings\n    - reranker: The reranker resource to use for search result reranking\n    - vector_store: The vector store of event memory\n    - segment_store: The SQL engine resource backing event memory's segment store\n    - enabled: Whether long-term memory is enabled",
         "operationId": "update_long_term_memory_config",
         "requestBody": {
           "content": {
@@ -4085,17 +4085,14 @@
             "anyOf": [
               {
                 "type": "string",
-                "enum": [
-                  "declarative",
-                  "event"
-                ]
+                "const": "event"
               },
               {
                 "type": "null"
               }
             ],
             "title": "Backend",
-            "description": "Long-term memory backend. None means the writer predates the discriminator and is treated as 'declarative'."
+            "description": "Long-term memory backend. Null is the same as 'event'."
           },
           "embedder": {
             "anyOf": [
@@ -4121,18 +4118,6 @@
             "title": "Reranker",
             "description": "\n    ID of the reranker resource used for long-term memory search."
           },
-          "vector_graph_store": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Vector Graph Store",
-            "description": "\n    ID of the vector graph store (database) for storing long-term memories."
-          },
           "vector_store": {
             "anyOf": [
               {
@@ -4143,7 +4128,7 @@
               }
             ],
             "title": "Vector Store",
-            "description": "VectorStore resource id (event backend only)"
+            "description": "VectorStore resource id"
           },
           "segment_store": {
             "anyOf": [
@@ -4155,7 +4140,7 @@
               }
             ],
             "title": "Segment Store",
-            "description": "SQL engine resource id backing the segment store (event backend only)"
+            "description": "SQL engine resource id backing the segment store"
           },
           "enabled": {
             "type": "boolean",
@@ -4289,17 +4274,14 @@
             "anyOf": [
               {
                 "type": "string",
-                "enum": [
-                  "declarative",
-                  "event"
-                ]
+                "const": "event"
               },
               {
                 "type": "null"
               }
             ],
             "title": "Backend",
-            "description": "Long-term memory backend. New projects should set 'event'."
+            "description": "Long-term memory backend. Null is the same as 'event'."
           },
           "reranker": {
             "type": "string",
@@ -4314,23 +4296,17 @@
           "embedder": {
             "type": "string",
             "title": "Embedder",
-            "description": "\n    The name of the embedder model to use for this project.\n\n    - Must refer to an embedder model defined in the system configuration.\n    - If set to an empty string (default), the globally configured embedder will\n      be used.\n    - Applies to the declarative backend only: an event-backed project uses the\n      embedder the server configures for event memory.\n\n    Embedders generate vector embeddings for text to support semantic search and\n    similarity operations.\n    ",
+            "description": "\n    The name of the embedder model to use for this project.\n\n    - Accepted and ignored: every project uses the embedder the server\n      configures for event memory.\n\n    Embedders generate vector embeddings for text to support semantic search and\n    similarity operations.\n    ",
             "default": "",
             "examples": [
               "bge-base-en",
               "my-embedder"
             ]
-          },
-          "vector_graph_store": {
-            "type": "string",
-            "title": "Vector Graph Store",
-            "description": "VectorGraphStore resource id (declarative backend only)",
-            "default": ""
           }
         },
         "type": "object",
         "title": "ProjectConfig",
-        "description": "Project configuration model.\n\nIdentifies the long-term-memory backend and the resource ids it should\nbind to. If any string field is left empty (\"\"), the server falls back to\nits globally-configured defaults.\n\nBackend selection:\n- `backend=\"event\"` (default for new projects): uses the server's event\n  memory, its vector store, segment store, and embedder.\n- `backend=\"declarative\"`: uses VectorGraphStore. Requires\n  `vector_graph_store`.\n- Empty/null `backend`: server falls back to its parse-time default\n  (declarative, for backwards compatibility with pre-discriminator clients)."
+        "description": "Project configuration model.\n\nA project's long-term memory uses the server's event memory: its vector\nstore, segment store, and embedder. If `reranker` is left empty (\"\"), the\nserver falls back to its globally-configured default."
       },
       "ProjectResponse": {
         "properties": {
@@ -5137,17 +5113,14 @@
             "anyOf": [
               {
                 "type": "string",
-                "enum": [
-                  "declarative",
-                  "event"
-                ]
+                "const": "event"
               },
               {
                 "type": "null"
               }
             ],
             "title": "Backend",
-            "description": "Long-term memory backend. Omit/null to keep the existing backend; set 'declarative' or 'event' to switch."
+            "description": "Long-term memory backend. Null is the same as 'event'."
           },
           "embedder": {
             "anyOf": [
@@ -5173,18 +5146,6 @@
             "title": "Reranker",
             "description": "\n    The ID of the reranker resource to use for long-term memory search.\n    Must reference a reranker configured in the resources section."
           },
-          "vector_graph_store": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Vector Graph Store",
-            "description": "\n    The ID of the vector graph store (database) for storing long-term memories.\n    Must reference a database configured in the resources section."
-          },
           "vector_store": {
             "anyOf": [
               {
@@ -5195,7 +5156,7 @@
               }
             ],
             "title": "Vector Store",
-            "description": "VectorStore resource id (event backend only)"
+            "description": "VectorStore resource id"
           },
           "segment_store": {
             "anyOf": [
@@ -5207,7 +5168,7 @@
               }
             ],
             "title": "Segment Store",
-            "description": "SQL engine resource id backing the segment store (event backend only)"
+            "description": "SQL engine resource id backing the segment store"
           },
           "enabled": {
             "anyOf": [
@@ -5231,17 +5192,14 @@
             "anyOf": [
               {
                 "type": "string",
-                "enum": [
-                  "declarative",
-                  "event"
-                ]
+                "const": "event"
               },
               {
                 "type": "null"
               }
             ],
             "title": "Backend",
-            "description": "Long-term memory backend. Omit/null to keep the existing backend; set 'declarative' or 'event' to switch."
+            "description": "Long-term memory backend. Null is the same as 'event'."
           },
           "embedder": {
             "anyOf": [
@@ -5267,18 +5225,6 @@
             "title": "Reranker",
             "description": "\n    The ID of the reranker resource to use for long-term memory search.\n    Must reference a reranker configured in the resources section."
           },
-          "vector_graph_store": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Vector Graph Store",
-            "description": "\n    The ID of the vector graph store (database) for storing long-term memories.\n    Must reference a database configured in the resources section."
-          },
           "vector_store": {
             "anyOf": [
               {
@@ -5289,7 +5235,7 @@
               }
             ],
             "title": "Vector Store",
-            "description": "VectorStore resource id (event backend only)"
+            "description": "VectorStore resource id"
           },
           "segment_store": {
             "anyOf": [
@@ -5301,7 +5247,7 @@
               }
             ],
             "title": "Segment Store",
-            "description": "SQL engine resource id backing the segment store (event backend only)"
+            "description": "SQL engine resource id backing the segment store"
           }
         },
         "type": "object",

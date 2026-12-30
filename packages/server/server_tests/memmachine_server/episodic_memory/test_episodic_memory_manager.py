@@ -13,7 +13,7 @@ from memmachine_server.common.configuration import Configuration
 from memmachine_server.common.configuration.episodic_config import (
     EpisodicMemoryConf,
     EpisodicMemoryConfPartial,
-    EventLongTermMemoryConf,
+    LongTermMemoryConf,
     LongTermMemoryConfPartial,
 )
 from memmachine_server.common.data_types import SimilarityMetric
@@ -617,7 +617,7 @@ async def test_deleting_a_session_deletes_the_long_term_storage_its_configuratio
     storage may hold data whatever the flag says now.
     """
     session_key = "configured_session"
-    long_term_memory = EventLongTermMemoryConf(session_id=session_key)
+    long_term_memory = LongTermMemoryConf(session_id=session_key)
     await mock_session_storage.create_or_validate_session(
         session_key,
         {},
@@ -655,7 +655,7 @@ async def test_deleting_a_cached_idle_session_closes_it_and_deletes_its_long_ter
 ):
     """A cached idle instance is closed, and the long-term storage its stored configuration names is deleted."""
     session_key = "cached_session"
-    long_term_memory = EventLongTermMemoryConf(session_id=session_key)
+    long_term_memory = LongTermMemoryConf(session_id=session_key)
     mock_episodic_memory_cls.return_value = mock_episodic_memory_instance
     async with manager.create_episodic_memory(
         session_key,
@@ -713,7 +713,7 @@ async def test_deleting_an_event_session_creates_none_of_its_partitions(
         {},
         EpisodicMemoryConf(
             session_key=session_key,
-            long_term_memory=EventLongTermMemoryConf(session_id=session_key),
+            long_term_memory=LongTermMemoryConf(session_id=session_key),
         ),
         "",
         {},

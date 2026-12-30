@@ -13,35 +13,15 @@ cp sample_configs/env.dockercompose .env
 # Edit .env and add your OPENAI_API_KEY
 ```
 
-`COMPOSE_PROFILES` in `.env` selects the long-term memory backend, and with it
-which vector store container starts. Exactly one runs:
-
-| `COMPOSE_PROFILES` | Long-term memory backend | Store started |
-|---|---|---|
-| `event` (default) | event memory (`vector_store` + `segment_store`) | Qdrant |
-| `declarative` | declarative memory (`vector_graph_store`) | Neo4j |
-
-The choice must match `episodic_memory.long_term_memory` in `configuration.yml`.
-
 ### 2. Configure MemMachine
-`./memmachine-compose.sh` generates a `configuration.yml` wired for the selected
-backend, so with Option A below you can skip this step.
+`./memmachine-compose.sh` generates a `configuration.yml`, so with Option A below
+you can skip this step.
 
-To write it by hand for the default `event` backend, start from the compose-ready
-sample; it already uses the compose service names and reads secrets from `.env`:
+To write it by hand, start from the compose-ready sample; it already uses the
+compose service names and reads secrets from `.env`:
 ```bash
 cp sample_configs/configuration.event.yml configuration.yml
 ```
-
-For the `declarative` backend, start from `sample_configs/episodic_memory_config.cpu.sample`
-and update:
-- Replace `<YOUR_API_KEY>` with your OpenAI API key
-- Change database hosts from `localhost` to the service names `postgres` and `neo4j`
-- Under `profile_storage` (PostgreSQL), match `POSTGRES_*` in `.env`: set
-  `user` and `db_name` to `memmachine` (or your `POSTGRES_USER` and
-  `POSTGRES_DB`) and `password` to `$POSTGRES_PASSWORD`
-- Under the Neo4j store, set `user` to your `NEO4J_USER` (default `neo4j`) and
-  `password` to `$NEO4J_PASSWORD`
 
 `password`, `api_key` and the other secret settings read `$ENV_NAME` values;
 `user` and `db_name` don't, so write them out literally. The server sees only
@@ -61,7 +41,7 @@ This will:
 - ✅ Verify .env file and OpenAI API key
 - ✅ Check and create configuration.yml if needed
 - ✅ Validate configuration settings
-- ✅ Pull and start all services (PostgreSQL, Qdrant or Neo4j per `COMPOSE_PROFILES`, MemMachine)
+- ✅ Pull and start all services (PostgreSQL, Qdrant, MemMachine)
 - ✅ Wait for all services to be healthy
 - ✅ Display service URLs and connection info
 
@@ -74,8 +54,7 @@ docker-compose up -d
 Once started, you can access:
 
 - **MemMachine API**: http://localhost:8080
-- **Qdrant Dashboard** (`event`): http://localhost:6333/dashboard
-- **Neo4j Browser** (`declarative`): http://localhost:7474
+- **Qdrant Dashboard**: http://localhost:6333/dashboard
 - **Health Check**: http://localhost:8080/health
 - **Metrics**: http://localhost:8080/metrics
 
@@ -155,9 +134,8 @@ docker-compose down -v
 
 ## Services
 
-- **PostgreSQL** (port 5432): Episodes, sessions, and semantic memory with pgvector; also the segment store for the `event` backend
-- **Qdrant** (ports 6333 REST, 6334 gRPC; `event` profile): Vector store for event long-term memory
-- **Neo4j** (ports 7474, 7687; `declarative` profile): Vector graph store for declarative long-term memory
+- **PostgreSQL** (port 5432): Episodes, sessions, and semantic memory with pgvector; also the segment store and partition registry of long-term memory
+- **Qdrant** (ports 6333 REST, 6334 gRPC): Vector store for long-term memory
 - **MemMachine** (port 8080): Main API server (uses pre-built `memmachine/memmachine` image)
 
 ## Configuration
@@ -174,26 +152,25 @@ Key files:
 Make sure the database configuration details in `configuration.yml` match the database configuration details in `.env`
 
 Both files must have consistent:
-- Database hostnames (use service names: `postgres`, `qdrant`, `neo4j`)
-- Database ports (5432 for PostgreSQL, 6333/6334 for Qdrant, 7687 for Neo4j)
+- Database hostnames (use service names: `postgres`, `qdrant`)
+- Database ports (5432 for PostgreSQL, 6333/6334 for Qdrant)
 - Database credentials (usernames and passwords)
 - Database names
 
 **2. Configuration.yml Setup**
 The `configuration.yml` file contains MemMachine-specific settings:
 - **Model configuration**: OpenAI API settings for LLM and embeddings
-- **Storage configuration**: PostgreSQL plus Qdrant (`event`) or Neo4j (`declarative`) connection details
+- **Storage configuration**: PostgreSQL and Qdrant connection details
 - **Memory settings**: Session memory capacity and limits
 - **Reranker configuration**: Search and ranking algorithms
 
 **Key settings to update in configuration.yml:**
 - Replace `<YOUR_API_KEY>` with your OpenAI API key (appears in both Model and embedder sections)
-- For `declarative`, replace `<YOUR_PASSWORD_HERE>` with your Neo4j password
-- Set database hosts to the service names (`postgres`, `qdrant`, `neo4j`), not `localhost`; inside a container `localhost` is the container itself
+- Set database hosts to the service names (`postgres`, `qdrant`), not `localhost`; inside a container `localhost` is the container itself
 
 This ensures MemMachine can properly connect to the Docker services and use your OpenAI API key for embeddings and LLM operations.
 
 **3. Stores Use the Compose Services**
-Every store in `configuration.yml` must use the PostgreSQL, Qdrant, or Neo4j
+Every store in `configuration.yml` must use the PostgreSQL or Qdrant
 service. Compose prepares the stores in a container of its own before the
 server starts, so a SQLite store's file there is not the file the server opens.

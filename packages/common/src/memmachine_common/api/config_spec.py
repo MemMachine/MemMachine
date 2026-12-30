@@ -62,13 +62,10 @@ class LongTermMemoryConfigResponse(BaseModel):
     """Response model for long-term memory configuration."""
 
     backend: Annotated[
-        Literal["declarative", "event"] | None,
+        Literal["event"] | None,
         Field(
             default=None,
-            description=(
-                "Long-term memory backend. None means the writer predates the "
-                "discriminator and is treated as 'declarative'."
-            ),
+            description="Long-term memory backend. Null is the same as 'event'.",
         ),
     ]
     embedder: Annotated[
@@ -79,26 +76,18 @@ class LongTermMemoryConfigResponse(BaseModel):
         str | None,
         Field(default=None, description=SpecDoc.LTM_CONFIG_RERANKER),
     ]
-    # Declarative-backend only.
-    vector_graph_store: Annotated[
-        str | None,
-        Field(default=None, description=SpecDoc.LTM_CONFIG_VECTOR_GRAPH_STORE),
-    ]
-    # Event-backend only.
     vector_store: Annotated[
         str | None,
         Field(
             default=None,
-            description="VectorStore resource id (event backend only)",
+            description="VectorStore resource id",
         ),
     ]
     segment_store: Annotated[
         str | None,
         Field(
             default=None,
-            description=(
-                "SQL engine resource id backing the segment store (event backend only)"
-            ),
+            description="SQL engine resource id backing the segment store",
         ),
     ]
     enabled: Annotated[
@@ -385,13 +374,10 @@ class UpdateLongTermMemorySpec(BaseModel):
     """Partial update for long-term memory configuration."""
 
     backend: Annotated[
-        Literal["declarative", "event"] | None,
+        Literal["event"] | None,
         Field(
             default=None,
-            description=(
-                "Long-term memory backend. Omit/null to keep the existing "
-                "backend; set 'declarative' or 'event' to switch."
-            ),
+            description="Long-term memory backend. Null is the same as 'event'.",
         ),
     ]
     embedder: Annotated[
@@ -402,26 +388,18 @@ class UpdateLongTermMemorySpec(BaseModel):
         str | None,
         Field(default=None, description=SpecDoc.LTM_RERANKER),
     ]
-    # Declarative-backend only.
-    vector_graph_store: Annotated[
-        str | None,
-        Field(default=None, description=SpecDoc.LTM_VECTOR_GRAPH_STORE),
-    ]
-    # Event-backend only.
     vector_store: Annotated[
         str | None,
         Field(
             default=None,
-            description="VectorStore resource id (event backend only)",
+            description="VectorStore resource id",
         ),
     ]
     segment_store: Annotated[
         str | None,
         Field(
             default=None,
-            description=(
-                "SQL engine resource id backing the segment store (event backend only)"
-            ),
+            description="SQL engine resource id backing the segment store",
         ),
     ]
 

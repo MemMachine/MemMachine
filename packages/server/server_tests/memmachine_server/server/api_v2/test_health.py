@@ -734,27 +734,7 @@ async def test_a_listed_database_nothing_references_is_not_checked():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("backend", "checked", "unchecked_getter"),
-    [
-        (
-            "event",
-            {
-                ("db_postgres", StoreKind.SQL),
-                ("event_vector_store", StoreKind.QDRANT),
-            },
-            "async_get_neo4j_driver",
-        ),
-        (
-            "declarative",
-            {("db_postgres", StoreKind.SQL), ("db_neo4j", StoreKind.NEO4J)},
-            "async_get_qdrant_client",
-        ),
-    ],
-)
-async def test_the_helm_default_checks_only_the_stores_its_backend_uses(
-    backend, checked, unchecked_getter
-):
+async def test_the_helm_default_checks_only_the_stores_long_term_memory_uses():
     manager = DatabaseManager(
         DatabasesConf(
             relational_db_confs={
@@ -769,7 +749,7 @@ async def test_the_helm_default_checks_only_the_stores_its_backend_uses(
             qdrant_confs={"event_vector_store": QdrantConf(host="qdrant")},
         )
     )
-    configuration = helm_default_configuration(backend)
+    configuration = helm_default_configuration()
     checker = StoreHealthChecker(
         manager,
         required_database_ids=configuration.required_database_ids,
@@ -784,11 +764,14 @@ async def test_the_helm_default_checks_only_the_stores_its_backend_uses(
     with patch.multiple(manager, **getters):
         stores = await checker.check()
 
-    assert {(store.name, store.kind) for store in stores} == checked
+    assert {(store.name, store.kind) for store in stores} == {
+        ("db_postgres", StoreKind.SQL),
+        ("event_vector_store", StoreKind.QDRANT),
+    }
     # Every store the chart's default configuration names is one a default
     # request reaches.
     assert all(store.required for store in stores)
-    getters[unchecked_getter].assert_not_called()
+    getters["async_get_neo4j_driver"].assert_not_called()
 
 
 @pytest.mark.asyncio
