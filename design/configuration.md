@@ -17,6 +17,8 @@ that builds what the file lists, `memmachine-server prepare`, and how a user get
   a memory that the file doesn't list.
 - **Settings of a project or of a semantic set** are designed as if they don't exist. Step 3
   of the [order of work](#order-of-work) removes them before the new file arrives.
+- **Settings that v3 adds,** such as the properties to index, go in the section of their
+  memory.
 - **Starting and stopping ([#2124])** begins where this design ends (see [Where this
   design ends](#where-this-design-ends)).
 
@@ -24,9 +26,9 @@ that builds what the file lists, `memmachine-server prepare`, and how a user get
 
 References are to `main` at `3ce54b6b`.
 
-- **One object has three jobs.** It is what the user wrote, what the server worked out,
-  and what is saved to disk ([#2123]). So saving it writes real keys ([#1889]), drops
-  `null` and `[]` ([#2048]), undoes another process's change ([#1752]), and can point the
+- **One object has three jobs.** It is what the user wrote, what the server worked out, and
+  what is saved to disk ([#2123]). So saving it writes real keys ([#1889]), drops `null` and
+  `[]` ([#2048]), undoes another process's change ([#1752]), and keeps a change that points the
   server away from its data ([#1973]).
 - **Mistakes load.** A misspelled setting is ignored ([#2051]), ids are lowercased so a
   reference finds nothing ([#2047]), and an incomplete section fails at the first request
@@ -41,29 +43,30 @@ References are to `main` at `3ce54b6b`.
 
 ## Rules
 
-1. **The file is the only source of settings.** No environment variable changes a setting
-   or supplies one that is missing. The loader reads the environment only where the file
-   refers to it.
-2. **A reference has one form and works the same everywhere.** `${NAME}` is the value of
-   an environment variable, and `${file:PATH}` is the content of a file. A secret is
-   always one reference and nothing else.
+1. **The file is the only source of settings.** No environment variable changes a setting or
+   supplies one that is missing, in our code or in a library that we call. The loader reads the
+   environment only where the file refers to it.
+2. **A reference has one form and works the same everywhere.** `${NAME}` is the value of an
+   environment variable, and `${file:PATH}` is the content of a file. A secret is always one
+   reference and nothing else, or `null` where the service asks for none.
 3. **What is written is used exactly, or refused.** Only a setting that is left out gets
    its default. Nothing is guessed, borrowed from another section, or `auto`. Empty text
    is empty text, and `null` is `null`.
 4. **Everything is known and complete.** An unknown name, a name written twice, an
    undeclared id, and a missing setting each stop startup. There are no warnings.
-5. **What is listed runs, and what isn't listed doesn't exist.** This holds for memories
-   and for models. No setting switches our own behavior on or off. A true-or-false setting
-   states a fact about something outside the server, such as `https`.
-6. **Each setting is declared once,** with its default and limits, in one class in the
-   package of the component that uses it.
-7. **A setting has one value for the whole deployment.** The server saves it nowhere and
-   doesn't compare the file with an earlier one.
-8. **The file says which providers and models to use. The code decides how they fit
-   together.**
+5. **What is listed runs, and what isn't listed doesn't exist.** This holds for memories and
+   for models. There is no switch beside the list. A true-or-false setting states a fact about
+   something outside the server, such as `https`.
+6. **Each setting is declared once,** with its default and limits, in one class. It belongs to
+   the component that uses it, or to all that share it.
+7. **A setting has one value for the whole deployment.** No project and no set changes it. The
+   server saves it nowhere and doesn't compare the file with an earlier one.
+8. **The file says which providers and models to use. The code decides how they fit together.**
+   A setting is in the file only if its right value depends on the operator's machine,
+   providers, or data.
 
 No rule has an exception. [What the rules cost](#what-the-rules-cost) lists where one has a
-price, and the one library that a rule can't reach.
+price, and the two places that the server can't check.
 
 ## The file
 
@@ -112,7 +115,8 @@ memories:
       language_model: main
       reranker: hybrid
   semantic:
-    database: main          # PostgreSQL, so it keeps the vectors too
+    database: main
+    vector_store: null      # PostgreSQL keeps the vectors too
     embedder: small
     language_model: main
 ```
@@ -128,10 +132,10 @@ memories:
   deleting a project worked with sessions, episodes, segments, the registry, features, and set
   configuration each in a SQLite database of its own. A test keeps it so. Moving existing data
   isn't covered.
-- **`semantic.vector_store` can be left out while pgvector exists.** The vectors are then in
-  the semantic memory's database, which has to be PostgreSQL. With SQLite, leaving it out
-  is an error. Once [#1729] is fixed and pgvector is removed, the setting is required, and
-  nothing else in the file changes.
+- **`semantic.vector_store: null` keeps the vectors in the semantic memory's database,** with
+  pgvector, so that has to be PostgreSQL. It has to be written, since a forgotten store would
+  otherwise look like a decision. Once [#1729] is fixed and pgvector is removed, `null` isn't
+  accepted any more, and nothing else in the file changes.
 - **Names of settings are lowercase.** Ids keep their case, have letters, digits, `-`, and
   `_`, and have to match exactly.
 - **A relative path is relative to the file's directory,** for a SQLite database, an index,
@@ -140,48 +144,67 @@ memories:
 
 ### Settings
 
-**Bold** settings have no default. A credential never has one: leaving it out by mistake is
-an error, and `null` says that the service asks for none.
+**Bold** settings have to be written. The others show their default. "Or `null`" means that the
+setting accepts `null` as well, and so does one whose default is `null`. No setting accepts
+empty text. A credential never has a default: leaving it out by mistake is an error, and `null`
+says that the service asks for none. `server`, `databases`, and `memories` are required
+sections.
 
 | Section | Provider | Settings |
 |---|---|---|
-| `server` | | **`database`**, `host`, `port`, `metrics_port`, `tombstone_retention_seconds` |
-| `logging` | | `level`, `format`, `path` (`null`: no file) |
-| `databases` | `postgres` | **`host`**, **`user`**, **`password`**, **`database`**, `port`, `ssl_mode`, `pool_size`, `max_overflow`, `pool_timeout_seconds`, `pool_recycle_seconds`, `command_timeout_seconds`, `connect_timeout_seconds` |
+| `server` | | **`database`**, `host: localhost`, `port: 8080`, `metrics_port: null`, `tombstone_retention_seconds: 86400` |
+| `logging` | | `level: info`, `format` (today's), `path: null` |
+| `databases` | `postgres` | **`host`**, `port: 5432`, **`user`**, **`password`** or `null`, **`database`**, `ssl_mode: prefer`, `ssl_root_cert: null`, `pool_size: 5`, `max_overflow: 10`, `pool_timeout_seconds: 30`, `pool_recycle_seconds: null`, `command_timeout_seconds: 60` or `null`, `connect_timeout_seconds: 10` or `null` |
 | | `sqlite` | **`path`** |
-| `vector_stores` | `qdrant` | **`host`**, **`api_key`**, `port`, `grpc_port`, `protocol`, `https`, `pool_size`, `request_timeout_seconds` |
-| | `milvus` | **`uri`**, **`token`**, `database`, `request_timeout_seconds`, `max_varchar_length`, `purge_batch_size` |
-| | `sqlite` | **`path`**, `engine`, `index_directory` |
+| `vector_stores` | `qdrant` | **`host`**, **`api_key`** or `null`, `port: 6333`, `grpc_port: 6334`, `protocol: rest`, `https: false`, `pool_size: null`, `request_timeout_seconds: 30` |
+| | `milvus` | **`uri`**, **`token`** or `null`, `database: default`, `request_timeout_seconds: 30`, `max_varchar_length: 65535`, `purge_batch_size: 10000` |
+| | `sqlite` | **`path`**, `engine: usearch`, `index_directory: null` |
 | | `sqlite-vec` | **`path`** |
-| `embedders` | `openai` | **`model`**, **`dimensions`**, **`api_key`**, `base_url`, `max_input_length`, `batch_size`, `max_retry_interval_seconds` |
-| | `amazon-bedrock` | **`region`**, **`model`**, **`dimensions`**, **`credentials`**, `similarity_metric`, and the last three above |
-| | `sentence-transformer` | **`model`**, **`dimensions`**, `max_input_length`, `batch_size` |
-| `language_models` | `openai-responses`, `openai-chat-completions` | **`model`**, **`api_key`**, `base_url`, `max_retry_interval_seconds` |
-| | `amazon-bedrock` | **`region`**, **`model`**, **`credentials`**, `inference_config`, `additional_model_request_fields`, `max_retry_interval_seconds` |
-| | `litellm` | **`model`**, **`api_key`**, `base_url`, `api_version`, `extra_kwargs`, `max_retry_interval_seconds` |
-| `rerankers` | `bm25` | `tokenizer`, `language`, `k1`, `b`, `epsilon` |
-| | `cohere` | **`model`**, **`api_key`**, `base_url`, `additional_body_parameters`, `query_template`, `document_template` |
-| | `amazon-bedrock` | **`region`**, **`model`**, **`credentials`**, `additional_model_request_fields` |
-| | `cross-encoder` | **`model`**, `max_input_length`, `extra_kwargs` |
+| `embedders` | `openai` | **`model`**, **`dimensions`**, **`api_key`** or `null`, `base_url` (the provider's address), `max_input_length: null`, `batch_size: null`, `max_retry_interval_seconds: 120` |
+| | `amazon-bedrock` | **`region`**, **`model`**, **`dimensions`**, **`credentials`**, `similarity_metric: cosine`, `max_input_length: null`, `batch_size: null`, `max_retry_interval_seconds: 120` |
+| | `sentence-transformer` | **`model`**, **`dimensions`**, `max_input_length: null`, `batch_size: null` |
+| `language_models` | `openai-responses`, `openai-chat-completions` | **`model`**, **`api_key`** or `null`, `base_url` (the provider's address), `max_retry_interval_seconds: 120` |
+| | `amazon-bedrock` | **`region`**, **`model`**, **`credentials`**, `inference_config: {}`, `additional_model_request_fields: {}`, `max_retry_interval_seconds: 120` |
+| | `litellm` | **`model`**, **`api_key`** or `null`, `base_url: null`, `api_version: null`, `extra_kwargs: {}`, `max_retry_interval_seconds: 120` |
+| `rerankers` | `bm25` | `tokenizer: default`, `language: english`, `k1: 1.5`, `b: 0.75`, `epsilon: 0.25` |
+| | `cohere` | **`model`**, **`api_key`** or `null`, `base_url` (the provider's address), `additional_body_parameters: {}`, `query_template: null`, `document_template: null` |
+| | `amazon-bedrock` | **`region`**, **`model`**, **`credentials`**, `additional_model_request_fields: {}` |
+| | `cross-encoder` | **`model`**, `max_input_length: null`, `extra_kwargs: {}` |
 | | `embedder` | **`embedder`** |
-| | `rrf-hybrid` | **`rerankers`**, `k` |
+| | `rrf-hybrid` | **`rerankers`**, `k: 60` |
 | | `identity` | |
-| `memories` | `episodic` | **`database`**, **`vector_store`**, **`embedder`**, `reranker`, `tombstone_retention_seconds`, `retrieval_agent` |
-| | `semantic` | **`database`**, **`embedder`**, **`language_model`**, `vector_store`, `categories`, `ingestion_trigger_messages`, `ingestion_trigger_age_seconds`, `max_features_per_update` |
+| `memories` | `episodic` | **`database`**, **`vector_store`**, **`embedder`**, `reranker: null`, `tombstone_retention_seconds: 86400`, `retrieval_agent` (left out: no agent) |
+| | `episodic.retrieval_agent` | **`language_model`**, **`reranker`** |
+| | `semantic` | **`database`**, **`vector_store`** or `null`, **`embedder`**, **`language_model`**, `categories`, `ingestion_trigger_messages: 5`, `ingestion_trigger_age_seconds: 300`, `max_features_per_update: 50` |
+| | `semantic.categories` | `organization: []`, `project: [profile_prompt]`, `user: []` |
 
 What changes besides names:
 
 - **Decided by the code from now on:** the segmenter and deriver, the three caches, the
-  similarity metric and vector length of semantic memory, `storage_backend`,
-  `metrics_factory_id`, `pool_pre_ping`, `save_threshold`, and the grace period for missing
-  episodes.
-- **`dimensions` is required for every embedder.** The length of the stored vectors
-  depends on it. Today the builder assumes 1536 for OpenAI, and asks AWS for the length
-  when it builds a Bedrock embedder. If a local model has another length, the server
-  doesn't start.
-- **`drop_params` for LiteLLM goes in `extra_kwargs`,** and `prefer_grpc` becomes
-  `protocol: grpc`. Both were switches.
-- **`ssl_mode` for PostgreSQL is new.** It can be set only through `PGSSLMODE` today.
+  similarity metric and vector length of semantic memory, `backend`, `storage_backend`,
+  `metrics_factory_id`, `pool_pre_ping`, `save_threshold`, the pool of a SQLite database,
+  `multi_hop_sub_limit`, and the grace period for missing episodes.
+- **A model has no default,** and neither has the address of the operator's own store. Today a
+  default decides which model the operator pays for, and `localhost` stands in for a forgotten
+  address.
+- **`dimensions` is required for every embedder.** The length of the stored vectors depends on
+  it, and `prepare` needs it. Today the builder assumes 1536 for OpenAI, and asks AWS for the
+  length when it builds a Bedrock embedder. If a local model has another length, the server
+  doesn't start. A wrong length for a provider's model shows at the first request.
+- **`server.database` is one database.** Today the projects and the episodes can be in two.
+- **`drop_params` for LiteLLM goes,** and the code always passes it. Our code sends `store`,
+  and without `drop_params` LiteLLM refuses that for Anthropic, Bedrock, Gemini, and Ollama.
+  `prefer_grpc` becomes `protocol: grpc`. Both were switches.
+- **LiteLLM gets its credentials from its entry.** Today it finds them in variables such as
+  `ANTHROPIC_API_KEY`. The key goes in `api_key`, and whatever else a provider needs, such as
+  AWS keys, in `extra_kwargs`. `null` passes no key. Ollama accepts that, and OpenAI and
+  Anthropic refuse it.
+- **`ssl_mode` and `ssl_root_cert` for PostgreSQL are new.** `verify-ca` and `verify-full` need
+  the certificate file. Without a setting for it, `asyncpg` would look in the home directory.
+- **`logging.path` is `null` by default,** so the log goes only to standard output. Today a
+  `MemMachine.log` appears wherever the server is started.
+- **`categories` replaces `prompt`.** Its three lists say which of our categories a set of each
+  kind has.
 
 ### References
 
@@ -198,7 +221,8 @@ What changes besides names:
 - **A reference gives text.** For a number or a true-or-false setting the text is read as
   one, and refused if it isn't one. It never gives `null`. In a map that we pass on to a
   provider it stays text.
-- **References are only in values.** A name or an id can't have one.
+- **References work in every value,** also in an id or a provider. A name, which is what is
+  left of the colon, can't have one.
 - **A secret is one reference.** The setting's class declares that it is a secret. One that
   is written in the file, or that has text around the reference, is refused, and the message
   names the setting and never shows a value. An address that contains a password is refused
@@ -227,7 +251,7 @@ credentials:
   source: keys
   access_key_id: ${AWS_ACCESS_KEY_ID}
   secret_access_key: ${AWS_SECRET_ACCESS_KEY}
-  session_token: ${AWS_SESSION_TOKEN}     # only for temporary keys
+  session_token: null                     # permanent keys have none
 ```
 
 ```yaml
@@ -235,10 +259,15 @@ credentials:
   source: default-chain                   # the AWS SDK finds them, such as a role
 ```
 
+`session_token` has to be written like every credential. If it is forgotten with temporary
+keys, AWS refuses every request.
+
 `default-chain` is the AWS SDK's own search, and it reads the environment. That can't be
 narrowed to "a role", because EKS and ECS announce a role through environment variables
 (`AWS_ROLE_ARN`, `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`). The file asks for this search by
-name, so rule 1 holds: the variables don't replace a missing setting.
+name, so rule 1 holds: it is the file that refers to these variables. An entry with `keys` uses
+nothing but its keys, also in a file where another entry asks for the search, and no entry
+takes its address from the environment.
 
 ### The retrieval agent
 
@@ -256,22 +285,28 @@ become arguments of those scripts.
 
 ## Loading
 
-`memmachine-server --config FILE` and `memmachine-server prepare --config FILE` run the
-same step. `--config` is required, also in the command of our image. `MEMORY_CONFIG` goes, and
-nothing searches for a file. The two MCP programs take `--config` too, and `MM_USER_ID`,
-`MM_PROJ_ID`, and `MM_ORG_ID` become arguments of theirs until [#2153] removes them. The server
-stops loading `.env` files, which it searches for today. Compose, systemd, and a shell each
-have their own way.
+`memmachine-server --config FILE` and `memmachine-server prepare --config FILE` run the same
+step. `--config` is required, also in the command of our image. `MEMORY_CONFIG` goes, and
+nothing searches for a file. The server stops loading `.env` files, which it searches for
+today. Compose, systemd, and a shell each have their own way.
+
+The three ways to start only the MCP server run the same step: `memmachine-server --stdio`,
+`memmachine-mcp-stdio`, and `memmachine-mcp-http`. `MM_USER_ID`, `MM_PROJ_ID`, and `MM_ORG_ID`
+become arguments of theirs. `memmachine-mcp-http` loses `--host` and `--port` and listens where
+`server` says, so whoever runs it beside the server gives it a file of its own.
 
 1. **Parse** the YAML, and refuse a name that is written twice.
 2. **Replace** the references.
-3. **Check** every setting against its class, and every id against the section that it has to
-   be in.
-4. **Freeze** the result.
+3. **Check** every setting against its class, every id against the section that it has to be
+   in, and that the extra of each listed provider is installed. Two checks compare sections:
+   `semantic.vector_store: null` needs PostgreSQL, and `episodic.tombstone_retention_seconds`
+   has to be longer than a write to its vector store can take. `main` has the second one too.
+4. **Freeze** the result, and [clear the environment](#libraries-that-read-the-environment).
 
 Each step adds what it finds to one report, and the server stops at the end if there is
-anything in it. The report goes to standard error, since the log isn't set up yet. A prototype
-of this step gave this one for a file with nine mistakes:
+anything in it. Only a file that isn't valid YAML has a report with one error, since nothing
+after it can be read. The report goes to standard error, since the log isn't set up yet. A
+prototype of this step gave this one for a file with nine mistakes:
 
 ```text
 bad.yml has 9 errors:
@@ -283,7 +318,7 @@ bad.yml has 9 errors:
   line 17: memories.episodic.embedder: "small" is not declared under embedders, but "Small" is
   line 18: memories.episodic.rerankr: unknown setting. Did you mean "reranker"?
   line 19: memories.semantic.language_model: "main" is not declared under language_models
-  line 19: memories.semantic.vector_store: missing. Only PostgreSQL can keep the vectors itself, and the database "main" is SQLite
+  line 19: memories.semantic.vector_store: null means that the database keeps the vectors. Only PostgreSQL can, and "main" is SQLite
 ```
 
 **The YAML is read by version 1.2's rules.** PyYAML follows version 1.1, which changes what is
@@ -291,22 +326,65 @@ written: `0123` becomes 83, `12:30` becomes 750, and `on` becomes `true`. A few 
 loader replace its rules for plain values, without a new dependency.
 
 **Types are strict.** `"1536"` in quotes is text and isn't accepted for a number, and `4.1`
-isn't accepted for text. `null` and empty text are accepted only where the setting allows
-them. A map that we pass on to a provider, such as `extra_kwargs`, is one setting. Its contents
-are the provider's to check, and no message shows them.
+isn't accepted for text.
+
+**A map that we pass on to a provider,** such as `extra_kwargs`, is one setting. Its contents
+are the provider's to check, and no message shows them. Only a name that the server sends
+itself, such as `model`, is refused there, as `main` does for Cohere and the cross-encoder.
 
 ### Libraries that read the environment
 
-Removing our own reads isn't enough for rule 1. The libraries that we call fill in what we
-leave out. With no `base_url` in the file, the OpenAI SDK uses the address in
-`OPENAI_BASE_URL`. `asyncpg` does the same with `PGPASSWORD` and `PGSSLMODE`.
+Removing our own reads isn't enough for rule 1, since the libraries that we call read the
+environment too. Passing them every value isn't enough either. With values from the file and
+other ones in the environment, this happened:
 
-So each builder passes a value for everything that its library would look up, and `base_url`
-has the provider's real address as its default. A test builds every provider with those
-variables set to wrong values, and checks that none is used.
+- **OpenAI** adds the headers in `OPENAI_CUSTOM_HEADERS` to every request, even in place of its
+  own. No argument turns that off.
+- **Bedrock** prefers `AWS_BEARER_TOKEN_BEDROCK` to the keys, and takes its address from
+  `AWS_ENDPOINT_URL`.
+- **LiteLLM** looks up hundreds of names for its many providers.
 
-Settings of the machine and not of MemMachine, such as `HTTPS_PROXY`, `SSL_CERT_FILE`, and
-the directory of downloaded models, stay with the libraries. The file has no setting for them.
+So the loader removes the environment from the server's own process, after the references are
+replaced and before any of these libraries is imported. A variable stays only if it describes
+the machine and not MemMachine:
+
+| Stays | Such as |
+|---|---|
+| Where things are | `PATH`, `HOME`, `TMPDIR`, `LD_LIBRARY_PATH`, `PYTHON*` |
+| Language and time | `LANG`, `LC_*`, `TZ` |
+| The network | `HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` |
+| Hardware | `CUDA_*`, `NVIDIA_*`, `OMP_*` |
+| Downloaded models | `HF_HOME`, `NLTK_DATA` |
+| Only if an entry says `default-chain` | `AWS_*` |
+
+The file has no setting for any of these, and the reference lists all of them. `HF_TOKEN`
+doesn't stay, because it is a credential. A model that needs one is downloaded before the
+server starts.
+
+- **One list instead of one fix for each library.** A library can start to read another
+  variable in any release, and nobody would notice. If the list lacks a variable that a machine
+  needs, something stops working, which is noticed.
+- **`.env` files are the same problem.** `litellm`, `pymilvus`, and FastMCP each look for one
+  by themselves. The loader turns that off with the switches that `python-dotenv` and FastMCP
+  have.
+- **A test** builds every provider with wrong values in the environment and in a `.env` file,
+  and checks that none is used.
+
+We tried this with OpenAI, Bedrock, LiteLLM, `asyncpg`, `pymilvus`, FastMCP, and Uvicorn, and
+none used a value from the environment. The server also ran this way, on SQLite, with 18 of 104
+variables left.
+
+### Changing a setting or a key
+
+The server keeps what it read at the start until it stops. To change a setting, change the file
+and restart the server. To change a key, change it where the reference points and restart the
+server. The file stays the same, and `prepare` isn't needed.
+
+- **Compose:** change `.env` and run `docker compose up -d`. `docker compose restart` keeps the
+  old value.
+- **Kubernetes:** change the Secret and restart the pods.
+- **Several replicas** restart one by one. The old key is turned off after the last one.
+- **A role that `default-chain` finds** needs no restart, since the AWS SDK renews its keys.
 
 ## From settings to objects
 
@@ -314,16 +392,19 @@ the directory of downloaded models, stay with the libraries. The file has no set
   own,** such as a client, an engine, or an embedder. A settings class never holds a live
   object, so all of it can be checked while the file loads. RRF's `k` can't be checked then
   today, because its `Params` also holds the rerankers.
-- **The settings class is in the component's package, in a module of its own.** Rule 6 says
-  "beside the component", but it can't be in the same module: those of Qdrant, Milvus,
-  Bedrock, Cohere, sentence-transformers, and sqlite-vec import a package that is installed
-  only with an extra. The loader has to know every class without any extra.
-- **One table maps each provider to its settings class and to the function that builds it.**
-  A provider is one row. If its extra isn't installed, building it says which one to install.
+- **The settings class is in the component's package, in a module of its own.** It can't be in
+  the component's module: those of Qdrant, Milvus, Cohere, sentence-transformers, sqlite-vec,
+  and the Bedrock embedder import a package that is installed only with an extra. The loader
+  has to know every class without any extra. The class for `credentials` is one for the three
+  Bedrock components.
+- **One table maps each provider to its settings class, its extra, and the function that builds
+  it.** A provider is one row.
 - **One function builds everything the file lists.** It goes through the kinds in a fixed
-  order: databases, vector stores, embedders, language models, rerankers, memories. A
-  section can only refer to one that comes before it, so nothing is sorted and nothing is
+  order: databases, vector stores, embedders, language models, rerankers, the server's own
+  records, memories. Each needs only what comes before it, so nothing is sorted and nothing is
   looked up by name afterward. It also makes the metrics factory and passes it on ([#1709]).
+- **A builder gives its library what it insists on.** With `api_key: null`, the OpenAI SDK
+  still wants a text, so the builder passes a placeholder, as today.
 - **No code copies fields between models, and builders have no defaults.** The `*Conf` and
   `*Partial` classes, `merge_partial_configs`, `ResourceManagerImpl`, and its managers go.
 
@@ -331,29 +412,39 @@ the directory of downloaded models, stay with the libraries. The file has no set
 
 | Here | In [#2124] |
 |---|---|
-| Reading, checking, and freezing the settings | Connecting to the stores, and checking that they are prepared |
+| Reading, checking, and freezing the settings | Connecting to the stores, and checking that they are prepared ([#2073]) |
 | The settings classes, and what a constructor takes | Background work, such as purge rounds ([#1836]) |
 | One function that builds everything the file lists, instead of getters that build on first use | The order of starting and closing, and closing the clients that nothing closes today |
 | | Whether startup calls a model's provider, and what the server does while something is down |
 
 A listed embedder is therefore *built* at startup by this design: its extra is installed, its
-settings are valid, and a local model is loaded. Our advice to [#2124] for the call to the
-provider is to make one for each model, and to stop only if the provider refuses it, for
-example because of a wrong key. An outage isn't a mistake in the file, and `health_probes.md`
-already says that one must not restart servers.
+settings are valid, and a local model is loaded. Whether a provider accepts the key and the
+length can only be found by calling it. Our advice to [#2124] is to make one call for each
+model, and to stop only if the provider refuses it. An outage isn't a mistake in the file.
+`health_probes.md` says that an outage of a store must not restart servers, and the same reason
+holds for a provider.
 
 ## What a list of memories means
 
 **A request for a memory that isn't listed is an error.** Until [#2153] gives each memory its
 own path:
 
-- a request that names no memory types uses the listed ones;
-- one that names a memory that isn't listed answers 422, and says which are listed;
+- adding or searching without naming memory types uses the listed ones;
+- naming a memory that isn't listed answers 422, and says which are listed;
 - semantic memory's own routes answer 404 if it isn't listed.
 
-The Python client names both memories in every search, and the TypeScript client and the MCP
-tools do unless told otherwise. All of that would fail on a server that lists only one of them,
-so they stop naming memories by default in the same release.
+`memories: {}` lists none. Such a server only keeps messages.
+
+**Listing and deleting messages works whatever is listed.** `/memories/list` for `episodic` and
+`/memories/episodic/delete` are named after episodic memory, but they work on the messages,
+which are the server's own records. Deleting one also removes it from each listed memory. If
+these routes went with episodic memory, one message could be deleted only with its whole
+project.
+
+The Python client names both memories in every search, the MCP tools in every add and search,
+and the TypeScript client in both unless told otherwise. All of that would fail on a server
+that lists only one of them, so they stop naming memories by default in the same release. The
+MCP tool `delete_memory` skips a memory that isn't listed.
 
 **The server doesn't mention a memory that was taken off the list.** It does what it would do
 if that memory had never been listed. [#2153] says that the server reports at startup a
@@ -372,11 +463,15 @@ Each replica reads its own copy of the file when it starts. The deployment tool 
 replica the same copy and restarts them after a change. Servers don't share, compare, or pass
 on settings.
 
+**Not every change can reach the replicas one by one.** For one that names another store or
+embedder, all servers stop, `prepare` runs, and they start again, as `storage_preparation.md`
+says. Otherwise the old and the new replicas would write to different stores.
+
 **A server is one process.** `MEMMACHINE_WORKERS`, `PROMETHEUS_MULTIPROC_DIR`, and the code
 that combines the metrics of several processes go. Uvicorn starts a new worker when one dies,
 and that worker reads the file as it is by then, so one server could run on two different
-files. Preventing it needs a copy of the settings, with the secrets, that a parent hands to
-its workers. Separate replicas need neither.
+files. Preventing it needs a copy of the settings, with the secrets, that a parent hands to its
+workers. For replicas, the deployment tool already decides which copy each one gets.
 
 - **It costs the most on a single machine with Compose.** FastAPI advises [one process per
   container][fastapi] for a cluster, but names Compose on one server as a case for several
@@ -386,10 +481,13 @@ its workers. Separate replicas need neither.
   with 8 (`tools/sizing`). The same machine runs 8 replicas instead, with as many connections to
   PostgreSQL. The pull request that removes the workers measures this again, and changes the
   tool and its guide. Whoever runs several workers changes to replicas when they upgrade.
+- **Uvicorn reads `WEB_CONCURRENCY` by itself,** and `prometheus_client` reads
+  `PROMETHEUS_MULTIPROC_DIR`. So the same pull request passes `workers=1`, and removes the
+  second variable before the first metric is made.
 - **Replicas need PostgreSQL and Qdrant or Milvus.** A SQLite file belongs to one server.
-- **The Helm chart keeps one replica for now.** `prepare` may run only once and with no server
-  running, and the chart runs it in an init container, which runs for every replica. Changing
-  that belongs to [#2026].
+- **The Helm chart keeps one replica for now.** `prepare` has to run one at a time and with no
+  server running, and the chart runs it in an init container, which runs for every replica.
+  Changing that belongs to [#2026].
 
 ## Getting a file
 
@@ -398,41 +496,114 @@ The wizard, the samples, and the editing in the Compose script go, with everythi
 
 - **Three example files, one for each way to install:** `sample_configs/pip.yml`, on SQLite,
   `compose.yml`, and `helm.yml`. Each lists only what it uses, and a test loads each one.
-- **`memmachine-compose.sh` goes too.** Without the editing, what is left of its 1,068 lines
-  is copying two files and `docker compose up -d --wait`. The guide has those three commands,
-  and they also work on Windows.
-- **The image no longer sets `HOST`,** and `docker-compose.yml` passes only the variables that
-  the example refers to. A test sends values with `$`, `&`, `#`, quotes, and a backslash
-  through `.env` and checks that they arrive unchanged. The example `.env` has its values in
-  single quotes, because Compose replaces a `$NAME` in the others.
+- **`memmachine-compose.sh` goes too.** Without the editing, what is left of its 1,175 lines is
+  copying two files, `docker compose up -d`, and other names for commands that Compose has,
+  such as `stop` and `logs`. The guide has them, and they also work on Windows.
+- **The image and `docker-compose.yml` no longer set `HOST`,** and `docker-compose.yml` passes
+  only the variables that the example refers to. A test sends values with `$`, `&`, `#`,
+  quotes, and a backslash through the environment and through `.env`, and checks that they
+  arrive unchanged.
+- **The example `.env` has its values in single quotes,** because Compose replaces a `$NAME` in
+  the others. In single quotes, a `'` is written `\'`. Only a value that ends with a backslash
+  needs double quotes, and there each `\` and `$` needs a `\` before it.
 - **The Helm chart passes on the file that it is given,**
   `--set-file config=sample_configs/helm.yml`, and has no settings of its own for it. It takes
-  the name of a Secret for the variables. Its pods get a checksum of the file, so that a
-  change restarts them. It doesn't today.
+  the name of a Secret for the variables. Its pods get a checksum of the file, so that a change
+  restarts them. It doesn't today. A change in the Secret doesn't restart them, since the chart
+  sees only its name, and the guide says so.
+- **What Compose and the chart start themselves has to match the file:** the port of the
+  server, and the user, the password, and the database of their own PostgreSQL. A test compares
+  the examples with both.
 - **The documentation shows the examples as generated copies.** Mintlify can include only
   `.md`, `.mdx`, `.jsx`, and `.tsx` files, so it can't show the YAML files themselves. A script
   writes them into the pages, and a test fails if a page is out of date. A guide for one
   provider shows only the entries that differ, and the test loads those too.
+- **The installation test in CI** starts the server with `pip.yml` instead of the wizard.
 - **The reference of all settings is generated** from the settings classes and their
   descriptions, so the examples don't explain options.
 - **A default install without a file ([#1868])** can later use `pip.yml`, shipped in the
   package. It needs no second set of defaults.
 
+## What changes for users
+
+For whoever runs the server:
+
+| What changes | What to do | Step |
+|---|---|---|
+| `/config` is gone. It was off by default | Edit the file and restart the server | 1 |
+| `MEMMACHINE_WORKERS` is gone | Run several replicas | 2 |
+| A file for v0.5 or earlier is refused | Write it again, once, from one of the three examples. Nothing converts it | 5 |
+| `HOST`, `PORT`, `LOG_*`, and `MEMORY_CONFIG` do nothing | Write the settings in the file, and start with `--config FILE` | 5 |
+| Only variables that the file refers to count, and no `.env` file is searched for | Refer to each key in the file, also those that LiteLLM finds by itself today | 5 |
+| The wizard and `memmachine-compose.sh` are gone | Copy an example, and use `docker compose` | 5 |
+| The log goes only to standard output | Set `logging.path` to have a file as well | 5 |
+
+For whoever uses the API or a client:
+
+| What changes | What to do | Step |
+|---|---|---|
+| `/config` and the Python client's `Config` are gone | Whoever runs the server changes the file | 1 |
+| Version 0.4.0 of the client or the server doesn't start with a newer `memmachine-common` | Upgrade both, or pin both | 1 |
+| A project can't choose a reranker or an embedder, and a set can't choose its models or switch off categories | Leave these fields out. The file decides for all | 3 |
+| A project's semantic memory starts empty | Add again what it has to know | 3 |
+| Naming a memory that the server doesn't list answers 422 | Leave the memory types out | 5 |
+| `agent_mode` without a retrieval agent is an error | Leave it out, or have the agent listed | 5 |
+
+**Stored data is found again** if the new file names the same databases and vector stores,
+since the names inside them don't change. For a SQLite file with a relative path, the new file
+also has to be in the directory of the old one. Besides the semantic memory that [step
+3](#order-of-work) leaves behind, there are three exceptions:
+
+- Projects and episodes, segments and their partition registry, or semantic features and their
+  configuration can each be in two databases today. The new file has one for each pair, so
+  whoever split them has to bring them together first.
+- A vector store for semantic memory that was made with another similarity metric or vector
+  length than the code picks has to be filled again.
+- Memories in Neo4j and NebulaGraph aren't moved. That is part of [#2133], [#2162], and
+  [#2163].
+
+**A restart is a short break** if there is one server, and a mistake in the file makes the
+break last until it is corrected. With several replicas the others go on serving, except when a
+store or an embedder changes. `prepare --check` ([#2075]) can try a new file before the
+restart, since it changes nothing.
+
+**What users get for it:** a mistake is reported with its line before any request arrives, the
+server never writes a key into the file, and the file says what is running.
+
 ## What the rules cost
 
-- **LiteLLM looks up keys by itself (rule 1).** It reads a different variable for each of its
-  providers, so we can't pass a value for all of them. What the file gives is used. With
-  `api_key: null`, LiteLLM may still find a key in the environment. The reference says so.
+- **A machine can need a variable that we forgot (rule 1).** Then something fails until the
+  list has it. There is no way around the list, since that would be a switch.
+- **`default-chain` keeps `AWS_*` for the whole process (rule 1).** Our own Bedrock entries
+  with `keys` don't use it. But LiteLLM looks at it for every model on AWS, and the server
+  can't see that, since only LiteLLM knows where a model runs. The reference says so at
+  `default-chain`.
+- **A secret inside a map can't be recognized (rule 2).** In `extra_kwargs`, only the provider
+  knows which names are secrets, so one that is written there as text is accepted. Guessing by
+  the name would break rule 3. The reference says to use a reference there.
 - **Another model with the same vector length isn't noticed (rule 7).** Vectors of two models
-  can't be compared, so searches get worse without an error. Another length does stop the
-  server. We checked both. Only a comparison with the last start could notice it, and the rule
-  excludes that. The reference says at `model` that a new model needs a new vector store.
-- **Data of a memory that was off the list stays on disk (rule 5).** If a project is deleted
-  meanwhile, nothing deletes that memory's part later, even if it is listed again. [#1878]
-  reports the same for the `enabled` flags. Those go, and what is left is this rule. An operator
-  who has to erase the data drops the memory's database, which is a reason to give each memory
-  its own. In [#2153], the ingot store keeps a note of each deletion until the memory has
-  applied it, which solves this.
+  can't be compared, so searches get worse without an error. Only a comparison with the last
+  start could notice it, and the rule excludes that. The reference says at `model` that a new
+  model needs a new vector store. Another *length* isn't noticed at startup on `main` either:
+  the server starts, and the first write fails. [#2073] compares the length of every vector
+  store at startup. It can't for pgvector, whose column has no fixed length and takes both,
+  until [#1729] ends that.
+- **A memory that was off the list has a gap (rule 5).** Messages that were added meanwhile are
+  in the server's records, but the memory never gets them in v2. In [#2153], it catches up.
+- **Its data can outlive a project (rule 5).** Nothing deletes that memory's part of a project
+  that is deleted meanwhile, even if the memory is listed again. The same holds for a project
+  that was deleted up to `tombstone_retention_seconds` before, a day by default, since the
+  memory's part is deleted only then. [#1878] reports this for the `enabled` flags. Those go,
+  and what is left is this rule. `memmachine_partitions.md` says that the stores also clean up
+  memories that are off, and has to change. In [#2153], the ingot store keeps a note of each
+  deletion until the memory has applied it.
+- **Erasing that data takes stores of its own (rule 5).** An operator drops the memory's
+  database and its vector store, which works only if nothing else uses them. In the example
+  above, the database also has the server's records. That is a reason to give each memory its
+  own.
+- **Servers that share a machine without containers each need a port (rule 7).** The file is
+  still the same for all, with `port: ${PORT}`. It is the one value that then differs, and the
+  file shows it.
 - **Every later rename breaks files (rule 4).** Settings can be renamed only in a breaking
   release, and the release notes are the only place that says so.
 
@@ -441,36 +612,50 @@ The wizard, the samples, and the editing in the Compose script go, with everythi
 This document is agreed on first. Each step is one pull request, except where it says
 otherwise, and leaves the server working.
 
-1. **Remove `/config`:** all 18 routes, the code that saves the file for them, `Config` and
+1. **Remove `/config`:** all 16 routes, the code that saves the file for them, `Config` and
    `config resources` in the Python client, the models in `memmachine-common`,
    `--with-config-api`, and `MEMMACHINE_CONFIG_API`. The server uses one of those models,
    `ResourceStatus`, and keeps a copy until step 5. Closes [#1752], [#1973], and [#1926]. It is
-   the first half of step 2 in [#2153].
+   the first half of step 2 in [#2153]. Also corrects what `storage_preparation.md` and
+   `health_probes.md` say about the configuration API. Version 0.4.0 of the client and of the
+   server import those models and accept any `memmachine-common`, so whoever stays on 0.4.0 has
+   to pin that package too, as [#2125] already says.
 2. **One process for each server.**
-3. **Remove what is saved for a project or a set,** and name a project's semantic sets by its
-   UUID. A project saves its reranker, and a set its embedder and language model, all by ids
-   from the file. This includes the settings routes in step 2 of [#2153], and the fields for
-   these settings when a project is created. The hosted platform's API offers the same fields
-   (`docs/platform.openapi.json`), so whoever runs it has to know before this is released.
+3. **Remove the settings that are saved for a project or a set,** and name a project's semantic
+   sets by its UUID.
+   - **What goes:** a project's reranker, embedder, segmenter, deriver, and `enabled` flags,
+     and a set's embedder, language model, and switched-off categories. The last ones change
+     the file's `categories` for one set. Categories that somebody added to a set are data, and
+     stay until v2 goes.
+   - **Routes:** the four of `/memory/episodic`, `/memories/semantic/set/configure`, and
+     `/memories/semantic/category/disable`.
+   - **Creating a project:** both clients always send `reranker` and `embedder`, mostly empty.
+     So an empty one is accepted, and one with a value answers 422 instead of being ignored.
+   - **Semantic memory that a project already has isn't moved, on purpose.** The project starts
+     with an empty one, and the old data stays in the store under the old name. A set that
+     belongs to a whole organization keeps its name. One that was given another embedder than
+     the file's has to be emptied before the upgrade, since vectors of two models can't be
+     compared.
+   - **The hosted platform's API** offers a project's reranker and embedder too
+     (`docs/platform.openapi.json`), so whoever runs it has to know before this is released.
 4. **Components take their settings objects.** One pull request for each kind of component. The
    old builders fill the new objects, as they fill `Params` today. Closes [#1723] with the last
    one.
-5. **The new file.** The loader, the function that builds, the answers for memories that
-   aren't listed, the clients' defaults, the examples, the documentation, the Helm chart,
-   Compose, and the scripts in `evaluation/`. Deletes the old loader,
-   `common/configuration/`, `common/resource_manager/`, the wizard, and the samples in the
-   same change. Closes [#1889], [#2047], [#2048], [#2051], [#2008], [#1997], [#2046],
-   [#2123], [#1600], [#1709], and [#1878]. Also corrects `storage_preparation.md` and
-   `health_probes.md`.
+5. **The new file.** The loader, which also clears the environment, the function that builds,
+   the answers for memories that aren't listed, the clients' defaults, the examples, the
+   documentation, the Helm chart, Compose, and the scripts in `evaluation/`. Deletes the old
+   loader, `common/configuration/`, `common/resource_manager/`, the wizard, and the samples in
+   the same change. Closes [#1889], [#2047], [#2048], [#2051], [#2008], [#1997], [#2046],
+   [#2123], [#1600], [#1709], and [#1878]. Also corrects `memmachine_partitions.md` and the
+   names of settings in the other design documents.
 6. **The generated reference.**
 
-Step 5 is large because the old loader and the new one can't both be in use. Steps 1 to 4
-make it smaller, and nothing in them is thrown away. Step 5 comes after [#2133], [#2162],
-and [#2163], which remove declarative memory and the graph databases. [#1873] is closed by
-[#2133].
+Step 5 is large because the old loader and the new one can't both be in use. Steps 1 to 4 make
+it smaller. Step 5 comes after [#2133], [#2162], and [#2163], which remove declarative memory
+and the graph databases. [#1873] is closed by [#2133].
 
-Seven open pull requests repair code that these steps delete: [#1846], [#1848], [#1851],
-[#1930], [#2061], [#2076], and [#2141].
+Seven open pull requests repair or test code that these steps delete: [#1846], [#1848],
+[#1851], [#1930], [#2061], [#2076], and [#2141].
 
 ## Alternatives considered
 
@@ -482,7 +667,14 @@ Seven open pull requests repair code that these steps delete: [#1846], [#1848], 
   with the settings, and a short example does the same.
 - **`${NAME}` only.** `${file:PATH}` could be added later without breaking a file. But until
   then the only way to give a secret would be the one that OWASP advises against.
-- **`credentials` left out means a role.** Then a forgotten key looks like a decision.
+- **`credentials` left out means a role,** or `semantic.vector_store` left out means the
+  database. Then something that was forgotten looks like a decision.
+- **Pass each library every value that it would look up,** and leave the environment alone. It
+  doesn't work for `OPENAI_CUSTOM_HEADERS`, nor for LiteLLM.
+- **Read the secret files again while the server runs.** It would save the restart after a
+  change of a key. But a wrong key would show only during a request, each provider needs its
+  own code for it, and the server would no longer read everything once. It can be added later
+  without a change to the file.
 - **An optional `api_key`.** A forgotten key would be found by the first request.
 - **Keep several workers and give them a copy of the settings.** It suits a single machine, but
   keeps the metrics code and adds a copy of the secrets to protect.
@@ -514,9 +706,12 @@ Seven open pull requests repair code that these steps delete: [#1846], [#1848], 
 [#2048]: https://github.com/MemMachine/MemMachine/issues/2048
 [#2051]: https://github.com/MemMachine/MemMachine/issues/2051
 [#2061]: https://github.com/MemMachine/MemMachine/pull/2061
+[#2073]: https://github.com/MemMachine/MemMachine/pull/2073
+[#2075]: https://github.com/MemMachine/MemMachine/pull/2075
 [#2076]: https://github.com/MemMachine/MemMachine/pull/2076
 [#2123]: https://github.com/MemMachine/MemMachine/issues/2123
 [#2124]: https://github.com/MemMachine/MemMachine/issues/2124
+[#2125]: https://github.com/MemMachine/MemMachine/pull/2125
 [#2133]: https://github.com/MemMachine/MemMachine/pull/2133
 [#2141]: https://github.com/MemMachine/MemMachine/pull/2141
 [#2153]: https://github.com/MemMachine/MemMachine/pull/2153
