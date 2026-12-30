@@ -251,7 +251,7 @@ class _Parser:
         # IN / NOT IN
         negate = self._accept("NOT") is not None
         if self._accept("IN"):
-            values = self._parse_value_list()
+            values = self._parse_value_list(field)
             expr: FilterExpr = In(field=field, values=values)
             return Not(expr=expr) if negate else expr
         if negate:
@@ -274,26 +274,28 @@ class _Parser:
             "membership (IN, NOT IN), or nullity (IS NULL, IS NOT NULL)"
         )
 
-    def _parse_value_list(self) -> list[int] | list[str]:
+    def _parse_value_list(self, field: str) -> list[int] | list[str]:
         self._expect("LPAREN")
-        raw: list[int | str] = [self._parse_in_value()]
+        raw: list[int | str] = [self._parse_in_value(field)]
         while self._accept("COMMA"):
-            raw.append(self._parse_in_value())
+            raw.append(self._parse_in_value(field))
         self._expect("RPAREN")
         if all(isinstance(v, int) for v in raw):
             return cast(list[int], raw)
         if all(isinstance(v, str) for v in raw):
             return cast(list[str], raw)
         raise FilterParseError(
-            "Mixed types in IN list: all values must be int or all str"
+            f"Field '{field}': Mixed types in IN list: "
+            "all values must be int or all str"
         )
 
-    def _parse_in_value(self) -> int | str:
+    def _parse_in_value(self, field: str) -> int | str:
         """Parse a single value inside an IN list (only int and str allowed)."""
         value = self._parse_value()
         if isinstance(value, bool) or not isinstance(value, int | str):
             raise FilterParseError(
-                f"IN lists only support int and str values, got {type(value).__name__}"
+                f"Field '{field}': IN lists only support int and str values, "
+                f"got {type(value).__name__}"
             )
         return value
 
