@@ -3,8 +3,9 @@
 import json
 import logging
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from datetime import UTC, datetime, timedelta, timezone
+from itertools import batched
 from typing import override
 from uuid import UUID
 
@@ -110,6 +111,9 @@ _JSON_AUTO = JSON().with_variant(JSONB, "postgresql")
 # A context read takes its context from at most this many segments on each
 # side of a seed, matching or not.
 _MAX_CONTEXT_DISTANCE = 1_000
+
+# Reserve SQLite bind parameters for the partition and property filters.
+_SQLITE_KEY_BATCH_SIZE = 900
 
 
 # ORM models
@@ -334,25 +338,12 @@ class SQLAlchemySegmentStorePartition(SegmentStorePartition):
                         ),
                     )
                 )
-            seed_segment_rows = (
-                (
-                    await session.execute(
-                        select(SegmentRow).from_statement(
-                            self._restrict_to_keys(
-                                seed_segments_query,
-                                segments.c.uuid,
-                                seed_segment_uuids,
-                            )
-                        )
-                    )
-                )
-                .scalars()
-                .all()
-            )
-
-            seed_segment_rows_by_uuid: dict[UUID, SegmentRow] = {
-                row.uuid: row for row in seed_segment_rows
-            }
+            seed_segment_rows_by_uuid: dict[UUID, SegmentRow] = {}
+            for query in self._queries_for_keys(
+                seed_segments_query, segments.c.uuid, seed_segment_uuids
+            ):
+                seeds = await session.scalars(select(SegmentRow).from_statement(query))
+                seed_segment_rows_by_uuid.update((row.uuid, row) for row in seeds)
             if not seed_segment_rows_by_uuid:
                 return {}
 
@@ -407,7 +398,7 @@ class SQLAlchemySegmentStorePartition(SegmentStorePartition):
         property_filter: FilterExpr | None,
     ) -> dict[UUID, tuple[list[SegmentRow], list[SegmentRow]]]:
         """Get backward/forward context using LATERAL joins (non-SQLite)."""
-        seeds_subquery = self._restrict_to_keys(
+        seeds_subquery = self._postgres_query_for_keys(
             select(
                 SegmentRow.uuid.label("seed_uuid"),
                 SegmentRow.timestamp.label("seed_timestamp"),
@@ -652,14 +643,15 @@ class SQLAlchemySegmentStorePartition(SegmentStorePartition):
             self._tracker("get_segment_uuids_by_event_uuids"),
             self._create_session() as session,
         ):
-            query = self._restrict_to_keys(
+            rows = []
+            for query in self._queries_for_keys(
                 select(SegmentRow.event_uuid, SegmentRow.uuid).where(
                     SegmentRow.partition_uuid == self._partition_uuid
                 ),
                 SegmentRow.event_uuid,
                 event_uuids,
-            )
-            rows = (await session.execute(query)).all()
+            ):
+                rows.extend(await session.execute(query))
 
         result: defaultdict[UUID, list[UUID]] = defaultdict(list)
         for event_uuid, segment_uuid in rows:
@@ -679,14 +671,15 @@ class SQLAlchemySegmentStorePartition(SegmentStorePartition):
             self._tracker("get_derivative_uuids_by_segment_uuids"),
             self._create_session() as session,
         ):
-            query = self._restrict_to_keys(
+            rows = []
+            for query in self._queries_for_keys(
                 select(DerivativeLinkRow.segment_uuid, DerivativeLinkRow.uuid).where(
                     DerivativeLinkRow.partition_uuid == self._partition_uuid
                 ),
                 DerivativeLinkRow.segment_uuid,
                 segment_uuids,
-            )
-            rows = (await session.execute(query)).all()
+            ):
+                rows.extend(await session.execute(query))
 
         result: defaultdict[UUID, list[UUID]] = defaultdict(list)
         for segment_uuid, derivative_uuid in rows:
@@ -708,14 +701,15 @@ class SQLAlchemySegmentStorePartition(SegmentStorePartition):
         ):
             # Served by the primary key, which leads on the same two columns
             # this filters: the mapping is the derivative row itself.
-            query = self._restrict_to_keys(
+            rows = []
+            for query in self._queries_for_keys(
                 select(DerivativeLinkRow.uuid, DerivativeLinkRow.segment_uuid).where(
                     DerivativeLinkRow.partition_uuid == self._partition_uuid
                 ),
                 DerivativeLinkRow.uuid,
                 derivative_uuids,
-            )
-            rows = (await session.execute(query)).all()
+            ):
+                rows.extend(await session.execute(query))
 
         return {row.uuid: row.segment_uuid for row in rows}
 
@@ -766,8 +760,20 @@ class SQLAlchemySegmentStorePartition(SegmentStorePartition):
 
     # Helpers
 
-    def _restrict_to_keys(
+    def _queries_for_keys(
         self,
+        rows: Select,
+        key_column: SQLColumnExpression[UUID],
+        keys: Iterable[UUID],
+    ) -> Iterator[Select]:
+        if self._is_sqlite:
+            for batch in batched(keys, _SQLITE_KEY_BATCH_SIZE):
+                yield rows.where(key_column.in_(batch))
+            return
+        yield self._postgres_query_for_keys(rows, key_column, keys)
+
+    @staticmethod
+    def _postgres_query_for_keys(
         rows: Select,
         key_column: SQLColumnExpression[UUID],
         keys: Iterable[UUID],
@@ -788,8 +794,6 @@ class SQLAlchemySegmentStorePartition(SegmentStorePartition):
         hold one row, in which case it estimates the same cost for both and
         may scan all the partition's rows for each key.
         """
-        if self._is_sqlite:
-            return rows.where(key_column.in_(keys))
         key_table = (
             func.unnest(literal(list(keys), ARRAY(Uuid)))
             .table_valued("key")

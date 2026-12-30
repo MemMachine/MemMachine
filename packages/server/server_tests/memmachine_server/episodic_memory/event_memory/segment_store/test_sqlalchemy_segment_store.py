@@ -2055,3 +2055,27 @@ async def _assert_handles_match_model(
             if derivatives
         }
         assert set(await handle.get_segment_contexts(expected)) == set(expected)
+
+
+@pytest.mark.asyncio
+async def test_large_sqlite_key_lists(sqlite_store: SQLAlchemySegmentStore) -> None:
+    partition = await _created(sqlite_store)
+    first, last = _seg(), _seg()
+    links = _links(first, last)
+    await partition.add_segments(links)
+    missing = [UUID(int=i) for i in range(32767)]
+    segments = [first.uuid, *missing, last.uuid, first.uuid]
+    events = [first.event_uuid, *missing, last.event_uuid]
+    derivatives = [*links[first], *missing, *links[last]]
+
+    contexts = await partition.get_segment_contexts(segments)
+    assert set(contexts) == {first.uuid, last.uuid}
+    assert await partition.get_segment_uuids_by_event_uuids(events) == {
+        seg.event_uuid: [seg.uuid] for seg in links
+    }
+    assert await partition.get_derivative_uuids_by_segment_uuids(segments) == {
+        seg.uuid: ids for seg, ids in links.items()
+    }
+    assert await partition.get_segment_uuids_by_derivative_uuids(derivatives) == {
+        ids[0]: seg.uuid for seg, ids in links.items()
+    }
