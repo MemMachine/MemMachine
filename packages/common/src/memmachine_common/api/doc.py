@@ -825,11 +825,11 @@ class RouterDoc:
     READINESS_CHECK = """
     Check that the databases the memory configuration uses answer.
 
-    The server checks each SQL database, Neo4j, NebulaGraph, Qdrant, and
-    Milvus instance that the session, episode store, episodic memory, or
-    semantic memory configuration names, connecting to one it has not used
-    yet. A database that is only listed under `resources.databases` is not
-    checked, unless the server holds a connection to it. A SQLite database, including one
+    The server checks each SQL database, Qdrant, and Milvus instance
+    that the session, episode store, episodic memory, or semantic memory
+    configuration names, connecting to one it has not used yet. A database
+    that is only listed under `resources.databases` is not checked, unless the
+    server holds a connection to it. A SQLite database, including one
     behind a SQLite vector store, is checked once the server has opened it,
     because connecting creates its file. Embedders, language models, and
     rerankers are not checked.

@@ -317,12 +317,6 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
               user: postgres
               db_name: postgres
               password: <YOUR_PASSWORD_HERE>
-          my_storage_id:
-            provider: neo4j
-            config:
-              uri: 'bolt://localhost:7687'
-              username: neo4j
-              password: <YOUR_PASSWORD_HERE>
           sqlite_test:
             provider: sqlite
             config:
@@ -360,12 +354,6 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
               user: postgres # Username for database authentication
               db_name: postgres # Database name
               password: <YOUR_PASSWORD_HERE> # Password for database authentication
-          my_storage_id: # A Neo4j database, which semantic memory can use
-            provider: neo4j # Graph database provider
-            config: # A dictionary containing provider-specific configuration
-              uri: 'bolt://localhost:7687' # The URI for the given database
-              username: neo4j # Username for Neo4j authentication
-              password: <YOUR_PASSWORD_HERE> # Password for Neo4j authentication
           sqlite_test: # The configuration for the SQLite database used for testing
             provider: sqlite # Local relational database provider
             config: # A dictionary containing provider-specific configuration
@@ -394,7 +382,7 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
       **Parameter Descriptions:**
       | Parameter     | Description                                                          | Default     |
       |---------------|----------------------------------------------------------------------|-------------|
-      | `provider`    | The database provider type: `neo4j`, `postgres`, `sqlite`, `nebula_graph`, `qdrant`, `milvus`, `sqlite_vector_store`, or `sqlite_vec_vector_store`. | *Required*  |
+      | `provider`    | The database provider type: `postgres`, `sqlite`, `qdrant`, `milvus`, `sqlite_vector_store`, or `sqlite_vec_vector_store`. | *Required*  |
       | `config`      | A dictionary containing provider-specific configuration.             | *Required*  |
       | `config.host` | Hostname for the database (e.g., `localhost`).                       | Depends on provider |
       | `config.port` | Port number for the database connection.                             | Depends on provider |
@@ -403,17 +391,15 @@ To see a complete example of a potential `cfg.yml` file, check out [GPU-based Sa
       | `config.password`| Password for database authentication.                             | Depends on provider |
       | `config.uri`  | The URI for the given database.                                      | Depends on provider |
       | `config.token` | Milvus auth token for Zilliz Cloud or auth-enabled Milvus server.   | `""` |
-      | `config.metrics_factory_id` | ID of the metrics exporter factory the database reports to: operation latencies for Qdrant, Milvus, and Neo4j, and connection pool usage for Postgres and SQLite. | `prometheus` |
+      | `config.metrics_factory_id` | ID of the metrics exporter factory the database reports to: operation latencies for Qdrant and Milvus, and connection pool usage for Postgres and SQLite. | `prometheus` |
       | `config.request_timeout_seconds` | Qdrant and Milvus: whole seconds a request to the vector store may take before the client gives up; must be positive. | `30` |
       | `config.pool_size` | Qdrant: most connections each client opens to a remote Qdrant (requests beyond it wait for a free one); idle connections are kept up to this number instead of 20. Over HTTP, no effect on localhost; must be positive. Unset keeps the client's defaults. | unset |
       | `config.max_varchar_length` | Milvus: bytes a declared string property can hold, at most the server's `proxy.maxVarCharLength`. A native collection keeps the length it was created with. | `65535` |
       | `config.purge_batch_size` | Milvus: the most entities one purge round lists and deletes, at most the server's `quotaAndLimits.limits.maxQueryResultWindow`. | `10000` |
       | `config.path`  | The database file's path. A relative `config.path` or `config.index_directory` is relative to the configuration file's directory. | Depends on provider |
-      | `config.username` | Username for Neo4j authentication.                               | Depends on provider |
-      | `my_storage_id` | A Neo4j database, which semantic memory can use as its `database`.   | *Optional*  |
       | `sqlite_test` | The configuration for the SQLite database used for testing.          | *Required*  |
 
-      The `neo4j`, `sqlite` and `sqlite_vector_store` providers are installed by default. The others need an extra of `memmachine-server`: `postgres` for `postgres`, `nebula` for `nebula_graph`, `qdrant` for `qdrant`, `milvus` for `milvus`, and `sqlite-vec` for `sqlite_vec_vector_store`.
+      The `sqlite` and `sqlite_vector_store` providers are installed by default. The others need an extra of `memmachine-server`: `postgres` for `postgres`, `qdrant` for `qdrant`, `milvus` for `milvus`, and `sqlite-vec` for `sqlite_vec_vector_store`.
 
 
   ### Embedders

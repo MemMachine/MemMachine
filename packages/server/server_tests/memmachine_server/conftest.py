@@ -8,14 +8,10 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from neo4j import AsyncGraphDatabase
-from neo4j.exceptions import ServiceUnavailable
 from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from testcontainers.community.milvus import MilvusContainer
 from testcontainers.core.wait_strategies import HttpWaitStrategy
-from testcontainers.core.waiting_utils import wait_container_is_ready
-from testcontainers.neo4j import Neo4jContainer
 from testcontainers.postgres import PostgresContainer
 from testcontainers.qdrant import QdrantContainer
 
@@ -391,41 +387,6 @@ async def in_memory_semantic_storage():
     await store.startup()
     yield store
     await store.cleanup()
-
-
-@pytest.fixture(scope="session")
-def neo4j_container():
-    if not is_docker_available():
-        pytest.skip("Docker is not available")
-
-    class _Neo4jContainer(Neo4jContainer):
-        @wait_container_is_ready(ServiceUnavailable)
-        def _connect(self) -> None:
-            with self.get_driver() as driver:
-                driver.verify_connectivity()
-
-    username = "neo4j"
-    password = "password"
-    with _Neo4jContainer(
-        image="neo4j:5.23",
-        username=username,
-        password=password,
-    ) as container:
-        yield {
-            "uri": container.get_connection_url(),
-            "username": username,
-            "password": password,
-        }
-
-
-@pytest_asyncio.fixture(scope="session")
-async def neo4j_driver(neo4j_container):
-    driver = AsyncGraphDatabase.driver(
-        neo4j_container["uri"],
-        auth=(neo4j_container["username"], neo4j_container["password"]),
-    )
-    yield driver
-    await driver.close()
 
 
 @pytest_asyncio.fixture

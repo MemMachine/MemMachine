@@ -358,9 +358,7 @@ requirement excludes.
   schema.
 - Datetime convention: filter nodes normalize datetime values to UTC-aware
   instants at construction (`FilterExpr`'s contract), so every consumer
-  sees instants. The Neo4j compiler parses ISO-string filter values and
-  applies the naive-means-UTC rule the rest of the
-  codebase uses. Storage write paths spell
+  sees instants. Storage write paths spell
   `ensure_tz_aware(...).astimezone(UTC)` as two explicit steps at each
   site. A composed `to_utc` helper was rejected: its name pins only the
   conversion, not the naive-means-UTC decision, and it could not prevent

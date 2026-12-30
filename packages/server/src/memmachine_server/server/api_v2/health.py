@@ -183,20 +183,6 @@ class StoreHealthChecker:
                 None,
             ),
             *start(
-                StoreKind.NEO4J,
-                [name for name in conf.neo4j_confs if name in referenced],
-                manager.neo4j_drivers,
-                manager.ping_neo4j_driver,
-                lambda name: manager.async_get_neo4j_driver(name, validate=True),
-            ),
-            *start(
-                StoreKind.NEBULA,
-                [name for name in conf.nebula_graph_confs if name in referenced],
-                manager.nebula_clients,
-                manager.ping_nebula_client,
-                lambda name: manager.async_get_nebula_client(name, validate=True),
-            ),
-            *start(
                 StoreKind.QDRANT,
                 [name for name in conf.qdrant_confs if name in referenced],
                 manager.qdrant_clients,
@@ -221,8 +207,6 @@ class StoreHealthChecker:
         conf = self._database_manager.conf
         configured = {
             *conf.relational_db_confs,
-            *conf.neo4j_confs,
-            *conf.nebula_graph_confs,
             *conf.qdrant_confs,
             *conf.milvus_confs,
             *conf.sqlite_vector_store_confs,

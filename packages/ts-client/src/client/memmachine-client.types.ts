@@ -36,7 +36,7 @@ export interface ClientOptions {
  * @property version - Server version string.
  * @property stores - The outcome of checking each database the server's memory configuration uses.
  *   - name: The name the database is configured under.
- *   - kind: The kind of database, such as `sql`, `neo4j`, or `qdrant`.
+ *   - kind: The kind of database, such as `sql`, `qdrant`, or `milvus`.
  *   - status: `ok`, `unreachable`, or `timeout`.
  *   - required: Whether a default add or search on a new project reaches it; only a required database that fails makes the server answer 503.
  */

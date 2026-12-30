@@ -80,9 +80,6 @@ the repository root before you push.
   `-m integration`. Most start their databases in Docker or download models
   from Hugging Face. The rest connect to a server you run:
 
-  - NebulaGraph Enterprise 5.0 or later, at `NEBULA_HOST` (default
-    `127.0.0.1:9669`), with `NEBULA_USER` and `NEBULA_PASSWORD`. These tests
-    skip when they can't connect.
   - A MemMachine server, for the Python client's tests, at
     `MEMORY_BACKEND_URL` (default `http://localhost:8080`). These tests skip
     when it doesn't answer. The

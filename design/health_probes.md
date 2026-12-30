@@ -158,8 +158,7 @@ A required store failing fails default requests on every replica alike, so
   `prepare` init container runs `memmachine-server prepare`
   (`ResourceManagerImpl.prepare`), which connects to the session and episode
   databases; to event memory's stores whenever the configuration names them
-  and an embedder; to every NebulaGraph
-  database listed under `resources.databases`; and to semantic memory's
+  and an embedder; and to semantic memory's
   storage and config database whenever they are set, enabled or not. While
   such a store is down a new pod cannot start, even where readiness treats
   the store as optional or does not check it, and the chart's `Recreate`

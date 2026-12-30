@@ -1665,8 +1665,6 @@ class StoreKind(Enum):
     """The kind of database a store check reached."""
 
     SQL = "sql"
-    NEO4J = "neo4j"
-    NEBULA = "nebula"
     QDRANT = "qdrant"
     MILVUS = "milvus"
     SQLITE_VECTOR_STORE = "sqlite_vector_store"
