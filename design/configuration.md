@@ -17,8 +17,9 @@ that builds what the file lists, `memmachine-server prepare`, and how a user get
   a memory that the file doesn't list.
 - **Settings of a project or of a semantic set** are designed as if they don't exist. Step 3
   of the [order of work](#order-of-work) removes them before the new file arrives.
-- **Settings that v3 adds,** such as the properties to index, go in the section of their
-  memory.
+- **Settings that `main` doesn't have yet** go in the section of their component, such as the
+  properties to index in v3, time limits for models ([#1931]), and `reasoning_effort`
+  ([#1877]).
 - **Starting and stopping ([#2124])** begins where this design ends (see [Where this
   design ends](#where-this-design-ends)).
 
@@ -66,7 +67,7 @@ References are to `main` at `3ce54b6b`.
    providers, or data.
 
 No rule has an exception. [What the rules cost](#what-the-rules-cost) lists where one has a
-price, and the two places that the server can't check.
+price, and the places that the server can't check.
 
 ## The file
 
@@ -201,7 +202,7 @@ What changes besides names:
   Anthropic refuse it.
 - **`ssl_mode` and `ssl_root_cert` for PostgreSQL are new.** `verify-ca` and `verify-full` need
   the certificate file. Without a setting for it, `asyncpg` would look in the home directory.
-- **`logging.path` is `null` by default,** so the log goes only to standard output. Today a
+- **`logging.path` is `null` by default,** so the log goes only to standard error. Today a
   `MemMachine.log` appears wherever the server is started.
 - **`categories` replaces `prompt`.** Its three lists say which of our categories a set of each
   kind has.
@@ -262,12 +263,15 @@ credentials:
 `session_token` has to be written like every credential. If it is forgotten with temporary
 keys, AWS refuses every request.
 
-`default-chain` is the AWS SDK's own search, and it reads the environment. That can't be
-narrowed to "a role", because EKS and ECS announce a role through environment variables
-(`AWS_ROLE_ARN`, `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`). The file asks for this search by
-name, so rule 1 holds: it is the file that refers to these variables. An entry with `keys` uses
-nothing but its keys, also in a file where another entry asks for the search, and no entry
-takes its address from the environment.
+`default-chain` is the AWS SDK's own search, and it reads the environment and the files in
+`~/.aws`. That can't be narrowed to "a role", because EKS and ECS announce a role through
+environment variables (`AWS_ROLE_ARN`, `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`). The file asks
+for this search by name, so rule 1 holds: it is the file that refers to these places.
+
+The search is for credentials only. Every Bedrock entry gets its address from its `region`, and
+one with `keys` uses nothing but its keys, also in a file where another entry asks for the
+search. The builders pass the arguments that this takes: `ignore_configured_endpoint_urls`,
+`use_fips_endpoint`, `use_dualstack_endpoint`, and for `keys` also `signature_version`.
 
 ### The retrieval agent
 
@@ -275,9 +279,9 @@ Its settings are in `memories.episodic.retrieval_agent`. It isn't a memory, but 
 searches episodic memory. At the top level, the file could list an agent with no memory to
 search, which would need a check of its own.
 
-It names its language model and its reranker. Which of its two implementations stays is
-decided separately, and the switches between them don't move to the new file. If the section
-is left out, there is no agent, and a request with `agent_mode` is an error instead of a plain
+It names its language model and its reranker. Which of its two implementations stays is decided
+separately, and the switches between them don't move to the new file. If the section is left
+out, there is no agent, and a request with `agent_mode` answers 422 instead of doing a plain
 search. The section goes with v2, since [#2153] drops `agent_mode`.
 
 `judge_llm_model` and `answer_llm_model` are read only by the scripts in `evaluation/`, and
@@ -293,7 +297,8 @@ today. Compose, systemd, and a shell each have their own way.
 The three ways to start only the MCP server run the same step: `memmachine-server --stdio`,
 `memmachine-mcp-stdio`, and `memmachine-mcp-http`. `MM_USER_ID`, `MM_PROJ_ID`, and `MM_ORG_ID`
 become arguments of theirs. `memmachine-mcp-http` loses `--host` and `--port` and listens where
-`server` says, so whoever runs it beside the server gives it a file of its own.
+`server` says. Beside the server on one machine it needs another port, which `port: ${PORT}`
+allows with the same file.
 
 1. **Parse** the YAML, and refuse a name that is written twice.
 2. **Replace** the references.
@@ -341,38 +346,47 @@ other ones in the environment, this happened:
 - **OpenAI** adds the headers in `OPENAI_CUSTOM_HEADERS` to every request, even in place of its
   own. No argument turns that off.
 - **Bedrock** prefers `AWS_BEARER_TOKEN_BEDROCK` to the keys, and takes its address from
-  `AWS_ENDPOINT_URL`.
+  `AWS_ENDPOINT_URL`. Only special arguments turn that off.
 - **LiteLLM** looks up hundreds of names for its many providers.
 
 So the loader removes the environment from the server's own process, after the references are
-replaced and before any of these libraries is imported. A variable stays only if it describes
-the machine and not MemMachine:
+replaced. A variable stays only if it describes the machine and not MemMachine. This is the
+whole list:
 
-| Stays | Such as |
+| Stays | Variables |
 |---|---|
-| Where things are | `PATH`, `HOME`, `TMPDIR`, `LD_LIBRARY_PATH`, `PYTHON*` |
-| Language and time | `LANG`, `LC_*`, `TZ` |
-| The network | `HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` |
-| Hardware | `CUDA_*`, `NVIDIA_*`, `OMP_*` |
-| Downloaded models | `HF_HOME`, `NLTK_DATA` |
+| Where things are | `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `TEMP`, `TMP`, `LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH`, `PYTHON*` |
+| What Windows needs | `SYSTEMROOT`, `SYSTEMDRIVE`, `WINDIR`, `COMSPEC`, `PATHEXT`, `USERNAME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `PROGRAMDATA`, `NUMBER_OF_PROCESSORS`, `PROCESSOR_ARCHITECTURE` |
+| Language and time | `LANG`, `LANGUAGE`, `LC_*`, `TZ` |
+| The network | `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` |
+| Hardware | `CUDA_*`, `NVIDIA_*`, `HIP_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES`, `OMP_*`, `MKL_*`, `OPENBLAS_*` |
+| Downloaded models | `XDG_CACHE_HOME`, `HF_HOME`, `HF_HUB_CACHE`, `HF_HUB_OFFLINE`, `SENTENCE_TRANSFORMERS_HOME`, `TORCH_HOME`, `NLTK_DATA` |
 | Only if an entry says `default-chain` | `AWS_*` |
 
-The file has no setting for any of these, and the reference lists all of them. `HF_TOKEN`
-doesn't stay, because it is a credential. A model that needs one is downloaded before the
-server starts.
+The file has no setting for any of these. `HF_TOKEN` doesn't stay, because it is a credential.
+A model that needs one is downloaded before the server starts.
 
+- **It has to come first.** `prometheus_client`, for example, decides at its import what it
+  does with `PROMETHEUS_MULTIPROC_DIR`, and fails if the variable is removed later. Today,
+  importing any part of our package loads `MemMachine`, and `prometheus_client` with it. So
+  each command starts in a small module that reads the file and clears the environment, and the
+  package loads `MemMachine` only when somebody asks for it.
+- **Only the commands clear the environment.** Tests, and programs that import the package,
+  keep theirs.
 - **One list instead of one fix for each library.** A library can start to read another
   variable in any release, and nobody would notice. If the list lacks a variable that a machine
   needs, something stops working, which is noticed.
 - **`.env` files are the same problem.** `litellm`, `pymilvus`, and FastMCP each look for one
   by themselves. The loader turns that off with the switches that `python-dotenv` and FastMCP
   have.
-- **A test** builds every provider with wrong values in the environment and in a `.env` file,
-  and checks that none is used.
-
-We tried this with OpenAI, Bedrock, LiteLLM, `asyncpg`, `pymilvus`, FastMCP, and Uvicorn, and
-none used a value from the environment. The server also ran this way, on SQLite, with 18 of 104
-variables left.
+- **So are files in the home directory.** With no `AWS_*` variable set, a Bedrock client still
+  took its address from `~/.aws/config`. The loader points the AWS SDK away from `~/.aws`,
+  unless an entry says `default-chain`, and tells Hugging Face's library not to use a saved
+  token. For `password: null`, the builder passes `asyncpg` an empty password, or it would look
+  in `~/.pgpass`. It has to be a connect argument, because SQLAlchemy drops an empty password
+  from the URL.
+- **A test** builds every provider with wrong values in the environment, in a `.env` file, and
+  in the home directory, and checks that none is used.
 
 ### Changing a setting or a key
 
@@ -439,7 +453,8 @@ own path:
 `/memories/episodic/delete` are named after episodic memory, but they work on the messages,
 which are the server's own records. Deleting one also removes it from each listed memory. If
 these routes went with episodic memory, one message could be deleted only with its whole
-project.
+project. Without a type, `/memories/list` answers with the messages, and with semantic memory's
+data if that is listed.
 
 The Python client names both memories in every search, the MCP tools in every add and search,
 and the TypeScript client in both unless told otherwise. All of that would fail on a server
@@ -447,9 +462,15 @@ that lists only one of them, so they stop naming memories by default in the same
 MCP tool `delete_memory` skips a memory that isn't listed.
 
 **The server doesn't mention a memory that was taken off the list.** It does what it would do
-if that memory had never been listed. [#2153] says that the server reports at startup a
-consumer that is registered but not listed. That sentence has to change there. The ingot store
-can still report each consumer's backlog in its metrics, since the backlog is its own data.
+if that memory had never been listed. This holds for v2 only. In [#2153], a command registers
+each memory. The server doesn't start if a registered one isn't listed, and a listed one gets
+no events until it is registered. That is more than a list, and rule 5 changes when v3 replaces
+v2.
+
+**Readiness follows the list.** `/api/v2/ready` answers 503 while a store that `server` or a
+listed memory names is down. A store that is listed but that nothing names is built and
+reported, and never causes a 503. Today `Configuration` works out which stores count from the
+`enabled` flags and the backend, which all go.
 
 **Deleting a project reaches only the listed memories,** so the data of one that isn't listed
 stays, and no later project may be able to reach it. Episodic memory already keeps its data
@@ -475,15 +496,15 @@ workers. For replicas, the deployment tool already decides which copy each one g
 
 - **It costs the most on a single machine with Compose.** FastAPI advises [one process per
   container][fastapi] for a cluster, but names Compose on one server as a case for several
-  workers, since Compose doesn't balance requests by itself. Our Compose file drops its fixed
-  container name and port, and its guide shows a proxy in front of several replicas.
-- **Our sizing tool counts on 8 workers for each server,** and the hosted platform was measured
-  with 8 (`tools/sizing`). The same machine runs 8 replicas instead, with as many connections to
-  PostgreSQL. The pull request that removes the workers measures this again, and changes the
-  tool and its guide. Whoever runs several workers changes to replicas when they upgrade.
-- **Uvicorn reads `WEB_CONCURRENCY` by itself,** and `prometheus_client` reads
-  `PROMETHEUS_MULTIPROC_DIR`. So the same pull request passes `workers=1`, and removes the
-  second variable before the first metric is made.
+  workers, since Compose doesn't balance requests by itself. Our Compose file keeps port 8080
+  for its one server. Its guide shows what to change for several: no fixed container name and
+  port, and a proxy in front.
+- **Our sizing tool counts on 8 workers for each server** (`tools/sizing`). The same machine
+  runs 8 replicas instead, with as many connections to PostgreSQL. The pull request that
+  removes the workers measures this again.
+- **Two variables would bring them back.** Uvicorn reads `WEB_CONCURRENCY` by itself, and
+  `prometheus_client` reads `PROMETHEUS_MULTIPROC_DIR`. So the same pull request passes
+  `workers=1`, and removes the second variable before that package is imported.
 - **Replicas need PostgreSQL and Qdrant or Milvus.** A SQLite file belongs to one server.
 - **The Helm chart keeps one replica for now.** `prepare` has to run one at a time and with no
   server running, and the chart runs it in an init container, which runs for every replica.
@@ -495,7 +516,9 @@ The wizard, the samples, and the editing in the Compose script go, with everythi
 `installation/`. Nothing generates a configuration file.
 
 - **Three example files, one for each way to install:** `sample_configs/pip.yml`, on SQLite,
-  `compose.yml`, and `helm.yml`. Each lists only what it uses, and a test loads each one.
+  `compose.yml`, and `helm.yml`. Each lists only what it uses, and a test loads each one. The
+  wizard also downloads the language data of NLTK. The guide for pip keeps
+  `memmachine-nltk-setup` for that.
 - **`memmachine-compose.sh` goes too.** Without the editing, what is left of its 1,175 lines is
   copying two files, `docker compose up -d`, and other names for commands that Compose has,
   such as `stop` and `logs`. The guide has them, and they also work on Windows.
@@ -505,7 +528,7 @@ The wizard, the samples, and the editing in the Compose script go, with everythi
   arrive unchanged.
 - **The example `.env` has its values in single quotes,** because Compose replaces a `$NAME` in
   the others. In single quotes, a `'` is written `\'`. Only a value that ends with a backslash
-  needs double quotes, and there each `\` and `$` needs a `\` before it.
+  needs double quotes, and there each `\`, `$`, and `"` needs a `\` before it.
 - **The Helm chart passes on the file that it is given,**
   `--set-file config=sample_configs/helm.yml`, and has no settings of its own for it. It takes
   the name of a Secret for the variables. Its pods get a checksum of the file, so that a change
@@ -514,10 +537,9 @@ The wizard, the samples, and the editing in the Compose script go, with everythi
 - **What Compose and the chart start themselves has to match the file:** the port of the
   server, and the user, the password, and the database of their own PostgreSQL. A test compares
   the examples with both.
-- **The documentation shows the examples as generated copies.** Mintlify can include only
-  `.md`, `.mdx`, `.jsx`, and `.tsx` files, so it can't show the YAML files themselves. A script
-  writes them into the pages, and a test fails if a page is out of date. A guide for one
-  provider shows only the entries that differ, and the test loads those too.
+- **The documentation shows the examples as generated copies,** since Mintlify can't include a
+  YAML file. A script writes them into the pages, and a test fails if a page is out of date. A
+  guide for one provider shows only the entries that differ, and the test loads those too.
 - **The installation test in CI** starts the server with `pip.yml` instead of the wizard.
 - **The reference of all settings is generated** from the settings classes and their
   descriptions, so the examples don't explain options.
@@ -526,49 +548,18 @@ The wizard, the samples, and the editing in the Compose script go, with everythi
 
 ## What changes for users
 
-For whoever runs the server:
+The pull request of each step says what its users have to do. This holds for all of them:
 
-| What changes | What to do | Step |
-|---|---|---|
-| `/config` is gone. It was off by default | Edit the file and restart the server | 1 |
-| `MEMMACHINE_WORKERS` is gone | Run several replicas | 2 |
-| A file for v0.5 or earlier is refused | Write it again, once, from one of the three examples. Nothing converts it | 5 |
-| `HOST`, `PORT`, `LOG_*`, and `MEMORY_CONFIG` do nothing | Write the settings in the file, and start with `--config FILE` | 5 |
-| Only variables that the file refers to count, and no `.env` file is searched for | Refer to each key in the file, also those that LiteLLM finds by itself today | 5 |
-| The wizard and `memmachine-compose.sh` are gone | Copy an example, and use `docker compose` | 5 |
-| The log goes only to standard output | Set `logging.path` to have a file as well | 5 |
-
-For whoever uses the API or a client:
-
-| What changes | What to do | Step |
-|---|---|---|
-| `/config` and the Python client's `Config` are gone | Whoever runs the server changes the file | 1 |
-| Version 0.4.0 of the client or the server doesn't start with a newer `memmachine-common` | Upgrade both, or pin both | 1 |
-| A project can't choose a reranker or an embedder, and a set can't choose its models or switch off categories | Leave these fields out. The file decides for all | 3 |
-| A project's semantic memory starts empty | Add again what it has to know | 3 |
-| Naming a memory that the server doesn't list answers 422 | Leave the memory types out | 5 |
-| `agent_mode` without a retrieval agent is an error | Leave it out, or have the agent listed | 5 |
-
-**Stored data is found again** if the new file names the same databases and vector stores,
-since the names inside them don't change. For a SQLite file with a relative path, the new file
-also has to be in the directory of the old one. Besides the semantic memory that [step
-3](#order-of-work) leaves behind, there are three exceptions:
-
-- Projects and episodes, segments and their partition registry, or semantic features and their
-  configuration can each be in two databases today. The new file has one for each pair, so
-  whoever split them has to bring them together first.
-- A vector store for semantic memory that was made with another similarity metric or vector
-  length than the code picks has to be filled again.
-- Memories in Neo4j and NebulaGraph aren't moved. That is part of [#2133], [#2162], and
-  [#2163].
-
-**A restart is a short break** if there is one server, and a mistake in the file makes the
-break last until it is corrected. With several replicas the others go on serving, except when a
-store or an embedder changes. `prepare --check` ([#2075]) can try a new file before the
-restart, since it changes nothing.
-
-**What users get for it:** a mistake is reported with its line before any request arrives, the
-server never writes a key into the file, and the file says what is running.
+- **Stored data stays where it is.** The names inside the databases don't come from the file,
+  so a new file moves and renames nothing. Whether a release can use the databases of an
+  earlier one is another question. Today it can't: the install guide says to start from new
+  ones, and [#2026] is about changing that.
+- **Every change needs a restart.** That is a short break if there is one server, and a mistake
+  in the file makes it last until it is corrected. With several replicas the others go on
+  serving, except when a store or an embedder changes. `prepare --check` ([#2075]) can try a
+  new file before the restart, since it changes nothing.
+- **What they get for it:** a mistake is reported with its line before any request arrives, the
+  server never writes a key into the file, and the file says what is running.
 
 ## What the rules cost
 
@@ -578,25 +569,31 @@ server never writes a key into the file, and the file says what is running.
   with `keys` don't use it. But LiteLLM looks at it for every model on AWS, and the server
   can't see that, since only LiteLLM knows where a model runs. The reference says so at
   `default-chain`.
+- **A library can know a place that we don't (rule 1).** Two are left in the home directory.
+  `asyncpg` offers the client certificate in `~/.postgresql` if there is one, and has no switch
+  for that. LiteLLM finds a saved login of Google's tools, for a model on Vertex AI. Our image
+  has neither file.
 - **A secret inside a map can't be recognized (rule 2).** In `extra_kwargs`, only the provider
   knows which names are secrets, so one that is written there as text is accepted. Guessing by
   the name would break rule 3. The reference says to use a reference there.
 - **Another model with the same vector length isn't noticed (rule 7).** Vectors of two models
   can't be compared, so searches get worse without an error. Only a comparison with the last
   start could notice it, and the rule excludes that. The reference says at `model` that a new
-  model needs a new vector store. Another *length* isn't noticed at startup on `main` either:
-  the server starts, and the first write fails. [#2073] compares the length of every vector
-  store at startup. It can't for pgvector, whose column has no fixed length and takes both,
-  until [#1729] ends that.
+  model needs a vector store that holds nothing yet. A new id for the same server isn't enough,
+  since the names inside it are fixed. Another *length* isn't noticed at startup on `main`
+  either: the server starts, and the first write fails. [#2073] compares the length of every
+  vector store at startup. It can't for pgvector, whose column has no fixed length and takes
+  both, until [#1729] ends that.
 - **A memory that was off the list has a gap (rule 5).** Messages that were added meanwhile are
-  in the server's records, but the memory never gets them in v2. In [#2153], it catches up.
+  in the server's records, but the memory never gets them in v2. In [#2153], a memory that
+  comes back is a new one and starts from the first event.
 - **Its data can outlive a project (rule 5).** Nothing deletes that memory's part of a project
   that is deleted meanwhile, even if the memory is listed again. The same holds for a project
   that was deleted up to `tombstone_retention_seconds` before, a day by default, since the
   memory's part is deleted only then. [#1878] reports this for the `enabled` flags. Those go,
   and what is left is this rule. `memmachine_partitions.md` says that the stores also clean up
-  memories that are off, and has to change. In [#2153], the ingot store keeps a note of each
-  deletion until the memory has applied it.
+  memories that are off, and has to change. In [#2153], a command takes a memory out and says
+  which storage the operator then has to wipe.
 - **Erasing that data takes stores of its own (rule 5).** An operator drops the memory's
   database and its vector store, which works only if nothing else uses them. In the example
   above, the database also has the server's records. That is a reason to give each memory its
@@ -646,8 +643,8 @@ otherwise, and leaves the server working.
    documentation, the Helm chart, Compose, and the scripts in `evaluation/`. Deletes the old
    loader, `common/configuration/`, `common/resource_manager/`, the wizard, and the samples in
    the same change. Closes [#1889], [#2047], [#2048], [#2051], [#2008], [#1997], [#2046],
-   [#2123], [#1600], [#1709], and [#1878]. Also corrects `memmachine_partitions.md` and the
-   names of settings in the other design documents.
+   [#2123], [#1600], [#1709], and [#1878]. Also corrects `memmachine_partitions.md`,
+   `health_probes.md`, and the names of settings in the other design documents.
 6. **The generated reference.**
 
 Step 5 is large because the old loader and the new one can't both be in use. Steps 1 to 4 make
@@ -665,8 +662,6 @@ Seven open pull requests repair or test code that these steps delete: [#1846], [
   for longer, and change the file's format several times.
 - **A generator for the wizard, Compose, and the samples.** It is one more thing to keep in step
   with the settings, and a short example does the same.
-- **`${NAME}` only.** `${file:PATH}` could be added later without breaking a file. But until
-  then the only way to give a secret would be the one that OWASP advises against.
 - **`credentials` left out means a role,** or `semantic.vector_store` left out means the
   database. Then something that was forgotten looks like a decision.
 - **Pass each library every value that it would look up,** and leave the environment alone. It
@@ -678,9 +673,6 @@ Seven open pull requests repair or test code that these steps delete: [#1846], [
 - **An optional `api_key`.** A forgotten key would be found by the first request.
 - **Keep several workers and give them a copy of the settings.** It suits a single machine, but
   keeps the metrics code and adds a copy of the secrets to protect.
-- **The settings class in the component's own module.** The loader would need every extra, or
-  would have to import a module only after reading the provider's name, and then the reference
-  couldn't be generated without all extras.
 
 [#1600]: https://github.com/MemMachine/MemMachine/issues/1600
 [#1709]: https://github.com/MemMachine/MemMachine/issues/1709
@@ -693,10 +685,12 @@ Seven open pull requests repair or test code that these steps delete: [#1846], [
 [#1851]: https://github.com/MemMachine/MemMachine/pull/1851
 [#1868]: https://github.com/MemMachine/MemMachine/issues/1868
 [#1873]: https://github.com/MemMachine/MemMachine/issues/1873
+[#1877]: https://github.com/MemMachine/MemMachine/issues/1877
 [#1878]: https://github.com/MemMachine/MemMachine/issues/1878
 [#1889]: https://github.com/MemMachine/MemMachine/issues/1889
 [#1926]: https://github.com/MemMachine/MemMachine/issues/1926
 [#1930]: https://github.com/MemMachine/MemMachine/pull/1930
+[#1931]: https://github.com/MemMachine/MemMachine/pull/1931
 [#1973]: https://github.com/MemMachine/MemMachine/issues/1973
 [#1997]: https://github.com/MemMachine/MemMachine/issues/1997
 [#2008]: https://github.com/MemMachine/MemMachine/issues/2008
