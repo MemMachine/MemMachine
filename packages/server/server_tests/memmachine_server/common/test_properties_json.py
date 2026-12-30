@@ -12,6 +12,10 @@ from memmachine_server.common.properties_json import (
 
 
 class TestEncodeDecodeRoundTrip:
+    def test_unicode(self):
+        original = {"key\U0001f680": "\ud7ff\ue000\U00010000"}
+        assert decode_properties(encode_properties(original)) == original
+
     def test_bool(self):
         original = {"flag": True}
         assert decode_properties(encode_properties(original)) == original
@@ -141,6 +145,21 @@ class TestDecodeErrors:
 
 
 class TestEncodeErrors:
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+    def test_non_finite_float(self, value):
+        with pytest.raises(ValueError, match="finite"):
+            encode_properties({"score": value})
+
+    @pytest.mark.parametrize("text", ["a\x00b", chr(0xD800), chr(0xDFFF)])
+    def test_invalid_key(self, text):
+        with pytest.raises(ValueError, match="Property key"):
+            encode_properties({text: 1})
+
+    @pytest.mark.parametrize("text", ["a\x00b", chr(0xD800), chr(0xDFFF)])
+    def test_invalid_string_value(self, text):
+        with pytest.raises(ValueError, match="Property value"):
+            encode_properties({"name": text})
+
     def test_unsupported_type(self):
         with pytest.raises(ValueError, match="Unsupported property value type"):
             encode_properties(cast(Any, {"x": [1, 2, 3]}))

@@ -216,6 +216,16 @@ async def test_add_segments_and_get_contexts(
 
 
 @pytest.mark.asyncio
+async def test_add_segments_rejects_invalid_properties(
+    partition: SQLAlchemySegmentStorePartition,
+) -> None:
+    invalid = _seg(properties={"name": "a\x00b"})
+    with pytest.raises(ValueError, match="Property value"):
+        await partition.add_segments(_links(_seg(), invalid))
+    assert await _row_counts(partition, PARTITION_UUID) == (0, 0)
+
+
+@pytest.mark.asyncio
 async def test_add_segments_with_properties(
     partition: SQLAlchemySegmentStorePartition,
 ) -> None:

@@ -10,6 +10,8 @@ Datetimes additionally include a timezone offset::
     {"field_name": {"t": "datetime", "v": utc_iso_value, "tz": offset_seconds}}
 """
 
+import math
+import re
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta, timezone
 
@@ -23,6 +25,8 @@ from memmachine_server.common.utils import ensure_tz_aware, utc_offset_seconds
 PROPERTY_TYPE_KEY = "t"
 PROPERTY_VALUE_KEY = "v"
 PROPERTY_TIMEZONE_OFFSET_KEY = "tz"
+
+_INVALID_JSONB_TEXT = re.compile(r"[\x00\ud800-\udfff]")
 
 _EXPECTED_KEYS = frozenset({PROPERTY_TYPE_KEY, PROPERTY_VALUE_KEY})
 _EXPECTED_DATETIME_KEYS = frozenset(
@@ -48,6 +52,12 @@ def encode_properties(
         type_name = PROPERTY_TYPE_TO_PROPERTY_TYPE_NAME.get(type(value))
         if type_name is None:
             raise ValueError(f"Unsupported property value type: {type(value)!r}")
+        if _INVALID_JSONB_TEXT.search(key):
+            raise ValueError("Property key contains U+0000 or a surrogate code point")
+        if isinstance(value, str) and _INVALID_JSONB_TEXT.search(value):
+            raise ValueError("Property value contains U+0000 or a surrogate code point")
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError("Property float must be finite")
         if isinstance(value, datetime):
             aware_value = ensure_tz_aware(value)
             encoded[key] = {
