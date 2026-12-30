@@ -23,10 +23,10 @@ name, and makes it unreachable to every request that resolves the name
 afterward, in one transaction.
 
 The components that this design concerns are the session data manager, the
-episode store, the episodic memory manager with its instance cache, short-term
-memory, long-term memory, and semantic memory. They keep their schemas, since
-the design meets this aim with the fewest changes. It does not settle how a
-component should store its data. The design relies on one property of a
+episode store, the episodic memory manager with its instance cache, long-term
+memory, and semantic memory. They keep their schemas, since the design meets
+this aim with the fewest changes. It does not settle how a component should
+store its data. The design relies on one property of a
 component: it stores a partition's data under a single string, and treats that
 string as opaque. Semantic memory lacks that property, and [Semantic
 memory](#semantic-memory) describes what follows. [What this design leaves
@@ -36,7 +36,7 @@ open](#what-this-design-leaves-open) lists what this design does not decide.
 
 A partition's data is spread over several components. The session data manager
 stores the partition's record, which has the partition's description and
-configuration, and it stores short-term memory's summary. The episode store
+configuration. The episode store
 stores the partition's episodes. Long-term memory stores its data in event
 memory or in declarative memory.
 
@@ -68,7 +68,7 @@ registry](partition_registry.md). The registry mints a UUID for each partition
 created under a name, and the string of that UUID is the partition's key. A
 request that reads or writes a partition's episodic data resolves the
 partition's name to its UUID, and calls the components with the key. The session
-data manager, the episode store, short-term memory, and long-term memory store a
+data manager, the episode store, and long-term memory store a
 partition's data under the key: it is the value of their `session_key` parameter
 (`session_id` in long-term memory's configuration), which they treat as opaque.
 In the `MemMachine` class, the name is the `session_key` argument, and the key
@@ -92,8 +92,7 @@ purge](#deletion-and-purge)).
 ### What a component stores under the key
 
 - The session data manager stores the partition's record, which has the
-  partition's description and configuration. It stores short-term memory's
-  summary beside the record.
+  partition's description and configuration.
 - The episode store stores the partition's episodes.
 - Long-term memory stores its data in event memory or in declarative memory.
   Event memory has its own partition namespace, and it stores a MemMachine
@@ -119,7 +118,7 @@ two components by calling their operations.
 
 | Store | Create | Purge | Drop |
 |---|---|---|---|
-| Session data | Writes the partition's record. | Deletes nothing, so the purge is finished at once. | Deletes the record. The summary is deleted with it, by cascade. |
+| Session data | Writes the partition's record. | Deletes nothing, so the purge is finished at once. | Deletes the record. |
 | Episodes | Does nothing. | Deletes one batch of the episodes stored under the key; the purge is finished once none remain. When the deployment configures semantic storage, it first deletes the history and citations that semantic memory has for those episodes. | Does nothing. |
 | Long-term memory | When the deployment configures event memory, creates the event memory partition for the key. | When the deployment configures event memory, deletes the event memory partition for the key, by name. When the partition's record selects declarative memory, deletes all of the partition's episodes in declarative memory. The purge is finished after that one call. | Does nothing. |
 
@@ -323,8 +322,7 @@ request reports it.
 The registry's tables are in the database that the `session_manager`
 configuration names, and `memmachine-server prepare` creates them. The same
 configuration sets the namespace's retention. The retention has to be longer
-than any request takes to finish its writes, including the writes a request
-starts in the background, such as short-term memory's summary. A write under the
+than any request takes to finish its writes. A write under the
 key that was running at the unregistration has then finished before the purge
 rounds start, and they delete it.
 
@@ -484,10 +482,9 @@ That data is therefore deleted after the two retentions, one after the other.
   request that opens the long-term memory of a partition that uses event
   memory creates the event memory partition if none exists (see
   [Creation](#creation)).
-- **How the server's work is divided among the components:** whether short-term
-  memory's summary moves out of the session data manager, whether the instance
-  cache is shared across processes, and whether MemMachine stops writing an
-  episode to each memory itself.
+- **How the server's work is divided among the components:** whether the
+  instance cache is shared across processes, and whether MemMachine stops
+  writing an episode to each memory itself.
 - **Whether the requests that treat a pending partition as absent (see
   [Creation](#creation)) report it as pending.**
 - **Renaming a partition.** The registry has no rename operation, and semantic

@@ -9,7 +9,6 @@ from memmachine_common.api.spec import (
     EpisodeResponse,
     EpisodicSearchLongTermMemory,
     EpisodicSearchResult,
-    EpisodicSearchShortTermMemory,
     SearchResult,
     SearchResultContent,
     SemanticFeature,
@@ -274,9 +273,6 @@ class TestFormatSearchResult:
             content=SearchResultContent(
                 episodic_memory=EpisodicSearchResult(
                     long_term_memory=EpisodicSearchLongTermMemory(episodes=[ep]),
-                    short_term_memory=EpisodicSearchShortTermMemory(
-                        episodes=[], episode_summary=[]
-                    ),
                 ),
                 semantic_memory=None,
             ),
@@ -326,9 +322,6 @@ class TestFormatSearchResult:
             content=SearchResultContent(
                 episodic_memory=EpisodicSearchResult(
                     long_term_memory=EpisodicSearchLongTermMemory(episodes=[ep]),
-                    short_term_memory=EpisodicSearchShortTermMemory(
-                        episodes=[], episode_summary=[]
-                    ),
                 ),
                 semantic_memory=[feature],
             ),

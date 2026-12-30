@@ -37,8 +37,6 @@ from memmachine_server.common.vector_store.data_types import (
     VectorStoreSchema,
 )
 from memmachine_server.common.vector_store.qdrant_vector_store import (
-    _PAYLOAD_PARTITION_UUID,
-    _PAYLOAD_RECORD_UUID,
     QdrantVectorStore,
     QdrantVectorStoreParams,
     QdrantVectorStorePartition,
@@ -59,6 +57,11 @@ INDEXED_PROPERTIES: dict[str, PropertyType] = {
     "active": bool,
     "created_at": datetime,
 }
+
+# The payload keys stored on every Qdrant point, written out so that a change
+# to the stored keys fails these tests.
+_PAYLOAD_PARTITION_UUID = "sys-partition_uuid"
+_PAYLOAD_RECORD_UUID = "sys-record_uuid"
 
 
 async def _stored_uuids(partition) -> set[UUID]:
@@ -947,6 +950,40 @@ class TestFilters:
         uuids = await self._query(partition, v1, "created_at", "<", cutoff)
         assert r1.uuid in uuids
         assert r2.uuid not in uuids
+
+    @pytest.mark.asyncio
+    async def test_a_datetime_is_stored_as_its_instant_in_utc(self, partition):
+        written = datetime(
+            2024, 6, 15, 17, 30, tzinfo=timezone(timedelta(hours=5, minutes=30))
+        )
+        record = _make_record(
+            vector=_normalize([1.0, 0.0, 0.0]), properties={"created_at": written}
+        )
+        await partition.upsert(records=[record])
+
+        [point] = await partition._client.retrieve(
+            collection_name=partition._vector_store_name,
+            ids=[str(partition._point_id(record.uuid))],
+            with_payload=True,
+        )
+        kept = datetime.fromisoformat(point.payload["created_at"])
+        assert kept == written
+        assert kept.utcoffset() == timedelta(0)
+
+    @pytest.mark.asyncio
+    async def test_a_datetime_with_a_seconds_offset_is_matched_by_its_instant(
+        self, partition
+    ):
+        """An offset may have a seconds component, as local mean time does."""
+        v1 = _normalize([1.0, 0.0, 0.0])
+        written = datetime(
+            2024, 6, 15, 12, 0, tzinfo=timezone(timedelta(minutes=19, seconds=32))
+        )
+        record = _make_record(vector=v1, properties={"created_at": written})
+        await partition.upsert(records=[record])
+
+        uuids = await self._query(partition, v1, "created_at", "=", written)
+        assert uuids == {record.uuid}
 
     # ── IsNull ──
 

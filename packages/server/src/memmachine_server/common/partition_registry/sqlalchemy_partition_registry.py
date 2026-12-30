@@ -50,8 +50,8 @@ from memmachine_server.common.sql import validate_engine_connections, write_conn
 from memmachine_server.common.utils import ensure_tz_aware
 
 from .data_types import (
-    _PARTITION_NAME_MAX_BYTES,
-    _PARTITION_NAMESPACE_MAX_BYTES,
+    PARTITION_NAME_MAX_BYTES,
+    PARTITION_NAMESPACE_MAX_BYTES,
     ListedPartition,
     PartitionAlreadyConfirmedError,
     PartitionAlreadyExistsError,
@@ -86,14 +86,14 @@ class PartitionRow(BasePartitionRegistry):
     __tablename__ = "partition_registry_pt"
 
     partition_namespace: MappedColumn[str] = mapped_column(
-        String(_PARTITION_NAMESPACE_MAX_BYTES), primary_key=True
+        String(PARTITION_NAMESPACE_MAX_BYTES), primary_key=True
     )
     # Names are sorted by their UTF-8 bytes, which the range read in
     # `_list_partitions` depends on. PostgreSQL needs the `C` collation for
     # that. SQLite's default collation already compares bytes.
     partition_name: MappedColumn[str] = mapped_column(
-        String(_PARTITION_NAME_MAX_BYTES).with_variant(
-            String(_PARTITION_NAME_MAX_BYTES, collation="C"), "postgresql"
+        String(PARTITION_NAME_MAX_BYTES).with_variant(
+            String(PARTITION_NAME_MAX_BYTES, collation="C"), "postgresql"
         ),
         primary_key=True,
     )
@@ -118,7 +118,7 @@ class PurgeQueueRow(BasePartitionRegistry):
 
     partition_uuid: MappedColumn[UUID] = mapped_column(Uuid, primary_key=True)
     partition_namespace: MappedColumn[str] = mapped_column(
-        String(_PARTITION_NAMESPACE_MAX_BYTES), nullable=False
+        String(PARTITION_NAMESPACE_MAX_BYTES), nullable=False
     )
     enqueued_at: MappedColumn[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False

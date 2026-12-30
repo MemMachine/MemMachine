@@ -22,7 +22,9 @@ registry](partition_registry.md),
   ids](#point-ids)).
 - **Declared properties:** a payload index per property the store declares,
   typed by the property's type. A record or a filter naming any other key is
-  refused.
+  refused. A datetime is written as its instant in UTC: a filter compares only
+  instants, a search answers with record UUIDs and scores, and qdrant-client
+  drops the seconds component of an offset.
 - **Strict mode:** the collection is created with filtering on unindexed
   fields off, for reads and updates alike, so the server refuses a filter on
   a field it has not indexed instead of scanning for it. Every key a filter

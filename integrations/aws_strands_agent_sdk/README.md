@@ -224,7 +224,7 @@ All tool methods return dictionaries with a `status` field:
 ## Notes
 
 - The tools automatically manage memory sessions
-- Memories are stored in both episodic (short-term) and profile (long-term) memory
+- Memories are stored in both episodic and semantic (profile) memory
 - Search queries are embedded and compared semantically
 - Tool schemas follow AWS Bedrock tool specification format
 

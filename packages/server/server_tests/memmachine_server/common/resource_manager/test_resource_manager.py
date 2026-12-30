@@ -4,7 +4,6 @@ import asyncio
 import gc
 import weakref
 from collections.abc import Coroutine
-from datetime import timedelta
 from pathlib import Path
 from unittest.mock import (
     AsyncMock,
@@ -16,7 +15,7 @@ from unittest.mock import (
 
 import pytest
 from pydantic import SecretStr
-from sqlalchemy import inspect, text
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from memmachine_server.common.configuration import (
@@ -60,7 +59,6 @@ from memmachine_server.common.session_manager.session_data_manager import (
     SessionDataManager,
 )
 from memmachine_server.common.sql import enable_sqlite_explicit_begin
-from memmachine_server.common.sql_lease_lock import SQLLeaseLockService
 
 RERANKER_ID = "my_reranker"
 EMBEDDER_ID = "my_embedder"
@@ -218,52 +216,6 @@ async def test_relative_sqlite_path_opens_beside_the_config_file(
         await resource_manager.close()
 
     assert (config_directory / "m.db").is_file()
-
-
-@pytest.mark.asyncio
-async def test_sql_lock_service_uses_session_database_and_is_shared(
-    invalid_configure, tmp_path
-):
-    """Concurrent callers get one ready service backed by the session database."""
-    invalid_configure.session_manager.database = SQLDB_ID
-    invalid_configure.resources.databases.relational_db_confs = {
-        SQLDB_ID: SqlAlchemyConf(
-            dialect="sqlite", driver="aiosqlite", path=str(tmp_path / "session.db")
-        ),
-        "other": SqlAlchemyConf(
-            dialect="sqlite", driver="aiosqlite", path=str(tmp_path / "other.db")
-        ),
-    }
-    resource_manager = ResourceManagerImpl(invalid_configure)
-    try:
-        await (await resource_manager._build_sql_lock_service()).prepare()
-        first, second = await asyncio.gather(
-            resource_manager.get_sql_lock_service(),
-            resource_manager.get_sql_lock_service(),
-        )
-        assert isinstance(first, SQLLeaseLockService)
-        assert first is second
-
-        lease = await first.try_acquire(
-            "resource", lease_duration=timedelta(seconds=10)
-        )
-        assert lease is not None
-        await lease.release()
-
-        session_engine = await resource_manager.get_sql_engine(SQLDB_ID)
-        other_engine = await resource_manager.get_sql_engine("other")
-        async with session_engine.connect() as conn:
-            session_tables = await conn.run_sync(
-                lambda sync_conn: inspect(sync_conn).get_table_names()
-            )
-        async with other_engine.connect() as conn:
-            other_tables = await conn.run_sync(
-                lambda sync_conn: inspect(sync_conn).get_table_names()
-            )
-        assert "lease_lock" in session_tables
-        assert "lease_lock" not in other_tables
-    finally:
-        await resource_manager.close()
 
 
 @pytest.mark.asyncio

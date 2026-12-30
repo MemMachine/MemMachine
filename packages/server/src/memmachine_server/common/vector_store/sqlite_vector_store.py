@@ -899,6 +899,11 @@ class SQLiteVectorStore(VectorStore):
             Column("row_id", Integer, primary_key=True, autoincrement=True),
             Column("uuid", Uuid, nullable=False, unique=True),
             *property_columns(self._store_schema.indexed_properties),
+            # Without AUTOINCREMENT, SQLite gives the row_id of a deleted highest
+            # row to the next insert. query() resolves scored keys to rows without
+            # a lock, so a scored key could resolve to a record other than the one
+            # the engine scored.
+            sqlite_autoincrement=True,
         )
         property_indexes(records_table, self._store_schema.indexed_properties)
         return records_table

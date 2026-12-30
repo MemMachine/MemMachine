@@ -39,15 +39,17 @@ from memmachine_server.common.vector_store.sqlite_properties import (
     property_column_name,
 )
 from memmachine_server.common.vector_store.sqlite_vector_store import (
+    BaseSQLiteVectorStore,
     IndexLoadError,
     SQLiteVectorStore,
     SQLiteVectorStoreParams,
     SQLiteVectorStorePartition,
-    _PartitionRow,
-    _PendingOperationRow,
 )
 from memmachine_server.common.vector_store.vector_search_engine.usearch_engine import (
     USearchVectorSearchEngine,
+)
+from memmachine_server.common.vector_store.vector_search_engine.vector_search_engine import (
+    VectorSearchEngine,
 )
 from server_tests.memmachine_server.common.vector_store.declared_schema_contract import (
     DeclaredSchemaContract,
@@ -64,6 +66,13 @@ INDEXED_PROPERTIES: dict[str, PropertyType] = {
     "active": bool,
     "created_at": datetime,
 }
+
+# The store's partition and pending operation tables, read through the public
+# ORM base class.
+partition_table = BaseSQLiteVectorStore.metadata.tables["vector_store_sqlite_pt"]
+pending_operation_table = BaseSQLiteVectorStore.metadata.tables[
+    "vector_store_sqlite_pd_op"
+]
 
 
 def _normalize(vector: list[float]) -> list[float]:
@@ -1157,8 +1166,6 @@ class TestConcurrentAsync:
     @pytest.mark.asyncio
     async def test_concurrent_upserts(self, partition):
         """Multiple concurrent upserts should not error and all records should be persisted."""
-        import asyncio
-
         all_uuids: list[UUID] = []
 
         async def upsert_batch(start: int) -> None:
@@ -1181,8 +1188,6 @@ class TestConcurrentAsync:
     @pytest.mark.asyncio
     async def test_concurrent_upsert_and_query(self, partition):
         """Query during upsert should not error (eventual consistency)."""
-        import asyncio
-
         records = [
             _make_record(vector=_normalize([float(i), 1.0, 0.0])) for i in range(20)
         ]
@@ -1228,6 +1233,136 @@ class TestConcurrentAsync:
         await engine.dispose()
 
 
+# ── row_id reuse (issue #1468) ──
+
+
+class _GatedSearchEngine(VectorSearchEngine):
+    """Delegates to a real engine; the next search() parks after scoring.
+
+    query() scores keys and then resolves them to rows without a lock, so a
+    write can retire a scored row in the gap. The gate parks in that gap.
+    """
+
+    def __init__(self, inner: VectorSearchEngine) -> None:
+        self.inner = inner
+        self.gate: asyncio.Event | None = None
+        self.gate_reached = asyncio.Event()
+
+    async def add(self, vectors):
+        await self.inner.add(vectors)
+
+    async def remove(self, keys):
+        await self.inner.remove(keys)
+
+    async def search(self, vectors, *, limit, allowed_keys=None):
+        results = await self.inner.search(
+            vectors, limit=limit, allowed_keys=allowed_keys
+        )
+        if self.gate is not None:
+            gate, self.gate = self.gate, None
+            self.gate_reached.set()
+            await gate.wait()
+        return results
+
+    async def save(self, path):
+        await self.inner.save(path)
+
+    async def load(self, path):
+        await self.inner.load(path)
+
+
+class TestRowIdReuse:
+    """Regression tests for row_id reuse (issue #1468).
+
+    Without AUTOINCREMENT, SQLite assigns max(row_id) + 1, so a deleted record's
+    id can go to the next insert. The read path resolves scored keys to rows
+    without a lock, so these tests pin the id policy itself.
+    """
+
+    async def _row_id_of(self, partition, record_uuid):
+        async with partition._create_session() as session:
+            return (
+                await session.execute(
+                    select(partition._records_table.c.row_id).where(
+                        partition._records_table.c.uuid == record_uuid
+                    )
+                )
+            ).scalar_one()
+
+    @pytest.mark.asyncio
+    async def test_row_ids_are_never_reused(self, partition):
+        """A new record must not be assigned a previously deleted row_id."""
+        record_a = _make_record(vector=_normalize([1.0, 0.0, 0.0]))
+        await partition.upsert(records=[record_a])
+        row_id_a = await self._row_id_of(partition, record_a.uuid)
+
+        await partition.delete(record_uuids=[record_a.uuid])
+
+        record_b = _make_record(vector=_normalize([0.0, 1.0, 0.0]))
+        await partition.upsert(records=[record_b])
+        row_id_b = await self._row_id_of(partition, record_b.uuid)
+
+        assert row_id_b != row_id_a
+
+    @pytest.mark.asyncio
+    async def test_a_query_cannot_return_a_record_it_never_scored(self, tmp_path):
+        """A key the engine scored must never resolve to a later record.
+
+        Writes run freely between scoring and row lookup, so a reused row_id
+        would return a never-scored record with another's score: here, a
+        record orthogonal to the query as a perfect hit. With ids never reused
+        the stale key matches no row and is dropped.
+        """
+        db_path = tmp_path / "test.db"
+        engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+        enable_sqlite_explicit_begin(engine)
+        enable_sqlite_foreign_keys(engine)
+        gated_engines: list[_GatedSearchEngine] = []
+
+        def factory(ndim, metric):
+            gated = _GatedSearchEngine(
+                USearchVectorSearchEngine(num_dimensions=ndim, similarity_metric=metric)
+            )
+            gated_engines.append(gated)
+            return gated
+
+        store = SQLiteVectorStore(_params(engine, vector_search_engine_factory=factory))
+        await store.prepare()
+        await store.startup()
+        # The store built one engine at construction, to refuse what no
+        # engine of the factory can serve; the partition's is the next.
+        gated_engines.clear()
+        try:
+            partition = await _created(store)
+            (gated_engine,) = gated_engines
+
+            scored = _make_record(vector=_normalize([1.0, 0.0, 0.0]))
+            await partition.upsert(records=[scored])
+
+            # The query parks holding the scored key: the highest row_id, and
+            # so the one a reused id would hand out next.
+            gate = asyncio.Event()
+            gated_engine.gate = gate
+            query_task = asyncio.create_task(
+                partition.query(query_vectors=[_normalize([1.0, 0.0, 0.0])], limit=1)
+            )
+            await gated_engine.gate_reached.wait()
+
+            await partition.delete(record_uuids=[scored.uuid])
+            successor = _make_record(vector=_normalize([0.0, 1.0, 0.0]))
+            await partition.upsert(records=[successor])
+
+            gate.set()
+            results = await query_task
+
+            assert [match.record_uuid for match in results[0].matches] == [], (
+                "a record the engine never scored was returned"
+            )
+        finally:
+            await store.shutdown()
+            await engine.dispose()
+
+
 # ── Crash recovery & pending operations ──
 
 
@@ -1253,7 +1388,7 @@ async def _pending_operation_count(engine) -> int:
     async with session_factory() as session:
         return (
             await session.execute(
-                select(func.count()).select_from(_PendingOperationRow)
+                select(func.count()).select_from(pending_operation_table)
             )
         ).scalar_one()
 
@@ -1262,7 +1397,7 @@ async def _set_all_pending_operations_unapplied(engine) -> None:
     """Mark all pending operations as unapplied (simulates crash before engine apply)."""
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
     async with session_factory() as session, session.begin():
-        await session.execute(update(_PendingOperationRow).values(applied=False))
+        await session.execute(update(pending_operation_table).values(applied=False))
 
 
 async def _unapplied_operation_counts(engine) -> dict[str, int]:
@@ -1271,9 +1406,9 @@ async def _unapplied_operation_counts(engine) -> dict[str, int]:
     async with session_factory() as session:
         rows = (
             await session.execute(
-                select(_PendingOperationRow.vector_store_name, func.count())
-                .where(_PendingOperationRow.applied.is_(False))
-                .group_by(_PendingOperationRow.vector_store_name)
+                select(pending_operation_table.c.vector_store_name, func.count())
+                .where(pending_operation_table.c.applied.is_(False))
+                .group_by(pending_operation_table.c.vector_store_name)
             )
         ).all()
     return {row[0]: row[1] for row in rows}
@@ -1489,9 +1624,9 @@ async def _get_index_saved(engine, partition_uuid: UUID) -> bool | None:
     async with session_factory() as session:
         return (
             await session.execute(
-                select(_PartitionRow.index_saved).where(
-                    _PartitionRow.vector_store_name == VECTOR_STORE_NAME,
-                    _PartitionRow.partition_uuid == partition_uuid,
+                select(partition_table.c.index_saved).where(
+                    partition_table.c.vector_store_name == VECTOR_STORE_NAME,
+                    partition_table.c.partition_uuid == partition_uuid,
                 )
             )
         ).scalar_one_or_none()
@@ -1937,8 +2072,8 @@ async def _unapplied_pending_count(engine: AsyncEngine) -> int:
         return int(
             await connection.scalar(
                 select(func.count())
-                .select_from(_PendingOperationRow)
-                .where(_PendingOperationRow.applied.is_(False))
+                .select_from(pending_operation_table)
+                .where(pending_operation_table.c.applied.is_(False))
             )
             or 0
         )
@@ -1992,7 +2127,7 @@ class TestMoreRecordsThanOneStatementCanBind:
             # Mark every operation unapplied so the final count checks the replay.
             async with async_sessionmaker(engine)() as session, session.begin():
                 await session.execute(
-                    update(_PendingOperationRow).values(applied=False)
+                    update(pending_operation_table).values(applied=False)
                 )
 
             await vector_store.shutdown()
