@@ -24,6 +24,7 @@ from sqlalchemy import (
     delete,
     insert,
     select,
+    text,
     union,
     update,
 )
@@ -132,6 +133,12 @@ class VectorSemanticFeature(BaseVectorSemanticStorage):
             "tag_id",
             "feature",
         ),
+        # Feature ids are handed to clients, so an id must never be reused
+        # for a different feature. Without AUTOINCREMENT, SQLite assigns
+        # max(rowid) + 1 and reissues the id of a deleted highest row;
+        # PostgreSQL sequences never reuse ids. See prepare() for the
+        # migration of tables created before this was set.
+        {"sqlite_autoincrement": True},
     )
 
     def to_typed_model(
@@ -201,6 +208,86 @@ class VectorStoreSemanticStorage(SemanticStorage):
     async def prepare(self) -> None:
         async with self._engine.begin() as conn:
             await conn.run_sync(BaseVectorSemanticStorage.metadata.create_all)
+        if self._engine.dialect.name == "sqlite":
+            await self._migrate_sqlite_feature_table()
+
+    async def _migrate_sqlite_feature_table(self) -> None:
+        """Rebuild a pre-AUTOINCREMENT feature table so ids are never reused.
+
+        ``create_all`` leaves an existing table untouched, and SQLite cannot
+        add AUTOINCREMENT in place, so copy the rows into a freshly created
+        table, following SQLite's recommended table-rebuild procedure:
+        foreign keys off and legacy rename semantics, both set outside a
+        transaction (the pragmas are no-ops inside one), so the citations
+        table keeps referencing the feature table by name and its rows are
+        not cascade-deleted with the old table. Inserting the existing ids
+        also seeds ``sqlite_sequence`` with the current maximum, so the
+        next id continues from there.
+        """
+        table = VectorSemanticFeature.__table__
+        async with self._engine.connect() as conn:
+            conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
+            row = (
+                await conn.execute(
+                    text(
+                        "SELECT sql FROM sqlite_master "
+                        "WHERE type = 'table' AND name = :name"
+                    ),
+                    {"name": table.name},
+                )
+            ).first()
+            if row is None or "AUTOINCREMENT" in (row[0] or "").upper():
+                return
+
+            legacy_name = f"{table.name}__pre_autoincrement"
+            await conn.execute(text("PRAGMA foreign_keys = OFF"))
+            await conn.execute(text("PRAGMA legacy_alter_table = ON"))
+            try:
+                await conn.execute(text("BEGIN IMMEDIATE"))
+                try:
+                    # Index names are database-global in SQLite; drop the
+                    # old table's indexes so creating the new table can
+                    # reuse their names.
+                    index_names = (
+                        await conn.execute(
+                            text(
+                                "SELECT name FROM sqlite_master "
+                                "WHERE type = 'index' AND tbl_name = :name "
+                                "AND sql IS NOT NULL"
+                            ),
+                            {"name": table.name},
+                        )
+                    ).scalars()
+                    for index_name in index_names:
+                        await conn.execute(text(f'DROP INDEX IF EXISTS "{index_name}"'))
+                    await conn.execute(
+                        text(f'ALTER TABLE "{table.name}" RENAME TO "{legacy_name}"')
+                    )
+                    await conn.run_sync(table.create)
+                    columns = ", ".join(f'"{column.name}"' for column in table.columns)
+                    await conn.execute(
+                        text(
+                            f'INSERT INTO "{table.name}" ({columns}) '
+                            f'SELECT {columns} FROM "{legacy_name}"'
+                        )
+                    )
+                    await conn.execute(text(f'DROP TABLE "{legacy_name}"'))
+                    violations = (
+                        await conn.execute(text("PRAGMA foreign_key_check"))
+                    ).fetchall()
+                except BaseException:
+                    await conn.execute(text("ROLLBACK"))
+                    raise
+                if violations:
+                    await conn.execute(text("ROLLBACK"))
+                    raise RuntimeError(
+                        "Feature table migration left foreign key "
+                        f"violations: {violations}"
+                    )
+                await conn.execute(text("COMMIT"))
+            finally:
+                await conn.execute(text("PRAGMA legacy_alter_table = OFF"))
+                await conn.execute(text("PRAGMA foreign_keys = ON"))
 
     async def startup(self) -> None:
         pass

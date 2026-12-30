@@ -255,3 +255,23 @@ async def test_an_engine_on_in_memory_sqlite_is_refused(url):
             validate_engine_connections(engine)
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_an_autocommit_connection_manages_its_own_transaction(database):
+    """AUTOCOMMIT connections get no BEGIN from the explicit-begin hook.
+
+    A table rebuild must set pragmas such as foreign_keys outside a
+    transaction (they are no-ops inside one) and then BEGIN itself; the
+    hook emitting BEGIN on the first statement would break both.
+    """
+    _, engine = database
+    async with engine.connect() as connection:
+        connection = await connection.execution_options(isolation_level="AUTOCOMMIT")
+        await connection.execute(text("PRAGMA foreign_keys = OFF"))
+        assert (await connection.execute(text("PRAGMA foreign_keys"))).scalar() == 0
+        await connection.execute(text("BEGIN IMMEDIATE"))
+        await connection.execute(text("INSERT INTO t (k) VALUES (1)"))
+        await connection.execute(text("COMMIT"))
+        await connection.execute(text("PRAGMA foreign_keys = ON"))
+    assert await _keys(engine) == [1]
