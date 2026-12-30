@@ -11,9 +11,6 @@ from collections.abc import Awaitable, Callable
 from typing import Final, override
 from uuid import UUID
 
-from memmachine_server.common.configuration.episodic_config import (
-    DeclarativeLongTermMemoryConf,
-)
 from memmachine_server.common.errors import SessionNotFoundError
 from memmachine_server.common.filter.filter_parser import (
     Comparison as FilterComparison,
@@ -25,7 +22,6 @@ from memmachine_server.common.resource_manager.resource_manager import (
 from memmachine_server.episodic_memory.long_term_memory.service_locator import (
     create_event_memory_storage,
     delete_event_memory_storage,
-    delete_long_term_memory_storage,
 )
 
 EPISODE_DELETE_BATCH_SIZE: Final[int] = 1000
@@ -125,14 +121,13 @@ class LongTermMemoryPartitionedStore(PartitionedStore):
 
     Creating a partition creates its event memory partition, when the
     deployment configures event memory. Purging deletes that event memory
-    partition by name and, when the partition's record selects declarative
-    memory, the partition's episodes in declarative memory. The purge is
-    finished after that one call. Event memory's own registry and purge
-    rounds delete the event memory partition's data afterward.
+    partition by name, and the purge is finished after that one call. Event
+    memory's own registry and purge rounds delete the event memory
+    partition's data afterward.
     """
 
     def __init__(self, resource_manager: ResourceManagerImpl) -> None:
-        """Initialize with the resource manager that provides the long-term memory backends."""
+        """Initialize with the resource manager that provides event memory's stores."""
         self._resource_manager = resource_manager
 
     @override
@@ -141,18 +136,7 @@ class LongTermMemoryPartitionedStore(PartitionedStore):
 
     @override
     async def purge_partition(self, partition_uuid: UUID) -> bool:
-        session_key = str(partition_uuid)
-        await delete_event_memory_storage(session_key, self._resource_manager)
-        session_data_manager = await self._resource_manager.get_session_data_manager()
-        session_info = await session_data_manager.get_session_info(session_key)
-        if session_info is not None and isinstance(
-            session_info.episode_memory_conf.long_term_memory,
-            DeclarativeLongTermMemoryConf,
-        ):
-            await delete_long_term_memory_storage(
-                session_info.episode_memory_conf.long_term_memory,
-                self._resource_manager,
-            )
+        await delete_event_memory_storage(str(partition_uuid), self._resource_manager)
         return False
 
     @override

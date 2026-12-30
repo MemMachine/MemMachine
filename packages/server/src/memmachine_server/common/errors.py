@@ -28,17 +28,6 @@ class RerankerNotFoundError(ResourceNotFoundError):
         )
 
 
-class EmbedderNotFoundError(ResourceNotFoundError):
-    """Error when a specified embedder is not found."""
-
-    def __init__(self, embedder_name: str) -> None:
-        """Initialize with the name of the missing embedder."""
-        self.embedder_name = embedder_name
-        super().__init__(
-            f"Embedder '{embedder_name}' is not defined in the configuration."
-        )
-
-
 class LanguageModelNotFoundError(ResourceNotFoundError):
     """Error when a specified language model is not found."""
 

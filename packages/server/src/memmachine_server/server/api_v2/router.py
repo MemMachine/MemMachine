@@ -69,9 +69,8 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from memmachine_server import MemMachine
 from memmachine_server.common.api.version import get_version
 from memmachine_server.common.configuration.episodic_config import (
-    DeclarativeLongTermMemoryConf,
     EpisodicMemoryConfPartial,
-    EventLongTermMemoryConf,
+    LongTermMemoryConf,
     LongTermMemoryConfPartial,
 )
 from memmachine_server.common.errors import (
@@ -114,23 +113,16 @@ router = APIRouter()
 def _ltm_partial_from_project_config(
     config: ProjectConfig,
 ) -> LongTermMemoryConfPartial:
-    """Translate a v2 ProjectConfig into a LongTermMemoryConfPartial.
-
-    Backend selection follows the parse-time default: if the client sets
-    `backend` explicitly, honor it; otherwise leave it None and let the
-    server-side config determine the resolution (declarative for legacy
-    configs, event for wizard-generated ones).
-    """
+    """Translate a v2 ProjectConfig into a LongTermMemoryConfPartial."""
     return LongTermMemoryConfPartial(
         backend=config.backend,
         embedder=config.embedder or None,
         reranker=config.reranker or None,
-        vector_graph_store=config.vector_graph_store or None,
     )
 
 
 def _project_config_from_ltm(
-    ltm: DeclarativeLongTermMemoryConf | EventLongTermMemoryConf | None,
+    ltm: LongTermMemoryConf | None,
 ) -> ProjectConfig:
     """Surface a long-term-memory full conf as a v2 ProjectConfig."""
     if ltm is None:
@@ -138,20 +130,11 @@ def _project_config_from_ltm(
             backend=None,
             embedder="",
             reranker="",
-            vector_graph_store="",
-        )
-    if isinstance(ltm, EventLongTermMemoryConf):
-        return ProjectConfig(
-            backend="event",
-            embedder="",
-            reranker=ltm.reranker or "",
-            vector_graph_store="",
         )
     return ProjectConfig(
-        backend="declarative",
-        embedder=ltm.embedder,
-        reranker=ltm.reranker,
-        vector_graph_store=ltm.vector_graph_store,
+        backend="event",
+        embedder="",
+        reranker=ltm.reranker or "",
     )
 
 

@@ -255,7 +255,7 @@ class StoreHealthChecker:
         """Start a check of each store of one kind, named in use or held."""
         checks: list[_Check] = []
         # A held client is checked whether or not the configuration names it:
-        # something built it, so it is in use, as a store a project selected.
+        # something built it, so it is in use.
         # One the required ids do not name is optional.
         for name in dict.fromkeys([*configured, *held]):
             is_required = name in required
