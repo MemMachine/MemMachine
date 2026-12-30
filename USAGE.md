@@ -26,7 +26,7 @@ The easiest way to get started is using Docker with the provided compose script:
 # - Create .env file if needed
 # - Generate cfg.yml (or configuration.yml) with provider choice (OpenAI, Bedrock, or Ollama)
 # - Set up API keys
-# - Start all services (MemMachine, Neo4j, PostgreSQL)
+# - Start all services (MemMachine, PostgreSQL, Qdrant)
 
 # Other useful commands:
 ./memmachine-compose.sh stop      # Stop services
@@ -55,7 +55,7 @@ pip install "memmachine-server[gpu]"
 pip install "memmachine-server[postgres,milvus,bedrock]"
 ```
 
-The extras are `postgres`, `bedrock`, `cohere`, `sqlite-vec`, `qdrant`, `milvus`, `nebula`, `litellm`, `hnswlib` and `gpu`; the install guide lists the provider each one serves. A provider whose extra is missing fails with an error naming the extra to install. The Docker image already includes `postgres`, `bedrock`, `cohere`, `qdrant` and `milvus`.
+The extras are `postgres`, `bedrock`, `cohere`, `sqlite-vec`, `qdrant`, `milvus`, `litellm`, `hnswlib` and `gpu`; the install guide lists the provider each one serves. A provider whose extra is missing fails with an error naming the extra to install. The Docker image already includes `postgres`, `bedrock`, `cohere`, `qdrant` and `milvus`.
 
 ### Running the Server
 
@@ -644,7 +644,7 @@ except requests.HTTPError as e:
 
 MemMachine is configured via a YAML file. The file can be named `cfg.yml` (recommended in documentation) or `configuration.yml` (used in Docker setups). Key sections include:
 
-- **`resources.databases`**: Database connections (Neo4j for episodic, PostgreSQL for semantic)
+- **`resources.databases`**: Database connections (such as PostgreSQL, and a vector store for episodic memory)
 - **`resources.embedders`**: Embedding model configurations (OpenAI, AWS Bedrock, Ollama, etc.)
 - **`resources.language_models`**: LLM configurations for semantic extraction and retrieval agent usage
 - **`episodic_memory`**: Episodic memory settings
