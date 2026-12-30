@@ -305,6 +305,18 @@ async def _event_memory_partition_registry(
     )
 
 
+async def start_event_memory_purge(resource_manager: CommonResourceManager) -> None:
+    """Start purge rounds even if this server never opens a session."""
+    ids = resource_manager.config.event_memory_ids()
+    if ids is None:
+        return
+    segment_store = await resource_manager.get_segment_store(ids.segment_store)
+    vector_store = await event_backend_vector_store(resource_manager)
+    await _event_memory_partition_registry(
+        resource_manager, segment_store, vector_store
+    )
+
+
 async def prepare_event_memory_storage(
     resource_manager: InstanceOf[CommonResourceManager],
 ) -> None:
