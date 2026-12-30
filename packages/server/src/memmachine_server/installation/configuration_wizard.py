@@ -18,13 +18,13 @@ from memmachine_server.common.configuration import (
     RerankersConf,
     ResourcesConf,
     SemanticMemoryConf,
+    SemanticMemoryStorageBackend,
     ServerConf,
     SessionManagerConf,
 )
 from memmachine_server.common.configuration.database_conf import (
     DatabasesConf,
     MilvusConf,
-    Neo4jConf,
     QdrantConf,
     SqlAlchemyConf,
     SQLiteVectorStoreConf,
@@ -54,9 +54,6 @@ from memmachine_server.common.optional_dependencies import missing_distributions
 from memmachine_server.installation.utilities import (
     DEFAULT_BEDROCK_EMBEDDING_MODEL,
     DEFAULT_BEDROCK_MODEL,
-    DEFAULT_NEO4J_PASSWORD,
-    DEFAULT_NEO4J_URI,
-    DEFAULT_NEO4J_USERNAME,
     DEFAULT_OLLAMA_EMBEDDING_DIMENSIONS,
     DEFAULT_OLLAMA_EMBEDDING_MODEL,
     DEFAULT_OLLAMA_MODEL,
@@ -72,7 +69,6 @@ logger = logging.getLogger(__name__)
 class ConfigurationWizard:
     """Interactive configuration wizard for MemMachine."""
 
-    NEO4J_DB_ID = "neo4j_db"
     SQLITE_DB_ID = "sqlite_db"
     SQLITE_VECTOR_STORE_ID = "sqlite_vector_store"
     SQLITE_VEC_VECTOR_STORE_ID = "sqlite_vec_vector_store"
@@ -95,7 +91,7 @@ class ConfigurationWizard:
         Used as a proxy for "user intends to run Qdrant". The package is the
         `[qdrant]` extra of memmachine-server, so its presence signals the user
         opted in. We don't try to connect — the resulting cfg.yml may still
-        fail at runtime if no Qdrant server is reachable, same risk as Neo4j.
+        fail at runtime if no Qdrant server is reachable.
         """
         return importlib.util.find_spec("qdrant_client") is not None
 
@@ -118,7 +114,6 @@ class ConfigurationWizard:
     class Params:
         """Parameters for the configuration wizard."""
 
-        neo4j_provided: bool
         destination: str
         prompt: bool = False
 
@@ -127,7 +122,6 @@ class ConfigurationWizard:
         self.destination: Path = Path(args.destination)
         self.configuration_path: Path = Path(self.destination, "cfg.yml")
         self.prompt: bool = args.prompt
-        self.neo4j_provided: bool = args.neo4j_provided
 
     def run_wizard(self) -> str:
         """Run the configuration wizard and write the configuration file."""
@@ -166,7 +160,9 @@ class ConfigurationWizard:
         return SemanticMemoryConf(
             llm_model=self.LANGUAGE_MODEL_NAME,
             embedding_model=self.EMBEDDER_NAME,
-            database=self.NEO4J_DB_ID,
+            storage_backend=SemanticMemoryStorageBackend.VECTOR_STORE,
+            feature_store=self.SQLITE_DB_ID,
+            vector_collection=self.vector_store_id,
             config_database=self.SQLITE_DB_ID,
         )
 
@@ -500,14 +496,12 @@ class ConfigurationWizard:
 
     @cached_property
     def database_conf(self) -> DatabasesConf:
-        neo4j_db_conf = self.neo4j_configs
         db_provider = SupportedDB.from_provider("sqlite")
         sqlite_db_conf = cast(
             SqlAlchemyConf,
             db_provider.build_config({"path": "memmachine.db"}),
         )
         databases = DatabasesConf(
-            neo4j_confs={self.NEO4J_DB_ID: neo4j_db_conf},
             relational_db_confs={self.SQLITE_DB_ID: sqlite_db_conf},
         )
         match self.vector_store_id:
@@ -533,27 +527,6 @@ class ConfigurationWizard:
                     )
                 }
         return databases
-
-    @cached_property
-    def neo4j_configs(self) -> Neo4jConf:
-        neo4j_uri = DEFAULT_NEO4J_URI
-        neo4j_username = DEFAULT_NEO4J_USERNAME
-        neo4j_password = DEFAULT_NEO4J_PASSWORD
-        if not self.neo4j_provided:
-            neo4j_uri = input(f"Enter Neo4j URI [{neo4j_uri}]: ").strip() or neo4j_uri
-            neo4j_username = (
-                input(f"Enter Neo4j username [{neo4j_username}]: ").strip()
-                or neo4j_username
-            )
-            neo4j_password = (
-                input(f"Enter Neo4j password [{neo4j_password}]: ").strip()
-                or neo4j_password
-            )
-        return Neo4jConf(
-            uri=neo4j_uri,
-            user=neo4j_username,
-            password=SecretStr(neo4j_password),
-        )
 
     @cached_property
     def api_key(self) -> str:

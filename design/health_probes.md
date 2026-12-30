@@ -71,24 +71,22 @@ types, on a new project reaches. From the configuration as MemMachine
 resolved it at startup, that is:
 
 1. `session_manager.database` and `episode_store.database`;
-2. the stores of the deployment's long-term memory backend
-   (`episodic_memory.long_term_memory.backend`, `declarative` when unset):
-   `vector_graph_store` for declarative; `vector_store`, `segment_store`, and
-   `partition_registry` for event; only while `episodic_memory.enabled` is
-   true and `long_term_memory_enabled` is not false;
-3. event memory's `vector_store`, `segment_store`, and `partition_registry`
-   whenever the deployment configures event memory (sets those three and
-   `embedder`), whatever the backend and whether episodic or long-term memory
-   is enabled: a default add creates the project, even when it then refuses
+2. the deployment's long-term memory stores (`vector_store`, `segment_store`,
+   and `partition_registry` under `episodic_memory.long_term_memory`), only
+   while `episodic_memory.enabled` is true and `long_term_memory_enabled` is
+   not false;
+3. the same stores whenever the deployment configures event memory (sets those
+   three and `embedder`), whether or not episodic or long-term memory is
+   enabled: a default add creates the project, even when it then refuses
    the request, and creating a project creates its event memory partition (see
    [MemMachine partitions](memmachine_partitions.md#creation));
 4. semantic memory's storage (`database`, or `feature_store` and
    `vector_collection` when `storage_backend` is `vector_store`) and its
    `config_database`, only while `semantic_memory.enabled` is true.
 
-Every other checked store is optional: the other backend's stores and a
-disabled section's stores, apart from those item 3 makes required, and any
-held client the configuration does not name. `Configuration.required_database_ids` and
+Every other checked store is optional: a disabled section's stores, apart
+from those item 3 makes required, and any held client the configuration does
+not name. `Configuration.required_database_ids` and
 `Configuration.optional_database_ids` write the two sets out. A round reads
 them once, when it starts, so all of one round's flags come from one reading
 of the configuration, even if it changes while the round waits on its checks.
@@ -105,14 +103,14 @@ only a store every default request needs can take a server out of service;
 the rest are reported.
 
 `packages/server/server_tests/memmachine_server/main/test_default_request_stores.py`
-keeps the rule honest. For each combination of backend, long-term memory on
-or off, semantic memory on or off, and semantic storage backend, it runs a
+keeps the rule honest. For each combination of long-term memory on or off,
+semantic memory on or off, and semantic storage backend, it runs a
 default add and a default search on new projects through the real
 `MemMachine` request path, records the database ids the database manager is
 asked for, and checks that each request's ids are within the required set
 and that the add's and the search's together equal it. (A search alone can
 leave out the episode store, which only an add writes.) Further cases cover
-an unset `long_term_memory_enabled` and backend, long-term memory that
+an unset `long_term_memory_enabled`, long-term memory that
 resolution turns off, and `episodic_memory.enabled` set to `false` or
 `null`, with semantic memory on and off; in the last two every default
 episodic request is refused, and the ids reached still equal the required
@@ -131,7 +129,7 @@ A required store failing fails default requests on every replica alike, so
 - The chart as shipped runs one replica with the `Recreate` strategy, so
   neither of those applies to it. What it gets is a pod kept out of the
   Service until its required stores answer. Its init containers wait only
-  until PostgreSQL and the long-term memory store accept TCP connections,
+  until PostgreSQL and Qdrant accept TCP connections,
   and `prepare` connects to most stores once, so a store that accepts
   connections without answering, or stops answering after the pod started,
   is caught only by readiness. While a required store fails, the Service has
@@ -142,39 +140,25 @@ A required store failing fails default requests on every replica alike, so
 
 ## Limits
 
-- **The configuration cannot see existing projects.** A project can choose
-  its backend and its own `vector_graph_store` when it is created
-  (`_ltm_partial_from_project_config` in
-  `packages/server/src/memmachine_server/server/api_v2/router.py`), and keeps
-  them. Its store is optional, or not named at all, so such a project can
-  fail while readiness answers 200 `degraded`, or `healthy` if the server
-  holds no client for the store. Changing the deployment's backend through the
-  configuration API (`_handle_backend_change` in
-  `packages/server/src/memmachine_server/server/api_v2/config_service.py`)
-  clears the old backend's store ids, apart from `partition_registry`. Existing projects' stores are then checked only
-  while the server holds a client for them, and as optional. Existing event
-  projects then fail outright, because event memory reads its stores from the
-  deployment's configuration.
-- **Some refused requests would have worked.** During an outage of the
-  default backend's store, project, list, and count requests use only the
-  session and episode databases and would succeed. During an outage of a
-  semantic database the session and episode stores do not share, adds and
-  searches with `types: [episodic]` would succeed.
+- **Some refused requests would have worked.** During an outage of a
+  long-term memory store, requests that read projects, or list or count
+  episodes, use only the session and episode databases and would succeed.
+  During an outage of a semantic database the session and episode stores do
+  not share, adds and searches with `types: [episodic]` would succeed.
 - **200 does not promise requests succeed.** Embedders, rerankers, and
   language models are not checked. A deployment that sets
   `episodic_memory.enabled` to `false` or `null` (omitting the key leaves its
   default, true) refuses every default add and search whatever its stores do
   (`MemMachine._with_default_episodic_memory_conf`). So
   does one whose long-term memory resolution turned off for lack of an
-  embedder, a declarative reranker, or an event store: a new project's
+  embedder or one of its stores: a new project's
   long-term memory configuration cannot be built, and every default add and
   search fails with a configuration error.
 - **A new pod can fail to start while running pods stay ready.** The chart's
   `prepare` init container runs `memmachine-server prepare`
   (`ResourceManagerImpl.prepare`), which connects to the session and episode
   databases; to event memory's stores whenever the configuration names them
-  and an embedder, whichever backend is the default; to every NebulaGraph
-  database listed under `resources.databases`; and to semantic memory's
+  and an embedder; and to semantic memory's
   storage and config database whenever they are set, enabled or not. While
   such a store is down a new pod cannot start, even where readiness treats
   the store as optional or does not check it, and the chart's `Recreate`

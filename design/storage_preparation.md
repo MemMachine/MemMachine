@@ -38,10 +38,9 @@ Every storage interface has `prepare`. On a store with none of its durable
 resources, it creates what the store needs; run again on what it created, it
 changes nothing. It runs before `startup`, while no other process uses the
 store, and promises nothing for any other state. Some stores' creation code
-does more, such as converting session tables and Neo4j semantic memory data
-of an older shape or upgrading pgvector semantic storage's tables, but
-nothing relies on that, and a database an earlier release created is
-recreated. `startup` creates nothing: it opens the store on what `prepare`
+does more, such as converting session tables of an older shape or upgrading
+pgvector semantic storage's tables, but nothing relies on that, and a
+database an earlier release created is recreated. `startup` creates nothing: it opens the store on what `prepare`
 created, and does what serving needs beyond schema, such as loading a Milvus
 collection or replaying a SQLite vector store's pending operations.
 
@@ -52,13 +51,9 @@ Every store a server can open under the configuration:
 - the session data manager on the session database, and the episode store;
 - event memory's segment store, vector store, and partition registry, the
   deployment's, when it configures event memory;
-- every NebulaGraph graph store (a Neo4j graph store creates its indexes as
-  its labels grow);
 - semantic memory's storage and config store, each when configured, whether
   or not semantic memory is enabled; for the vector store backend, that is
   its vector store, its partition registry, and its one partition.
 
 Some creation stays on the request path, as data-plane work rather than
-schema: a SQLite vector store's tables for each partition, Neo4j and
-NebulaGraph indexes and types for each session, and Neo4j semantic memory's
-index for each set.
+schema: a SQLite vector store's tables for each partition.

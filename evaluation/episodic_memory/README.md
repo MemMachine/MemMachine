@@ -3,7 +3,7 @@
 ## Tool-Specific Prerequisites
 
 - Please ensure your `cfg.yml` file has been copied into your `episodic_memory` directory (`/memmachine/evaluation/episodic_memory/`) and renamed to `locomo_config.yaml`.
-- Install the MemMachine server with the `bedrock` extra, which the sample `locomo_config.yaml` and the LongMemEval scripts use for their AWS Bedrock reranker: `pip install -e "../../packages/server[bedrock]"` from this directory. Add the extra of any other provider your configuration uses.
+- Install the MemMachine server with the `bedrock` extra, which the sample `locomo_config.yaml` uses for its AWS Bedrock reranker: `pip install -e "../../packages/server[bedrock]"` from this directory. Add the extra of any other provider your configuration uses.
 
 
 ## Running the Benchmark
@@ -21,7 +21,12 @@ cross-benchmark command references, see `evaluation/README.md`.
 
 ### Step 1: Ingest a Conversation
 
-First, let's add conversation data to MemMachine. This only needs to be done once per test run.
+First, prepare the databases that `locomo_config.yaml` names.
+```sh
+MEMORY_CONFIG=locomo_config.yaml memmachine-server prepare
+```
+
+Then add conversation data to MemMachine. This only needs to be done once per test run.
 ```sh
 python locomo_ingest.py --data-path path/to/locomo10.json
 ```
@@ -69,6 +74,8 @@ When you're finished, you may want to delete the test data.
 python locomo_delete.py --data-path path/to/locomo10.json
 ```
 
+Searches stop finding a deleted conversation at once. Its rows and vectors stay in the databases for at least the configuration's `episodic_memory.long_term_memory.tombstone_retention_seconds`, one day by default, and are then deleted in the background while a benchmark script or a server is using the same databases.
+
 # LongMemEval
 
 ## Compatibility Note
@@ -85,31 +92,22 @@ https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/tree/main
 
 No config file is needed.
 
-Set up Neo4j by any method.
+The scripts keep the ingested data in SQLite databases, in the directory `longmemeval_databases`. Pass `--database-directory` to both the ingest and the search script to use another one. They install with the server's `bedrock` and `sqlite-vec` extras: `pip install -e "../../packages/server[bedrock,sqlite-vec]"` from this directory.
 
-> [! WARNING]
-> We don't provide a way to clean up just the data ingested for LongMemEval, so we highly recommend against ingesting the data into a database with existing data.
+To start over, or after an ingestion that did not finish, delete the directory. Ingesting a question a second time fails.
 
-
-> [! WARNING]
-> As configured in the scripts, ~50GB of free space on disk is required. Ingestion will take ~1.5 hours. Required disk and ingestion time can be reduced by a factor of ~5x by setting `message_sentence_chunking=False` in the ingestion script, potentially with slightly lower scores (~1-2% lower).
+Each sentence gets its own embedding. To use less disk space and time, replace `SentenceTextDeriver` with `WholeTextDeriver` in `longmemeval_memory.py`, which gives each turn one embedding.
 
 Enable Cohere 3.5 reranker for your AWS account.
 
 The evaluation scripts use Cohere 3.5 Reranker from AWS Bedrock.
-The reranker can be switched in the script by importing and setting a different reranker.
+The reranker can be switched in `longmemeval_memory.py` by importing and setting a different reranker.
 
 Set the following environment variables:
 
 - `AWS_ACCESS_KEY_ID`: for reranker
 
 - `AWS_SECRET_ACCESS_KEY`: for reranker
-
-- `NEO4J_URI`: URI for the Neo4j database
-
-- `NEO4J_USERNAME`: as configured for the Neo4j database
-
-- `NEO4J_PASSWORD`: as configured for the Neo4j database
 
 - `OPENAI_API_KEY`: for embeddings, answer generation, and LLM-as-a-judge scoring
 
@@ -142,6 +140,8 @@ python longmemeval_evaluate.py --data-path search.json --target-path eval.json
 ```sh
 python lme_generate.py --data-path eval.json
 ```
+
+These scores were measured with declarative memory on Neo4j, which the scripts used before event memory:
 
 ```sh
 overall: 0.9580

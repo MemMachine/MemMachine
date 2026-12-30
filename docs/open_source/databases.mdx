@@ -24,7 +24,7 @@ By default, it utilizes the following Databases:
 
 ## Vector stores
 
-The event-backed long-term memory path stores embeddings in a VectorStore and
+Long-term memory stores embeddings in a VectorStore and
 keeps event segments in a relational database. Configure the VectorStore under
 `resources.databases`, then reference it from
 `episodic_memory.long_term_memory.vector_store`.
@@ -32,7 +32,7 @@ keeps event segments in a relational database. Configure the VectorStore under
 Supported VectorStore providers include Qdrant, Milvus, SQLiteVectorStore, and
 SQLiteVecVectorStore. SQLiteVectorStore is installed by default; the others
 need an extra: `pip install "memmachine-server[qdrant]"`,
-`"memmachine-server[milvus]"` or `"memmachine-server[sqlite-vec]"`. The event backend keeps one store, with the vector
+`"memmachine-server[milvus]"` or `"memmachine-server[sqlite-vec]"`. Long-term memory keeps one store, with the vector
 store name `event_memory`, and each session's data is a partition of it; a
 Milvus collection is named `sys_` followed by the vector store name. Event
 memory keeps the registry of its partitions in the relational database that
@@ -89,29 +89,13 @@ too, so its existing data is likewise left in place. SQLiteVectorStore's
 pending-operations table keeps its name with new columns, so SQLiteVectorStore
 does not start on a database file from an earlier release: give it a new file.
 
-## neo4j
-Neo4j is a leading **graph database**, which means it's specially designed to store and manage highly connected data. Instead of rows and columns, Neo4j works with three fundamental building blocks:
+## Data stored in Neo4j or NebulaGraph
 
-1. **Nodes:** These are like entities or "things" (e.g., a `User`, a `Conversation`, a `Fact`, an `Agent`, a `Product Feature`). Each node can have labels (its type) and properties (details about it).
-2. **Relationships:** These are the crucial connections between nodes (e.g., `User` --`DISCUSSED`--> `Conversation`, `Fact` --`RELATED_TO`--> `Product Feature`). Relationships are also directed and can have properties (e.g., `DISCUSSED` with a `timestamp` property).
-3. **Properties:** These are key-value pairs that describe nodes and relationships (e.g., a `User` node might have properties like `name: "Sarah"` and `email: "sarah@example.com"`).
-
-This structure makes relationships a first-class citizen, meaning they're stored directly and efficiently.
-
-
-
-### How MemMachine Uses Neo4j for Long-Term Memory
-
-MemMachine leverages Neo4j's graph capabilities to build a robust and intelligent **long-term memory** for your AI agents, focusing on understanding and managing complex relationships:
-
-- **Building Rich User Profiles:** Neo4j allows MemMachine to create dynamic user profiles where a `User` node can be explicitly linked to `Conversations`, `Preferences`, `Goals`, `Sentiments Expressed`, and even `Specific Products Used`. These relationships make the user profile a living, evolving network of data rather than a static record.
-- **Contextual Recall & Multi-Hop Reasoning:** When an agent needs to recall a specific piece of information, MemMachine can query Neo4j to traverse these explicit connections. For example, to answer "What did the user ask about the new feature last week?", MemMachine can follow the path: `User` -> `DISCUSSED` -> `Conversation` -> `ABOUT` -> `Feature`. This enables complex, multi-hop reasoning, helping agents piece together context that spans many interactions.
-- **Organizing Derivatives & Relationships:** MemMachine can store not just raw facts, but also derived insights and inferences (like a `User` --`EXPRESSED_FRUSTRATION_ABOUT`--> `Bug`) as explicit nodes and relationships in the graph. This makes these "derivatives" queryable and part of the long-term memory structure.
-- **Scalable Relationship Management:** Neo4j is optimized for navigating complex relationships quickly, even across vast datasets. This allows MemMachine to store an ever-growing, interconnected web of memories, interactions, and inferred knowledge, forming a truly intelligent and durable long-term memory for your AI agents.
-
-By using Neo4j, MemMachine ensures that its memory isn't just a collection of facts, but a deeply understood and interconnected knowledge base, empowering agents to interact with profound intelligence and context.
-
-For information on the table structures utilized by MemMachine in neo4j, please check out the Long-Term memory portion of our [Memory Types](./memory_types) section.
+MemMachine no longer uses Neo4j or NebulaGraph. Upgrading does not carry over
+the long-term or semantic memory that an earlier release stored there. That
+data stays in the graph database: no search reads it and nothing deletes it,
+not even deleting its project. Delete it from the graph database, before or
+after upgrading, to free its space.
 
 ## PostgreSQL
 

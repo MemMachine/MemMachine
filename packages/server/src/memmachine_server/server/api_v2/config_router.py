@@ -159,7 +159,6 @@ async def update_long_term_memory_config(
             backend=spec.backend,
             embedder=spec.embedder,
             reranker=spec.reranker,
-            vector_graph_store=spec.vector_graph_store,
             vector_store=spec.vector_store,
             segment_store=spec.segment_store,
         )

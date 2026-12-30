@@ -17,219 +17,6 @@ from memmachine_server.common.configuration.mixin_confs import (
 )
 
 
-class Neo4jConf(MetricsFactoryIdMixin, YamlSerializableMixin, PasswordMixin):
-    """Configuration options for a Neo4j instance."""
-
-    uri: str = Field(default="", description="Neo4j database URI")
-    host: str = Field(default="localhost", description="neo4j connection host")
-    port: int = Field(default=7687, description="neo4j connection port")
-    user: str = Field(default="neo4j", description="neo4j username")
-    password: SecretStr = Field(
-        default=SecretStr("neo4j_password"),
-        description=(
-            "Password for the Neo4j database user. "
-            "If not explicitly set, a default placeholder value is used. "
-            "You may reference an environment variable using `$ENV` or `${ENV}` "
-            "syntax (for example, `$NEO4J_PASSWORD`)."
-        ),
-    )
-    force_exact_similarity_search: bool = Field(
-        default=False,
-        description="Whether to force exact similarity search",
-    )
-    range_index_creation_threshold: int | None = Field(
-        default=None,
-        description=(
-            "Minimum number of entities in a collection or relationship "
-            "required before Neo4j automatically creates a range index."
-        ),
-    )
-    vector_index_creation_threshold: int | None = Field(
-        default=None,
-        description=(
-            "Minimum number of entities in a collection or relationship "
-            "required before Neo4j automatically creates a vector index."
-        ),
-    )
-    max_connection_pool_size: int | None = Field(
-        default=None,
-        description=(
-            "Maximum number of connections to maintain in the connection pool. "
-            "Internal default is 100."
-        ),
-    )
-    connection_acquisition_timeout: float | None = Field(
-        default=None,
-        description=(
-            "Maximum time in seconds to wait for a connection from the pool. "
-            "Internal default is 60.0."
-        ),
-    )
-    max_connection_lifetime: float | None = Field(
-        default=None,
-        description=(
-            "Maximum connection lifetime in seconds. Connections older than this "
-            "are proactively closed and replaced. Set below your infrastructure's "
-            "idle-connection timeout (e.g. AuraDB's 60-minute limit) to avoid "
-            "handing out defunct connections. Internal default is 3600."
-        ),
-    )
-    liveness_check_timeout: float | None = Field(
-        default=None,
-        description=(
-            "Idle time in seconds after which a pooled connection is tested for "
-            "liveness before being handed to a caller. Catches connections that "
-            "were reset server-side while sitting idle in the pool. "
-            "Set to None to disable liveness checks."
-        ),
-    )
-
-    def get_uri(self) -> str:
-        if self.uri:
-            return self.uri
-        if "neo4j+s://" in self.host:
-            return self.host
-        return f"bolt://{self.host}:{self.port}"
-
-
-class NebulaGraphConf(YamlSerializableMixin, PasswordMixin):
-    """Configuration options for a NebulaGraph Enterprise instance."""
-
-    hosts: list[str] = Field(
-        default_factory=lambda: ["127.0.0.1:9669"],
-        description="List of NebulaGraph graphd service addresses (host:port format)",
-    )
-    username: str = Field(default="root", description="NebulaGraph username")
-    password: SecretStr = Field(
-        default=SecretStr("nebula"),
-        description=(
-            "Password for the NebulaGraph database user. "
-            "You may reference an environment variable using `$ENV` or `${ENV}` "
-            "syntax (for example, `$NEBULA_PASSWORD`)."
-        ),
-    )
-
-    # Schema and Graph (Enterprise model)
-    schema_name: str = Field(
-        default="/default_schema",
-        description=(
-            "NebulaGraph schema path. Default is '/default_schema'. "
-            "A schema is a logical container for graph types and graphs."
-        ),
-    )
-    graph_type_name: str = Field(
-        default="memmachine_type",
-        description=(
-            "Graph type name. This defines the schema (node types, edge types, "
-            "and their properties). Multiple graphs can share the same graph type. "
-            "Will be created if it doesn't exist."
-        ),
-    )
-    graph_name: str = Field(
-        default="memmachine",
-        description=(
-            "Graph name within the schema. This is the actual graph instance "
-            "that will be used for storing data. Will be created if it doesn't exist."
-        ),
-    )
-
-    # Session pooling configuration
-    session_pool_size: int = Field(
-        default=4,
-        description=(
-            "Number of sessions in the session pool. "
-            "More sessions allow higher concurrency but use more resources."
-        ),
-    )
-    session_pool_wait_timeout: float = Field(
-        default=60.0,
-        description=(
-            "Maximum time (in seconds) to wait for a session from the pool. "
-            "If 0 or negative, will wait indefinitely."
-        ),
-    )
-
-    # Search behavior
-    force_exact_similarity_search: bool = Field(
-        default=False,
-        description="Whether to force exact similarity search instead of ANN",
-    )
-
-    # Index creation thresholds
-    range_index_creation_threshold: int | None = Field(
-        default=None,
-        description=(
-            "Minimum number of entities in a collection or relationship "
-            "required before NebulaGraph automatically creates a normal index."
-        ),
-    )
-    vector_index_creation_threshold: int | None = Field(
-        default=None,
-        description=(
-            "Minimum number of entities in a collection or relationship "
-            "required before NebulaGraph automatically creates a vector index. "
-            "Vector indexes enable ANN (Approximate Nearest Neighbor) search for fast "
-            "similarity queries on large datasets. Below this threshold, KNN (K-Nearest "
-            "Neighbor) exact search is used, which does not require an index and is "
-            "suitable for small-sized graphs and low-dimensional vectors."
-        ),
-    )
-
-    # Vector index tuning parameters
-    ann_index_type: str = Field(
-        default="IVF",
-        description=(
-            "Vector index type: 'IVF' for balanced performance (default), "
-            "'HNSW' for higher recall. IVF is faster to build and more memory-efficient, "
-            "while HNSW provides better recall at the cost of slower indexing."
-        ),
-    )
-    ivf_nlist: int = Field(
-        default=256,
-        description=(
-            "IVF index parameter: Number of clusters (NLIST). "
-            "Higher values = more accurate search, slower index build. "
-            "Recommended: 256 for balanced, 1024 for large datasets."
-        ),
-    )
-    ivf_nprobe: int = Field(
-        default=8,
-        description=(
-            "IVF query parameter: Number of clusters to search (NPROBE). "
-            "Higher values = better recall, slower queries. "
-            "Recommended: 4 (fast, ~70% recall), 8 (balanced, ~85%), 16+ (slow, ~95%)."
-        ),
-    )
-    hnsw_max_degree: int = Field(
-        default=16,
-        description=(
-            "HNSW index parameter: Maximum neighbors per node (MAXDEGREE). "
-            "Higher values = better recall, more memory usage. "
-            "Recommended: 16 (default), 32 (high precision)."
-        ),
-    )
-    hnsw_ef_construction: int = Field(
-        default=200,
-        description=(
-            "HNSW index parameter: Construction quality (EFCONSTRUCTION). "
-            "Higher values = better index quality, slower build. "
-            "Recommended: 200 (default), 400+ (high quality)."
-        ),
-    )
-    hnsw_ef_search: int = Field(
-        default=40,
-        description=(
-            "HNSW query parameter: Search quality (EFSEARCH). "
-            "Higher values = better recall, slower queries. "
-            "Recommended: 20 (fast, ~80% recall), 40 (balanced, ~90%), 100+ (slow, ~98%)."
-        ),
-    )
-
-    def get_hosts(self) -> list[str]:
-        """Get the list of NebulaGraph host addresses."""
-        return self.hosts
-
-
 class QdrantConf(MetricsFactoryIdMixin, YamlSerializableMixin, ApiKeyMixin):
     """Configuration options for a Qdrant instance."""
 
@@ -555,9 +342,7 @@ class SupportedDB(StrEnum):
 
     # <-- Add these annotations so mypy knows these attributes exist
     conf_cls: (
-        type[Neo4jConf]
-        | type[SqlAlchemyConf]
-        | type[NebulaGraphConf]
+        type[SqlAlchemyConf]
         | type[QdrantConf]
         | type[MilvusConf]
         | type[SQLiteVectorStoreConf]
@@ -566,10 +351,8 @@ class SupportedDB(StrEnum):
     dialect: str | None
     driver: str | None
 
-    NEO4J = ("neo4j", Neo4jConf, None, None)
     POSTGRES = ("postgres", SqlAlchemyConf, "postgresql", "asyncpg")
     SQLITE = ("sqlite", SqlAlchemyConf, "sqlite", "aiosqlite")
-    NEBULA_GRAPH = ("nebula_graph", NebulaGraphConf, None, None)
     QDRANT = ("qdrant", QdrantConf, None, None)
     MILVUS = ("milvus", MilvusConf, None, None)
     SQLITE_VECTOR_STORE = ("sqlite_vector_store", SQLiteVectorStoreConf, None, None)
@@ -583,9 +366,7 @@ class SupportedDB(StrEnum):
     def __new__(
         cls,
         value: str,
-        conf_cls: type[Neo4jConf]
-        | type[SqlAlchemyConf]
-        | type[NebulaGraphConf]
+        conf_cls: type[SqlAlchemyConf]
         | type[QdrantConf]
         | type[MilvusConf]
         | type[SQLiteVectorStoreConf]
@@ -613,9 +394,7 @@ class SupportedDB(StrEnum):
     def build_config(
         self, conf: dict[str, Any]
     ) -> (
-        Neo4jConf
-        | SqlAlchemyConf
-        | NebulaGraphConf
+        SqlAlchemyConf
         | QdrantConf
         | MilvusConf
         | SQLiteVectorStoreConf
@@ -632,9 +411,7 @@ class SupportedDB(StrEnum):
 class DatabasesConf(BaseModel):
     """Top-level storage configuration mapping identifiers to backends."""
 
-    neo4j_confs: dict[str, Neo4jConf] = {}
     relational_db_confs: dict[str, SqlAlchemyConf] = {}
-    nebula_graph_confs: dict[str, NebulaGraphConf] = {}
     qdrant_confs: dict[str, QdrantConf] = {}
     milvus_confs: dict[str, MilvusConf] = {}
     sqlite_vector_store_confs: dict[str, SQLiteVectorStoreConf] = {}
@@ -642,12 +419,10 @@ class DatabasesConf(BaseModel):
 
     PROVIDER_KEY: ClassVar[str] = "provider"
     CONFIG_KEY: ClassVar[str] = "config"
-    NEO4J: ClassVar[str] = "neo4j"
     RELATIONAL_DB: ClassVar[str] = "relational-db"
     POSTGRES: ClassVar[str] = "postgres"
     POSTGRESQL: ClassVar[str] = "postgresql"
     SQLITE: ClassVar[str] = "sqlite"
-    NEBULA_GRAPH: ClassVar[str] = "nebula_graph"
     QDRANT: ClassVar[str] = "qdrant"
     MILVUS: ClassVar[str] = "milvus"
     SQLITE_VECTOR_STORE: ClassVar[str] = "sqlite_vector_store"
@@ -660,9 +435,7 @@ class DatabasesConf(BaseModel):
 
         def add_database(db_id: str, db_type: str, config: dict) -> None:
             provider = self.SQLITE
-            if db_type == self.NEO4J:
-                provider = self.NEO4J
-            elif db_type == self.RELATIONAL_DB:
+            if db_type == self.RELATIONAL_DB:
                 dialect = config.get(self.DIALECT)
                 if dialect == self.POSTGRESQL:
                     provider = self.POSTGRES
@@ -673,14 +446,10 @@ class DatabasesConf(BaseModel):
                 self.CONFIG_KEY: config,
             }
 
-        for database_id, conf in self.neo4j_confs.items():
-            add_database(database_id, self.NEO4J, conf.to_yaml_dict())
-
         for database_id, conf in self.relational_db_confs.items():
             add_database(database_id, self.RELATIONAL_DB, conf.to_yaml_dict())
 
         single_provider_confs: list[tuple[str, Mapping[str, YamlSerializableMixin]]] = [
-            (self.NEBULA_GRAPH, self.nebula_graph_confs),
             (self.QDRANT, self.qdrant_confs),
             (self.MILVUS, self.milvus_confs),
             (self.SQLITE_VECTOR_STORE, self.sqlite_vector_store_confs),
@@ -706,18 +475,14 @@ class DatabasesConf(BaseModel):
         if isinstance(databases, cls):
             return databases
 
-        neo4j_dict: dict[str, Neo4jConf] = {}
         relational_db_dict: dict[str, SqlAlchemyConf] = {}
-        nebula_graph_dict: dict[str, NebulaGraphConf] = {}
         qdrant_dict: dict[str, QdrantConf] = {}
         milvus_dict: dict[str, MilvusConf] = {}
         sqlite_vector_store_dict: dict[str, SQLiteVectorStoreConf] = {}
         sqlite_vec_vector_store_dict: dict[str, SQLiteVecVectorStoreConf] = {}
 
         conf_cls_to_dict: dict[type, dict] = {
-            Neo4jConf: neo4j_dict,
             SqlAlchemyConf: relational_db_dict,
-            NebulaGraphConf: nebula_graph_dict,
             QdrantConf: qdrant_dict,
             MilvusConf: milvus_dict,
             SQLiteVectorStoreConf: sqlite_vector_store_dict,
@@ -733,9 +498,7 @@ class DatabasesConf(BaseModel):
             conf_cls_to_dict[provider.conf_cls][database_id] = config_obj
 
         return cls(
-            neo4j_confs=neo4j_dict,
             relational_db_confs=relational_db_dict,
-            nebula_graph_confs=nebula_graph_dict,
             qdrant_confs=qdrant_dict,
             milvus_confs=milvus_dict,
             sqlite_vector_store_confs=sqlite_vector_store_dict,

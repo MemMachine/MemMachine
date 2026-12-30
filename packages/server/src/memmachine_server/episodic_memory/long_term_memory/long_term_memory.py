@@ -1,16 +1,13 @@
-"""Long-term memory facade with declarative + event backends."""
+"""Long-term memory facade over event memory."""
 
 import datetime
 import logging
 from collections.abc import Iterable
-from typing import Final, cast
+from typing import Final
 from uuid import UUID, uuid5
-
-from pydantic import JsonValue
 
 from memmachine_server.common.data_types import PropertyValue
 from memmachine_server.common.episode_store import (
-    ContentType,
     Episode,
     EpisodeStorage,
     EpisodeType,
@@ -28,13 +25,6 @@ from memmachine_server.common.property_keys import (
     validate_user_property_key,
 )
 from memmachine_server.common.reranker import Reranker
-from memmachine_server.episodic_memory.declarative_memory import DeclarativeMemory
-from memmachine_server.episodic_memory.declarative_memory.data_types import (
-    ContentType as DeclarativeMemoryContentType,
-)
-from memmachine_server.episodic_memory.declarative_memory.data_types import (
-    Episode as DeclarativeMemoryEpisode,
-)
 from memmachine_server.episodic_memory.event_memory.data_types import (
     Event,
     NullContext,
@@ -89,16 +79,12 @@ EVENT_BACKEND_SYSTEM_FIELDS: dict[str, type[PropertyValue]] = {
 }
 
 # Bare client-API filter names for the system fields above (e.g. `producer_id`,
-# not `memmachine_ltm_producer_id`). Used to validate filter expressions on the
-# event backend so a typo'd field name surfaces as a ValueError rather than
-# silently matching nothing in the storage layer.
+# not `memmachine_ltm_producer_id`). Used to validate filter expressions so a
+# typo'd field name surfaces as a ValueError rather than silently matching
+# nothing in the storage layer.
 _EVENT_BACKEND_SYSTEM_FIELD_CLIENT_NAMES: frozenset[str] = frozenset(
     _SYSTEM_FIELD_KEYS
 ) | {"timestamp"}
-
-# Filterable-metadata sentinel: Episode.filterable_metadata=None vs {} carry
-# different semantics in the declarative backend; preserve that here too.
-_FILTERABLE_METADATA_NONE_FLAG = "_filterable_metadata_none"
 
 # Multiplier applied to `num_episodes_limit` when over-fetching from EventMemory
 # so that dedup by episode uid has enough headroom to return that many
@@ -108,56 +94,37 @@ _EVENT_BACKEND_DEDUP_OVERFETCH = 4
 
 
 class LongTermMemory:
-    """Long-term memory routing each request to a session's declarative memory or event memory partition."""
+    """Long-term memory over a session's event memory partition."""
 
     def __init__(
         self,
-        memory: DeclarativeMemory | EventMemoryPartition,
+        memory: EventMemoryPartition,
         *,
-        episode_storage: EpisodeStorage | None = None,
+        episode_storage: EpisodeStorage,
         reranker: Reranker | None = None,
     ) -> None:
         """
-        Route requests to a session's memory.
+        Store and search a session's episodes in its event memory partition.
 
-        An EventMemoryPartition needs `episode_storage`, which turns its
-        results into episodes; a `reranker` makes its scores higher-is-better.
-
-        Raises:
-            ValueError: If `memory` is an EventMemoryPartition and
-                `episode_storage` is None.
+        `episode_storage` turns the partition's results into episodes; a
+        `reranker` makes its scores higher-is-better.
         """
         self._memory = memory
         self._episode_storage = episode_storage
-        # Event backend only: whether scores from `EventMemoryPartition.query`
-        # are higher-is-better. Matches the same derivation inside it
+        # Whether scores from `EventMemoryPartition.query` are
+        # higher-is-better. Matches the same derivation inside it
         # (reranker scores are higher-is-better; raw vector scores depend on the
         # vector store's similarity metric — cosine is higher-is-better, euclidean
         # is lower-is-better). Used to apply `score_threshold` in the correct
         # direction so it doesn't invert under euclidean with no reranker.
-        self._score_higher_is_better: bool = True
-
-        if isinstance(memory, EventMemoryPartition):
-            if episode_storage is None:
-                raise ValueError(
-                    "An event memory partition needs the episode storage "
-                    "that turns its results into episodes"
-                )
-            self._score_higher_is_better = (
-                reranker is not None or memory.similarity_metric.higher_is_better
-            )
+        self._score_higher_is_better: bool = (
+            reranker is not None or memory.similarity_metric.higher_is_better
+        )
 
     async def add_episodes(self, episodes: Iterable[Episode]) -> None:
-        episodes = list(episodes)
-        match self._memory:
-            case DeclarativeMemory() as declarative_memory:
-                await declarative_memory.add_episodes(
-                    LongTermMemory._declarative_memory_episode(e) for e in episodes
-                )
-            case EventMemoryPartition() as event_memory_partition:
-                await event_memory_partition.encode_events(
-                    [LongTermMemory._episode_to_event(episode) for episode in episodes]
-                )
+        await self._memory.encode_events(
+            [LongTermMemory._episode_to_event(episode) for episode in episodes]
+        )
 
     async def query(
         self,
@@ -184,75 +151,16 @@ class LongTermMemory:
             raise ValueError(
                 f"num_episodes_limit is not positive: {num_episodes_limit}"
             )
-        match self._memory:
-            case DeclarativeMemory() as declarative_memory:
-                return await self._query_declarative(
-                    declarative_memory,
-                    query,
-                    num_episodes_limit=num_episodes_limit,
-                    expand_context=expand_context,
-                    score_threshold=score_threshold,
-                    property_filter=property_filter,
-                )
-            case EventMemoryPartition() as event_memory_partition:
-                return await self._query_event(
-                    event_memory_partition,
-                    query,
-                    num_episodes_limit=num_episodes_limit,
-                    expand_context=expand_context,
-                    score_threshold=score_threshold,
-                    property_filter=property_filter,
-                )
-
-    async def _query_declarative(
-        self,
-        declarative_memory: DeclarativeMemory,
-        query: str,
-        *,
-        num_episodes_limit: int,
-        expand_context: int,
-        score_threshold: float | None,
-        property_filter: FilterExpr | None,
-    ) -> list[tuple[float, Episode]]:
-        scored = await declarative_memory.search_scored(
-            query,
-            max_num_episodes=num_episodes_limit,
-            expand_context=expand_context,
-            property_filter=LongTermMemory._sanitize_declarative_filter(
-                property_filter
-            ),
-        )
-        return [
-            (
-                score,
-                LongTermMemory._episode_from_declarative_memory_episode(dm_episode),
-            )
-            for score, dm_episode in scored
-            if score_threshold is None or score >= score_threshold
-        ]
-
-    async def _query_event(
-        self,
-        event_memory_partition: EventMemoryPartition,
-        query: str,
-        *,
-        num_episodes_limit: int,
-        expand_context: int,
-        score_threshold: float | None,
-        property_filter: FilterExpr | None,
-    ) -> list[tuple[float, Episode]]:
-        assert self._episode_storage is not None
         self._validate_event_backend_filter(property_filter)
         # `expand_context` is a window of segments, the unit EventMemory and
         # the segment store work in: neither knows episodes. Under the
-        # passthrough segmenter one segment is one episode, and the window is
-        # the declarative backend's window of neighbor episodes; under a
-        # splitting segmenter the same window covers fewer episodes, the ones
-        # its segments belong to. The window can never exceed the remaining
-        # quota in either unit (a segment belongs to one episode; declarative
-        # parity), and can never go negative: a negative `expand_context`
-        # would ask the segment store for a negative window, which the
-        # SegmentStorePartition contract does not define.
+        # passthrough segmenter one segment is one episode, and the window is a
+        # window of neighbor episodes; under a splitting segmenter the same
+        # window covers fewer episodes, the ones its segments belong to. The
+        # window can never exceed the remaining quota in either unit (a
+        # segment belongs to one episode), and can never go negative: a
+        # negative `expand_context` would ask the segment store for a negative
+        # window, which the SegmentStorePartition contract does not define.
         expand_context = max(0, min(expand_context, num_episodes_limit - 1))
         # Over-fetch from EventMemory: the per-segment results can have many
         # segments per episode under non-passthrough segmenters, and we dedup
@@ -262,7 +170,7 @@ class LongTermMemory:
             num_episodes_limit * _EVENT_BACKEND_DEDUP_OVERFETCH,
             num_episodes_limit,
         )
-        result = await event_memory_partition.query(
+        result = await self._memory.query(
             query,
             vector_search_limit=vector_search_limit,
             expand_context=expand_context,
@@ -275,9 +183,8 @@ class LongTermMemory:
 
         if expand_context > 0:
             # The expanded windows carry timeline-neighbor segments; fold
-            # their episodes into the result the same way the declarative
-            # backend folds neighbor episodes around its matches: contexts
-            # of the best matches first, filled until the limit is met.
+            # their episodes into the result: contexts of the best matches
+            # first, filled until the limit is met.
             return await self._unified_scored_event_episodes(
                 result,
                 num_episodes_limit=num_episodes_limit,
@@ -331,14 +238,9 @@ class LongTermMemory:
         ]
 
     async def delete_episodes(self, uids: Iterable[UUID]) -> None:
-        uids = list(uids)
-        match self._memory:
-            case DeclarativeMemory() as declarative_memory:
-                await declarative_memory.delete_episodes(uids)
-            case EventMemoryPartition() as event_memory_partition:
-                await event_memory_partition.forget_events(
-                    {uuid5(_EVENT_UUID_NAMESPACE, str(uid)) for uid in uids}
-                )
+        await self._memory.forget_events(
+            {uuid5(_EVENT_UUID_NAMESPACE, str(uid)) for uid in uids}
+        )
 
     def _score_passes_threshold(
         self, score: float, score_threshold: float | None
@@ -355,120 +257,7 @@ class LongTermMemory:
             return score >= score_threshold
         return score <= score_threshold
 
-    # --- Episode <-> declarative-memory translation (declarative backend) ---
-
-    @staticmethod
-    def _declarative_memory_episode(episode: Episode) -> DeclarativeMemoryEpisode:
-        """Convert a top-level Episode into a DeclarativeMemoryEpisode."""
-        filterable_properties: dict[str, PropertyValue] = {
-            key: value
-            for key, value in {
-                "created_at": episode.created_at,
-                "session_key": episode.session_key,
-                "producer_id": episode.producer_id,
-                "producer_role": episode.producer_role,
-                "produced_for_id": episode.produced_for_id,
-                "episode_type": episode.episode_type.value,
-                "content_type": episode.content_type.value,
-            }.items()
-            if value is not None
-        }
-        if episode.filterable_metadata is not None:
-            for key, value in episode.filterable_metadata.items():
-                filterable_properties[
-                    LongTermMemory._mangle_filterable_metadata_key(key)
-                ] = value
-        else:
-            filterable_properties[_FILTERABLE_METADATA_NONE_FLAG] = True
-
-        return DeclarativeMemoryEpisode(
-            uid=episode.uid,
-            timestamp=episode.created_at,
-            source=episode.producer_id,
-            content_type=LongTermMemory._declarative_memory_content_type_from_episode(
-                episode,
-            ),
-            content=episode.content,
-            filterable_properties=filterable_properties,
-            user_metadata=episode.metadata,
-        )
-
-    @staticmethod
-    def _declarative_memory_content_type_from_episode(
-        episode: Episode,
-    ) -> DeclarativeMemoryContentType:
-        match episode.episode_type:
-            case EpisodeType.MESSAGE:
-                match episode.content_type:
-                    case ContentType.STRING:
-                        return DeclarativeMemoryContentType.MESSAGE
-                    case _:
-                        return DeclarativeMemoryContentType.TEXT
-            case _:
-                return DeclarativeMemoryContentType.TEXT
-
-    @staticmethod
-    def _episode_from_declarative_memory_episode(
-        dm: DeclarativeMemoryEpisode,
-    ) -> Episode:
-        return Episode(
-            uid=dm.uid,
-            session_key=cast("str", dm.filterable_properties.get("session_key", "")),
-            episode_type=EpisodeType(
-                cast("str", dm.filterable_properties.get("episode_type", "")),
-            ),
-            content_type=ContentType(
-                cast("str", dm.filterable_properties.get("content_type", "")),
-            ),
-            content=dm.content,
-            created_at=dm.timestamp,
-            producer_id=cast("str", dm.filterable_properties.get("producer_id", "")),
-            producer_role=cast(
-                "str", dm.filterable_properties.get("producer_role", "")
-            ),
-            produced_for_id=cast(
-                "str | None", dm.filterable_properties.get("produced_for_id")
-            ),
-            filterable_metadata={
-                LongTermMemory._demangle_filterable_metadata_key(key): value
-                for key, value in dm.filterable_properties.items()
-                if LongTermMemory._is_mangled_filterable_metadata_key(key)
-            }
-            if _FILTERABLE_METADATA_NONE_FLAG not in dm.filterable_properties
-            else None,
-            metadata=cast("dict[str, JsonValue] | None", dm.user_metadata),
-        )
-
-    _MANGLE_FILTERABLE_METADATA_KEY_PREFIX = "metadata."
-
-    @staticmethod
-    def _mangle_filterable_metadata_key(key: str) -> str:
-        return LongTermMemory._MANGLE_FILTERABLE_METADATA_KEY_PREFIX + key
-
-    @staticmethod
-    def _demangle_filterable_metadata_key(mangled_key: str) -> str:
-        return mangled_key.removeprefix(
-            LongTermMemory._MANGLE_FILTERABLE_METADATA_KEY_PREFIX
-        )
-
-    @staticmethod
-    def _is_mangled_filterable_metadata_key(candidate_key: str) -> bool:
-        return candidate_key.startswith(
-            LongTermMemory._MANGLE_FILTERABLE_METADATA_KEY_PREFIX
-        )
-
-    @staticmethod
-    def _sanitize_declarative_filter(
-        property_filter: FilterExpr | None,
-    ) -> FilterExpr | None:
-        if property_filter is None:
-            return None
-        return map_filter_fields(
-            property_filter,
-            lambda field: normalize_filter_field(field)[0],
-        )
-
-    # --- Episode <-> Event translation (event backend) ---
+    # --- Episode <-> Event translation ---
 
     @staticmethod
     def _event_memory_filter_field(field: str) -> str:
@@ -526,14 +315,12 @@ class LongTermMemory:
     ) -> list[tuple[float, Episode]]:
         """Fold expanded segment windows into a unified episode context.
 
-        Event-backend analog of DeclarativeMemory's context unification:
-        each scored window contributes the episodes its segments belong to
+        Each scored window contributes the episodes its segments belong to
         (chronological within the window, the seed's episode as nucleus),
         best-scoring windows first, whole while they fit and by proximity to
         the nucleus when they no longer do. The unified context is returned
-        chronologically, as the declarative backend returns its own.
+        chronologically.
         """
-        assert self._episode_storage is not None
         scored_uid_contexts: list[tuple[float, UUID, list[UUID]]] = []
         for scored_context in result.scored_segment_contexts:
             if not self._score_passes_threshold(scored_context.score, score_threshold):
@@ -610,8 +397,7 @@ class LongTermMemory:
     ) -> dict[UUID, float]:
         """Unify episode-uid contexts into a limited set, best windows first.
 
-        Mirror of DeclarativeMemory._unify_scored_anchored_episode_contexts:
-        a window is taken whole while it fits within the limit; a window
+        A window is taken whole while it fits within the limit; a window
         that would overflow contributes episodes by weighted index-proximity
         to its nucleus (forward recall preferred over backward) until the
         limit is met. An episode keeps the score of the first window that

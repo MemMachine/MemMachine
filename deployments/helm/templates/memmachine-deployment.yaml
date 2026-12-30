@@ -1,8 +1,7 @@
 # memmachine-deployment.yaml
 # Deploys the MemMachine application server (1 replica).
-# Init containers block startup until PostgreSQL and the long-term memory
-# store accept connections, then run `memmachine-server prepare`. The main
-# container mounts:
+# Init containers block startup until PostgreSQL and Qdrant accept
+# connections, then run `memmachine-server prepare`. The main container mounts:
 #   - memmachine-config ConfigMap → /app/configuration.yml  (app config)
 #   - memmachine-env-config ConfigMap → /app/.env           (env vars)
 #   - memmachine-pvc PVC → /app/data                        (persistent logs/data)
@@ -32,17 +31,9 @@ spec:
           image: busybox:1.36
           command: ['sh', '-c', 'until nc -zv {{ .Values.postgres.host }} {{ .Values.postgres.port }}; do echo waiting for postgres; sleep 2; done']
 
-{{- if (eq (include "memmachine.ltmBackend" .) "declarative") }}
-        - name: wait-for-neo4j
-          image: busybox:1.36
-          command: ['sh', '-c', 'until nc -zv {{ .Values.neo4j.host }} {{ .Values.neo4j.port }}; do echo waiting for neo4j; sleep 2; done']
-{{- end }}
-
-{{- if (eq (include "memmachine.ltmBackend" .) "event") }}
         - name: wait-for-qdrant
           image: busybox:1.36
           command: ['sh', '-c', 'until nc -zv {{ .Values.qdrant.host }} {{ .Values.qdrant.port }}; do echo waiting for qdrant; sleep 2; done']
-{{- end }}
 
         # Creates or updates every configured store's schema before the
         # server starts.

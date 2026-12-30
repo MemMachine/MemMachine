@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from memmachine_server.common.configuration.database_conf import (
     DatabasesConf,
-    Neo4jConf,
+    MilvusConf,
     QdrantConf,
     SqlAlchemyConf,
     SQLiteVectorStoreConf,
@@ -43,8 +43,6 @@ def _checker(
     conf = manager.conf
     in_use = {
         *conf.relational_db_confs,
-        *conf.neo4j_confs,
-        *conf.nebula_graph_confs,
         *conf.qdrant_confs,
         *conf.milvus_confs,
     }
@@ -63,24 +61,6 @@ def _qdrant_client(get_collections: AsyncMock | None = None) -> AsyncMock:
     return client
 
 
-def _neo4j_driver(run: AsyncMock) -> MagicMock:
-    driver = MagicMock()
-    driver.close = AsyncMock()
-    session = AsyncMock()
-    session.run = run
-    driver.session.return_value.__aenter__ = AsyncMock(return_value=session)
-    driver.session.return_value.__aexit__ = AsyncMock(return_value=None)
-    return driver
-
-
-def _answering_neo4j_driver() -> MagicMock:
-    result = AsyncMock()
-    result.single.return_value = {"ok": 1}
-    return _neo4j_driver(AsyncMock(return_value=result))
-
-
-# Bounds every check a test expects to end by its short deadline, so a check
-# that waits past the deadline fails the test instead of hanging it.
 _TEST_LIMIT_SECONDS = 2
 
 
@@ -129,10 +109,6 @@ async def test_every_store_that_answers_is_ok(tmp_path):
     vector_engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'vector.db'}")
     manager.sql_engines = {"db_sql": sql_engine}
     manager.vector_store_sql_engines = {"db_vector": vector_engine}
-    manager.neo4j_drivers = {"db_neo4j": _answering_neo4j_driver()}
-    nebula_client = AsyncMock()
-    nebula_client.execute = AsyncMock(return_value=[{"ok": 1}])
-    manager.nebula_clients = {"db_nebula": nebula_client}
     manager.qdrant_clients = {"db_qdrant": _qdrant_client()}
     milvus_client = AsyncMock()
     milvus_client.list_collections = AsyncMock(return_value=[])
@@ -150,15 +126,6 @@ async def test_every_store_that_answers_is_ok(tmp_path):
             kind=StoreKind.MILVUS,
             status=StoreStatus.OK,
             required=False,
-        ),
-        StoreHealth(
-            name="db_nebula",
-            kind=StoreKind.NEBULA,
-            status=StoreStatus.OK,
-            required=False,
-        ),
-        StoreHealth(
-            name="db_neo4j", kind=StoreKind.NEO4J, status=StoreStatus.OK, required=False
         ),
         StoreHealth(
             name="db_qdrant",
@@ -197,23 +164,16 @@ async def test_a_store_that_raises_is_unreachable():
 @pytest.mark.asyncio
 async def test_a_failed_check_closes_no_client():
     manager = _empty_manager()
-    neo4j_driver = _neo4j_driver(AsyncMock(side_effect=ConnectionError("refused")))
-    nebula_client = AsyncMock()
-    nebula_client.execute = AsyncMock(side_effect=ConnectionError("refused"))
     qdrant_client = _qdrant_client(AsyncMock(side_effect=ConnectionError("refused")))
     milvus_client = AsyncMock()
     milvus_client.list_collections = AsyncMock(side_effect=ConnectionError("refused"))
-    manager.neo4j_drivers = {"db_neo4j": neo4j_driver}
-    manager.nebula_clients = {"db_nebula": nebula_client}
     manager.qdrant_clients = {"db_qdrant": qdrant_client}
     manager.milvus_clients = {"db_milvus": milvus_client}
 
     stores = await _checker(manager).check()
 
-    assert len(stores) == 4
+    assert len(stores) == 2
     assert all(store.status is StoreStatus.UNREACHABLE for store in stores)
-    neo4j_driver.close.assert_not_awaited()
-    nebula_client.close.assert_not_awaited()
     qdrant_client.close.assert_not_awaited()
     milvus_client.close.assert_not_awaited()
     assert manager.qdrant_clients["db_qdrant"] is qdrant_client
@@ -533,16 +493,12 @@ async def test_each_kind_without_a_client_is_obtained_through_its_getter():
     manager = DatabaseManager(
         DatabasesConf.model_construct(
             relational_db_confs={"db_sql": postgres},
-            neo4j_confs={"db_neo4j": MagicMock()},
-            nebula_graph_confs={"db_nebula": MagicMock()},
             qdrant_confs={"db_qdrant": MagicMock()},
             milvus_confs={"db_milvus": MagicMock()},
         )
     )
     getters = {
         "async_get_sql_engine": AsyncMock(),
-        "async_get_neo4j_driver": AsyncMock(),
-        "async_get_nebula_client": AsyncMock(),
         "async_get_qdrant_client": AsyncMock(),
         "async_get_milvus_client": AsyncMock(),
     }
@@ -554,14 +510,12 @@ async def test_each_kind_without_a_client_is_obtained_through_its_getter():
         (kind, StoreStatus.OK)
         for kind in (
             StoreKind.SQL,
-            StoreKind.NEO4J,
-            StoreKind.NEBULA,
             StoreKind.QDRANT,
             StoreKind.MILVUS,
         )
     }
     for name, getter in zip(
-        ("db_sql", "db_neo4j", "db_nebula", "db_qdrant", "db_milvus"),
+        ("db_sql", "db_qdrant", "db_milvus"),
         getters.values(),
         strict=True,
     ):
@@ -734,27 +688,7 @@ async def test_a_listed_database_nothing_references_is_not_checked():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("backend", "checked", "unchecked_getter"),
-    [
-        (
-            "event",
-            {
-                ("db_postgres", StoreKind.SQL),
-                ("event_vector_store", StoreKind.QDRANT),
-            },
-            "async_get_neo4j_driver",
-        ),
-        (
-            "declarative",
-            {("db_postgres", StoreKind.SQL), ("db_neo4j", StoreKind.NEO4J)},
-            "async_get_qdrant_client",
-        ),
-    ],
-)
-async def test_the_helm_default_checks_only_the_stores_its_backend_uses(
-    backend, checked, unchecked_getter
-):
+async def test_the_helm_default_checks_only_the_stores_long_term_memory_uses():
     manager = DatabaseManager(
         DatabasesConf(
             relational_db_confs={
@@ -765,11 +699,11 @@ async def test_the_helm_default_checks_only_the_stores_its_backend_uses(
                     db_name="memmachine",
                 )
             },
-            neo4j_confs={"db_neo4j": Neo4jConf(host="neo4j")},
+            milvus_confs={"db_milvus": MilvusConf()},
             qdrant_confs={"event_vector_store": QdrantConf(host="qdrant")},
         )
     )
-    configuration = helm_default_configuration(backend)
+    configuration = helm_default_configuration()
     checker = StoreHealthChecker(
         manager,
         required_database_ids=configuration.required_database_ids,
@@ -777,18 +711,21 @@ async def test_the_helm_default_checks_only_the_stores_its_backend_uses(
     )
     getters = {
         "async_get_sql_engine": AsyncMock(),
-        "async_get_neo4j_driver": AsyncMock(),
         "async_get_qdrant_client": AsyncMock(),
+        "async_get_milvus_client": AsyncMock(),
     }
 
     with patch.multiple(manager, **getters):
         stores = await checker.check()
 
-    assert {(store.name, store.kind) for store in stores} == checked
+    assert {(store.name, store.kind) for store in stores} == {
+        ("db_postgres", StoreKind.SQL),
+        ("event_vector_store", StoreKind.QDRANT),
+    }
     # Every store the chart's default configuration names is one a default
     # request reaches.
     assert all(store.required for store in stores)
-    getters[unchecked_getter].assert_not_called()
+    getters["async_get_milvus_client"].assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -906,8 +843,6 @@ async def test_a_referenced_database_that_is_not_configured_is_skipped_with_one_
     )
     getters = {
         "async_get_sql_engine": AsyncMock(),
-        "async_get_neo4j_driver": AsyncMock(),
-        "async_get_nebula_client": AsyncMock(),
         "async_get_qdrant_client": AsyncMock(),
         "async_get_milvus_client": AsyncMock(),
     }

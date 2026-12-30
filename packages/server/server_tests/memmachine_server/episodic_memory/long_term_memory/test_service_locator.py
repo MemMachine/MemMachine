@@ -8,9 +8,8 @@ import pytest
 
 from memmachine_server.common.configuration import Configuration
 from memmachine_server.common.configuration.episodic_config import (
-    DeclarativeLongTermMemoryConf,
     EpisodicMemoryConfPartial,
-    EventLongTermMemoryConf,
+    LongTermMemoryConf,
     LongTermMemoryConfPartial,
 )
 from memmachine_server.common.data_types import SimilarityMetric
@@ -26,16 +25,11 @@ from memmachine_server.common.partition_registry import (
     Registration,
     validate_partition_name,
 )
-from memmachine_server.common.reranker import Reranker
 from memmachine_server.common.resource_manager import CommonResourceManager
-from memmachine_server.common.vector_graph_store import VectorGraphStore
 from memmachine_server.common.vector_store import (
     VectorStore,
     VectorStorePartition,
     VectorStoreSchema,
-)
-from memmachine_server.episodic_memory.declarative_memory.data_types import (
-    Episode as DeclarativeMemoryEpisode,
 )
 from memmachine_server.episodic_memory.event_memory.event_memory import (
     EventMemory,
@@ -80,8 +74,8 @@ def test_distinct_hashed_session_ids_name_distinct_partitions():
 
 
 @pytest.mark.asyncio
-async def test_every_backend_and_embedder_name_the_one_event_store():
-    """The event store's name is fixed, whatever the backend and embedder."""
+async def test_every_vector_store_and_embedder_name_the_one_event_store():
+    """The event store's name is fixed, whatever the vector store and embedder."""
     names = set()
     for vector_store, embedder_id in (("vs_a", "e"), ("vs_b", "e"), ("vs_a", "f")):
         resource_manager = _deployment_resource_manager(
@@ -159,7 +153,7 @@ _DEPLOYMENT = LongTermMemoryConfPartial(
 async def test_event_params_get_the_session_partition_from_the_event_store():
     """Event memory resolves the session's partition in the deployment's registry and gets its handles from the deployment's segment and vector stores."""
     resource_manager = _deployment_resource_manager(_DEPLOYMENT)
-    config = EventLongTermMemoryConf(session_id="raced")
+    config = LongTermMemoryConf(session_id="raced")
 
     long_term_memory = await long_term_memory_from_config(config, resource_manager)
 
@@ -199,7 +193,7 @@ async def test_event_params_get_the_session_partition_from_the_event_store():
 async def test_event_params_uses_the_deployments_stores_whatever_a_saved_session_names():
     """A session saved with its own stores and embedder is served from the deployment's."""
     resource_manager = _deployment_resource_manager(_DEPLOYMENT)
-    config = EventLongTermMemoryConf.model_validate(
+    config = LongTermMemoryConf.model_validate(
         {
             "session_id": "s",
             "vector_store": "other_vs",
@@ -222,17 +216,15 @@ async def test_event_params_uses_the_deployments_stores_whatever_a_saved_session
     "deployment",
     [
         None,
-        LongTermMemoryConfPartial(
-            backend="declarative", vector_graph_store="g", embedder="e"
-        ),
+        LongTermMemoryConfPartial(embedder="e"),
     ],
-    ids=["no_long_term_memory", "declarative_memory"],
+    ids=["no_long_term_memory", "no_stores"],
 )
 async def test_event_params_refuses_a_session_of_a_deployment_without_event_memory(
     deployment: LongTermMemoryConfPartial | None,
 ):
     resource_manager = _deployment_resource_manager(deployment)
-    config = EventLongTermMemoryConf(session_id="s")
+    config = LongTermMemoryConf(session_id="s")
 
     with pytest.raises(ConfigurationError, match="no event memory"):
         await long_term_memory_from_config(config, resource_manager)
@@ -245,7 +237,7 @@ async def test_event_params_refuses_a_session_of_a_deployment_without_event_memo
 async def test_deleting_an_event_sessions_storage_deletes_its_partition_without_getting_or_creating_it():
     """A session's partition is deleted by name, without getting or creating it."""
     resource_manager = _deployment_resource_manager(_DEPLOYMENT)
-    config = EventLongTermMemoryConf(session_id="s")
+    config = LongTermMemoryConf(session_id="s")
 
     await delete_long_term_memory_storage(config, resource_manager)
 
@@ -314,50 +306,10 @@ async def test_event_memory_without_a_registry_database_is_refused():
     resource_manager = _deployment_resource_manager(
         _DEPLOYMENT.model_copy(update={"partition_registry": None})
     )
-    config = EventLongTermMemoryConf(session_id="s")
+    config = LongTermMemoryConf(session_id="s")
 
     with pytest.raises(ConfigurationError, match="no event memory"):
         await long_term_memory_from_config(config, resource_manager)
-
-
-@pytest.mark.asyncio
-async def test_deleting_a_declarative_sessions_storage_deletes_its_episodes(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    """The declarative backend deletes the episodes its memory of the session matches."""
-    declarative_memory_cls = create_autospec(service_locator.DeclarativeMemory)
-    monkeypatch.setattr(service_locator, "DeclarativeMemory", declarative_memory_cls)
-    declarative_memory = declarative_memory_cls.return_value
-    episodes = [
-        create_autospec(DeclarativeMemoryEpisode, instance=True, uid=uid)
-        for uid in ("a", "b")
-    ]
-    declarative_memory.get_matching_episodes.return_value = episodes
-    resource_manager = create_autospec(CommonResourceManager, instance=True)
-    resource_manager.get_vector_graph_store.return_value = create_autospec(
-        VectorGraphStore, instance=True
-    )
-    resource_manager.get_embedder.return_value = create_autospec(
-        Embedder, instance=True
-    )
-    resource_manager.get_reranker.return_value = create_autospec(
-        Reranker, instance=True
-    )
-    config = DeclarativeLongTermMemoryConf(
-        session_id="s", vector_graph_store="g", embedder="e", reranker="r"
-    )
-
-    await delete_long_term_memory_storage(config, resource_manager)
-
-    (params,) = declarative_memory_cls.call_args.args
-    assert params.session_id == "s"
-    assert (
-        params.vector_graph_store
-        is resource_manager.get_vector_graph_store.return_value
-    )
-    declarative_memory.get_matching_episodes.assert_awaited_once_with()
-    (deleted,) = declarative_memory.delete_episodes.await_args.args
-    assert list(deleted) == ["a", "b"]
 
 
 @pytest.fixture

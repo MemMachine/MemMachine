@@ -5,7 +5,6 @@ import logging
 from asyncio import Lock
 from collections.abc import Iterable
 
-from neo4j import AsyncDriver
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from memmachine_server.common.configuration import Configuration, EpisodeStoreConf
@@ -45,7 +44,6 @@ from memmachine_server.common.session_manager.session_data_manager import (
 from memmachine_server.common.session_manager.session_data_manager_sql_impl import (
     SessionDataManagerSQL,
 )
-from memmachine_server.common.vector_graph_store import VectorGraphStore
 from memmachine_server.common.vector_store import VectorStore, VectorStoreSchema
 from memmachine_server.episodic_memory.episodic_memory_manager import (
     EpisodicMemoryManager,
@@ -161,7 +159,6 @@ class ResourceManagerImpl:
         await (await self._build_session_data_manager()).prepare()
         await (await self._build_episode_storage()).prepare()
         await prepare_event_memory_storage(self)
-        await self._database_manager.prepare_graph_stores()
         await (await self.get_semantic_manager()).prepare()
 
     async def close(self) -> None:
@@ -191,16 +188,6 @@ class ResourceManagerImpl:
         return await self._database_manager.async_get_sql_engine(
             name, validate=validate
         )
-
-    async def get_neo4j_driver(self, name: str, validate: bool = False) -> AsyncDriver:
-        """Return a Neo4j driver by name."""
-        return await self._database_manager.async_get_neo4j_driver(
-            name, validate=validate
-        )
-
-    async def get_vector_graph_store(self, name: str) -> VectorGraphStore:
-        """Return a vector graph store by name."""
-        return await self._database_manager.get_vector_graph_store(name)
 
     async def get_vector_store(
         self,

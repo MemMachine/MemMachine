@@ -18,7 +18,7 @@ A database is required when a default add or search, one that names no memory ty
 | `status` | `string` | `"healthy"` when every checked database answered, `"degraded"` when only optional databases failed. When a required database fails, the server answers 503 with `"unhealthy"` and `healthCheck()` throws. |
 | `service` | `string` | The name of the MemMachine service instance. |
 | `version` | `string` | The current version of the server software. |
-| `stores` | `{ name: string; kind: string; status: string; required: boolean }[]` | The outcome of checking each database: its configured name, its kind (such as `sql`, `neo4j`, or `qdrant`), `ok`, `unreachable`, or `timeout`, and whether it is required. |
+| `stores` | `{ name: string; kind: string; status: string; required: boolean }[]` | The outcome of checking each database: its configured name, its kind (such as `sql`, `qdrant`, or `milvus`), `ok`, `unreachable`, or `timeout`, and whether it is required. |
 
 ---
 

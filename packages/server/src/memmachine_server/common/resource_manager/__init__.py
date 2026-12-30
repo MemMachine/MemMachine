@@ -3,7 +3,6 @@
 from collections.abc import Iterable
 from typing import Protocol, runtime_checkable
 
-from neo4j import AsyncDriver
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from memmachine_server.common.configuration import Configuration
@@ -19,7 +18,6 @@ from memmachine_server.common.reranker import Reranker
 from memmachine_server.common.session_manager.session_data_manager import (
     SessionDataManager,
 )
-from memmachine_server.common.vector_graph_store import VectorGraphStore
 from memmachine_server.common.vector_store import VectorStore, VectorStoreSchema
 from memmachine_server.episodic_memory.event_memory.segment_store import (
     SegmentStore,
@@ -40,14 +38,6 @@ class CommonResourceManager(Protocol):
 
     async def get_sql_engine(self, name: str, validate: bool = False) -> AsyncEngine:
         """Return the SQL engine by name."""
-        raise NotImplementedError
-
-    async def get_neo4j_driver(self, name: str, validate: bool = False) -> AsyncDriver:
-        """Return the Neo4j driver by name."""
-        raise NotImplementedError
-
-    async def get_vector_graph_store(self, name: str) -> VectorGraphStore:
-        """Return the vector graph store by name."""
         raise NotImplementedError
 
     async def get_vector_store(
