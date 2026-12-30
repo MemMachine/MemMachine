@@ -6,7 +6,7 @@ A complete Streamlit-based chatbot that demonstrates MemMachine's persistent mem
 
 This example provides a simple chatbot interface that showcases:
 - **Persistent Memory**: Conversations are stored and retrieved using MemMachine's memory system
-- **Multi-Provider LLM Support**: Works with OpenAI, Anthropic, Google Gemini etc.
+- **Multi-Provider LLM Support**: Works with OpenAI and Anthropic models
 - **Persona Management**: Support for multiple user personas with isolated memory profiles
 - **Side-by-Side Comparison**: Compare MemMachine-enhanced responses vs control persona (no memory)
 - **Memory Import**: Import conversation history from external sources (ChatGPT, etc.)
@@ -43,14 +43,13 @@ This example provides a simple chatbot interface that showcases:
 ### Multi-Provider LLM Support
 - **OpenAI**: GPT-4.1 Mini, GPT-5, GPT-5 Mini, GPT-5 Nano
 - **Anthropic (Through AWS Bedrock)**: Claude Haiku 4.5, Claude Sonnet 4.5, Claude Opus 4
-- **Google Gemini**: Gemini 3 Pro (Preview), Gemini 2.5 Pro
 
 ## Architecture
 
 ```
 simple_chatbot/
 ├── app.py              # Main Streamlit application
-├── llm.py              # LLM provider integration (OpenAI, Anthropic, Google, etc.)
+├── llm.py              # LLM provider integration (OpenAI, Anthropic)
 ├── gateway_client.py   # MemMachine API client
 ├── model_config.py     # Model configuration and provider mappings
 ├── requirements.txt    # Python dependencies
@@ -68,7 +67,6 @@ simple_chatbot/
 3. **LLM API Keys** (at least one):
    - OpenAI API key (for OpenAI models)
    - AWS credentials (for Bedrock models)
-   - Google API key (for Gemini models)
 
 ## Installation
 
@@ -97,7 +95,6 @@ simple_chatbot/
    export AWS_ACCESS_KEY_ID="your-aws-key"      # Required for Bedrock models
    export AWS_SECRET_ACCESS_KEY="your-aws-secret"
    export AWS_DEFAULT_REGION="us-east-1"        # Your AWS region (default: us-east-1)
-   export GOOGLE_API_KEY="your-google-api-key"  # Required for Gemini models
    
    # Optional: Provisioned throughput ARNs for Bedrock (if using)
    export BEDROCK_HAIKU_4_5_ARN="arn:aws:bedrock:..."
@@ -113,7 +110,6 @@ simple_chatbot/
    AWS_ACCESS_KEY_ID=AKIA...
    AWS_SECRET_ACCESS_KEY=...
    AWS_DEFAULT_REGION=us-east-1
-   GOOGLE_API_KEY=...
    ```
 
 3. **Start MemMachine backend** (if not already running):
@@ -198,12 +194,11 @@ The application loads environment variables from:
 | `AWS_ACCESS_KEY_ID` | AWS access key for Bedrock | Yes* | - | `llm.py` |
 | `AWS_SECRET_ACCESS_KEY` | AWS secret key for Bedrock | Yes* | - | `llm.py` |
 | `AWS_DEFAULT_REGION` | AWS region for Bedrock | No | `us-east-1` | `llm.py` |
-| `GOOGLE_API_KEY` | Google API key for Gemini | Yes* | - | `llm.py` |
 | `BEDROCK_HAIKU_4_5_ARN` | Provisioned throughput ARN for Haiku 4.5 | No | - | `model_config.py` |
 | `BEDROCK_SONNET_4_5_ARN` | Provisioned throughput ARN for Sonnet 4.5 | No | - | `model_config.py` |
 | `BEDROCK_OPUS_4_ARN` | Provisioned throughput ARN for Opus 4 | No | - | `model_config.py` |
 
-*At least one LLM provider API key is required (OpenAI, AWS Bedrock, or Google)
+*At least one LLM provider API key is required (OpenAI or AWS Bedrock)
 
 
 
@@ -220,7 +215,6 @@ The application loads environment variables from:
 **Problem**: "Invalid token" or authentication failures
 - **OpenAI**: Verify `OPENAI_API_KEY` is correct and has credits
 - **AWS Bedrock**: Check `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` are correct and have Bedrock access permissions
-- **Google**: Verify `GOOGLE_API_KEY` is valid and has Gemini API access
 
 ### Memory Not Working
 
@@ -249,7 +243,7 @@ User Input → Gateway Client → MemMachine Backend
                 ↓
          Context-Enhanced Query
                 ↓
-         LLM Provider (OpenAI/Bedrock/Gemini)
+         LLM Provider (OpenAI/Bedrock)
                 ↓
          Personalized Response
 ```
