@@ -134,7 +134,7 @@ A component is defined in one place and registered once, under one name:
 | It supplies | What the server does with it |
 |---|---|
 | Routes | Mounts them at `/projects/{project}/{component}` |
-| Storage for each project | Creates and purges it with the project, through the partition registry |
+| Storage for each project | Creates it before the project's first event, and purges it after the project is deleted (see [A memory's storage](#a-memorys-storage)) |
 | An ingot consumer, if it derives data from events | Registers it with the ingot store, and runs its jobs |
 | MCP tools, if it has any | Serves them at `/projects/{project}/{component}/mcp` |
 
@@ -204,6 +204,40 @@ What a consumer has to do is the same for every memory:
 
 One set of tests checks these rules for any component, as the vector stores' contract
 tests do for a store.
+
+### A memory's storage
+
+Every store of a memory is a *partitioned store*: it holds records under a project's UUID,
+and has three operations, each safe to repeat. `create_partition` makes what the project
+needs of its own there, such as a table. `purge_partition` and `drop_partition` remove
+everything of a deleted project. The server calls them, and a memory never does.
+
+**Created before the memory's first event of the project.** The server hands each memory
+its events. Before it does so for a project, it checks that the project still exists, and
+then has the memory's stores create what is missing. If that fails, the events come again
+later, as after any other failure. So there is one rule for a new project, for a memory
+that is added years later, and for one that was removed and comes back. Setting up a slow
+store delays only its own memory.
+
+- **A project doesn't record which memories are set up for it.** Such a record could be
+  wrong. Creating what is missing can't.
+- **Until then, the memory answers as it does for a project without events.** A search
+  finds nothing, and creates nothing.
+- **"Not set up" and "deleted" are different answers.** If a missing table were taken for a
+  deleted project, a new memory would skip all earlier events, and nothing would show it.
+
+**Purged after the project is deleted,** in every store of every memory that is
+*registered*, and not only of those that this server's configuration lists. A project's
+purge isn't finished while a registered memory is missing from the list. The other
+memories' data and the events are purged meanwhile. The rest waits until the memory is
+back, or until the operator removes it with its data. Otherwise, the data of a deleted
+project would stay in a memory that is off the list, and nothing would know of it.
+
+A slow worker can still be creating storage or writing when a project is deleted. The purge
+starts only after a delay that is longer than any call, so it finds that too.
+
+A memory that is used as a library, without the server, creates its own partitions as it
+does today.
 
 ## Two planes
 
@@ -278,8 +312,8 @@ Google, HubSpot, and Square pair single routes with named batch routes in the sa
 
 | Method and path | Effect | Success |
 |---|---|---|
-| `POST /projects` | Create, with an `external_id` | 202 |
-| `GET /projects` | List by `external_id`, in pages, with an optional `prefix` and `state` | 200 |
+| `POST /projects` | Create, with an `external_id` | 201 |
+| `GET /projects` | List by `external_id`, in pages, with an optional `prefix` | 200 |
 | `GET /projects/{project}` | Read | 200 |
 | `POST /projects/batch-get` | Read many, by `id` or by `external_id` | 200 |
 | `DELETE /projects/{project}` | Delete it with everything in it | 204 |
@@ -287,27 +321,25 @@ Google, HubSpot, and Square pair single routes with named batch routes in the sa
 A project has nothing to describe it or to change. v2's has a description, which no code
 uses. What a user sees of a project belongs to the application above.
 
-**Creating.** The request stores the project and answers. Its storage is then made in
-the background and retried until it is done, whatever process stops. A project's
-`state` is `creating` or `ready`, and the client libraries wait for `ready` unless
-told not to. Until then, a request to its data answers 409 `project_creating`, which
-says that trying again will help. It isn't a 503, since the server works and only this
-project isn't ready.
+**Creating.** A project is ready when the request answers. The only storage that it needs is
+one row in the ingot store, since each memory [creates its
+own](#a-memorys-storage) before it gets the project's first event. The request:
 
-Every store that today's memories use is set up in moments, and a store may also leave its
-setup to the first write. The state is still in the API from the start, because it can't be
-added later: a client that never had to wait would break on the first store that is slow
-to set up.
+1. makes the project's UUID;
+2. adds the row to the ingot store, under the UUID;
+3. registers the `external_id` with the UUID in the partition registry.
 
-There is no cancellation. Whoever doesn't want a project that is being created
-deletes it, as any other. v2 creates within the request, and cancels when that fails.
-If the cancellation fails too, or the process stops, the project stays pending and
-nothing finishes it. Two things kept v2 from creating in the background: an add or a
-search could create a project and needed it at once, and its settings were
-known only to the request. v3 has neither.
+The registry comes last, so a project that can be found is complete. If the server stops
+before that, an empty row is left that nothing refers to, and the caller creates the
+project again. So a project has no state such as `creating`, no request has to wait for one,
+and no project can get stuck. Such a state would also be misleading: after a memory is
+added, every project is old, and none is set up in it.
 
-**Listing** is for whatever is built on top, such as a dashboard. With
-`state=creating` and each project's `created_at`, it finds those that are stuck.
+v2 reserves the name first, creates every store's part within the request, and cancels if
+that fails. If the cancellation fails too, or the process stops, the project stays pending
+and nothing finishes it ([#1934](https://github.com/MemMachine/MemMachine/issues/1934)).
+
+**Listing** is for whatever is built on top, such as a dashboard.
 
 Its `prefix` selects the projects whose `external_id` starts with it, such as those of one
 organization.
@@ -752,7 +784,6 @@ A few codes have a further field, which the table names.
 | 404 | `event_not_found` | The same, for one event | Drop the reference | No |
 | 405 | `method_not_allowed` | The path has no such method | Correct the method | No |
 | 409 | `project_exists` | Another project has the `external_id` | Find it with `batch-get` | No |
-| 409 | `project_creating` | The project isn't ready. The answer has `Retry-After` | Wait | Yes |
 | 409 | `event_conflict` | Events with these `external_ids` are stored with other content. The same content is no error, and answers with the stored event's `id` | Correct the ids, or delete the stored events first | No |
 | 413 | `request_too_large` | Too many items, or too many bytes in all | Split the request | No |
 | 413 | `event_too_large` | One event is over the limit. `fields` names it | Shorten it, since splitting the batch doesn't help | No |
@@ -760,12 +791,6 @@ A few codes have a further field, which the table names.
 | 429 | `rate_limited` | Too many requests, or too much work waiting | Wait | Yes |
 | 500 | `internal_error` | A fault in the server | Try a few times, then report the `request_id` | Yes |
 | 503 | `unavailable` | A database or a model doesn't answer | Wait | Yes |
-
-**One status can have codes that differ in `retryable`,** so a client goes by `retryable`
-and not by the status. Pinecone's 409 is the same: `ALREADY_EXISTS` is final, and
-[`ABORTED`](https://docs.pinecone.io/reference/api/errors) is to be sent again once the
-index is ready. Google's rules would give `project_creating` a 503, since only waiting
-helps. But a 503 says that the server is in trouble, and monitoring and proxies act on it.
 
 **A request can be sent again after a lost answer,** when nobody knows whether it took
 effect. So no error has to say whether it did.
@@ -848,7 +873,7 @@ From its release on, v3 changes only in ways that a correct client doesn't notic
 | A new optional field or parameter in a request, which does nothing if it is left out | A new required one, or making an optional one required |
 | A new field in an answer | Changing a field's type or meaning |
 | A new error code, with a status from the table above | Another status or code for a case that has one |
-| A new `state`, processing status, act, or kind of block | Removing one |
+| A new processing status, act, or kind of block | Removing one |
 | Accepting what was refused, or a higher limit | Refusing what was accepted, or a lower limit |
 | The text of a `message` | A default, or the order of a list |
 
@@ -856,7 +881,7 @@ What a client has to do for this to hold, which the client libraries do:
 
 - **Ignore a field in an answer that it doesn't know.**
 - **Go by `retryable` and the status** for a code that it doesn't know.
-- **Treat a `state` or a processing status that it doesn't know as not finished,** and show
+- **Treat a processing status that it doesn't know as not finished,** and show
   or skip an act or a kind of block that it doesn't know.
 
 The server does the opposite, and refuses a field that it doesn't know. So a new client that
@@ -945,11 +970,12 @@ reads has to decide what that means.
 - **An add doesn't name components.** Every component that consumes events gets every
   event.
 - **A memory that is added later** starts from the first event and catches up. Before it is
-  given a project's first event, its storage for that project is created, by the same step
-  as for a new project. That step is safe to repeat, also for a project that is in use.
+  given a project's first event, its storage for that project is created, as [for any
+  other](#a-memorys-storage).
 - **Removing a memory is two decisions.** Taking it off the list stops serving it. Its
   data and its place as a consumer remain, so that a mistake in a file destroys
-  nothing. An operator's command then deletes both. The server says at startup that a
+  nothing. An operator's command then deletes both. Until then, the purge of a deleted
+  project waits for it. The server says at startup that a
   consumer is registered but not listed, since its work piles up until then.
 
 **A memory that is stopped for a while** is only one that is off the list and comes
@@ -1009,6 +1035,11 @@ what a customer brings:
 
 ## Alternatives considered
 
+- **Create a project in the background, with a `creating` state.** Every client would
+  have to wait for new projects, for storage that isn't needed until a memory gets an
+  event. It would also need a second way to set up a memory that is added later.
+- **Set up a new memory for all projects with a command,** when it is deployed. Servers that
+  still run the old configuration can create projects after the command has passed.
 - **Call it a REST API.** The word has many meanings, and by [its author's
   own](https://roy.gbiv.com/untangled/2008/rest-apis-must-be-hypertext-driven) an API has
   to be driven by links, which this one isn't.
@@ -1055,9 +1086,10 @@ Each step is a pull request or a short stack, and leaves the server working.
 2. Remove `/config`, and the settings routes under `/memory`. This breaks v2
    clients that use them.
 3. The event model (#1909), and the ingot store (#2025) with what is needed above.
-4. Creation in the background, in the partition registry
-   ([#2167](https://github.com/MemMachine/MemMachine/pull/2167)). A pending partition
-   is a job that any process can claim, as a deleted one is for its purge.
+4. The partition registry and the partition manager
+   ([#2167](https://github.com/MemMachine/MemMachine/pull/2167)): registering a project under
+   a UUID that the server made, creating a memory's storage before its first event, and a
+   purge that waits for every registered memory.
 5. The mount: a component's registration, project resolution, errors, paging,
    and the project routes.
 6. The event routes, with episodic memory as the first consumer
