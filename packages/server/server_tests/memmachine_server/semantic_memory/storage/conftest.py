@@ -12,7 +12,7 @@ async def with_multiple_features(semantic_storage: SemanticStorage):
         feature="likes",
         value="pizza",
         tag="food",
-        embedding=np.array([1.0] * 1536, dtype=float),
+        embedding=np.full(2, 1.0),
     )
     idx_b = await semantic_storage.add_feature(
         set_id="user",
@@ -20,7 +20,7 @@ async def with_multiple_features(semantic_storage: SemanticStorage):
         feature="likes",
         value="sushi",
         tag="food",
-        embedding=np.array([1.0] * 1536, dtype=float),
+        embedding=np.full(2, 1.0),
     )
     key = (
         "test_type",
@@ -52,7 +52,7 @@ async def with_multiple_sets(semantic_storage: SemanticStorage):
         feature="likes",
         value="pizza",
         tag="food",
-        embedding=np.array([1.0] * 1536, dtype=float),
+        embedding=np.full(2, 1.0),
     )
     idx_b = await semantic_storage.add_feature(
         set_id="user1",
@@ -60,7 +60,7 @@ async def with_multiple_sets(semantic_storage: SemanticStorage):
         feature="likes",
         value="sushi",
         tag="food",
-        embedding=np.array([1.0] * 1536, dtype=float),
+        embedding=np.full(2, 1.0),
     )
     idx_c = await semantic_storage.add_feature(
         set_id="user2",
@@ -68,7 +68,7 @@ async def with_multiple_sets(semantic_storage: SemanticStorage):
         feature="likes",
         value="fish",
         tag="food",
-        embedding=np.array([1.0] * 1536, dtype=float),
+        embedding=np.full(2, 1.0),
     )
     idx_d = await semantic_storage.add_feature(
         set_id="user2",
@@ -76,7 +76,7 @@ async def with_multiple_sets(semantic_storage: SemanticStorage):
         feature="likes",
         value="chips",
         tag="food",
-        embedding=np.array([1.0] * 1536, dtype=float),
+        embedding=np.full(2, 1.0),
     )
 
     key = (

@@ -117,7 +117,6 @@ class SemanticMemoryStorageBackend(StrEnum):
 
     AUTO = "auto"
     PGVECTOR = "pgvector"
-    NEO4J = "neo4j"
     VECTOR_STORE = "vector_store"
 
 
@@ -139,8 +138,8 @@ class SemanticMemoryConf(YamlSerializableMixin):
     storage_backend: SemanticMemoryStorageBackend = Field(
         default=SemanticMemoryStorageBackend.AUTO,
         description=(
-            "Semantic storage backend. 'auto' preserves legacy database provider "
-            "detection; 'vector_store' uses a relational database plus VectorStore."
+            "Semantic storage backend. 'auto' and 'pgvector' use PostgreSQL with "
+            "pgvector; 'vector_store' uses a relational database plus VectorStore."
         ),
     )
     feature_store: str | None = Field(

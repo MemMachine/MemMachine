@@ -78,7 +78,7 @@ def test_semantic_config_sets_missing_episode_grace_period():
         ({"database": "db"}, True),
         ({}, False),
         ({"storage_backend": "pgvector", "database": "db"}, True),
-        ({"storage_backend": "neo4j"}, False),
+        ({"storage_backend": "pgvector"}, False),
         (
             {
                 "storage_backend": "vector_store",

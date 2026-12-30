@@ -50,9 +50,6 @@ from memmachine_server.semantic_memory.semantic_model import (
 from memmachine_server.semantic_memory.semantic_session_manager import (
     SemanticSessionManager,
 )
-from memmachine_server.semantic_memory.storage.neo4j_semantic_storage import (
-    Neo4jSemanticStorage,
-)
 from memmachine_server.semantic_memory.storage.storage_base import SemanticStorage
 from memmachine_server.semantic_memory.storage.vector_store_semantic_storage import (
     VectorStoreSemanticStorage,
@@ -178,34 +175,10 @@ class SemanticResourceManager:
                 "No database configured for semantic storage.", "semantic_memory"
             )
 
-        if self._conf.storage_backend == SemanticMemoryStorageBackend.PGVECTOR:
-            sql_engine = await self._resource_manager.get_sql_engine(
-                database, validate=True
-            )
-            return _build_pgvector_semantic_storage(
-                sql_engine,
-                database=database,
-                storage_backend=self._conf.storage_backend,
-            )
-
-        if self._conf.storage_backend == SemanticMemoryStorageBackend.NEO4J:
-            neo4j_engine = await self._resource_manager.get_neo4j_driver(
-                database, validate=True
-            )
-            return Neo4jSemanticStorage(neo4j_engine)
-
-        try:
-            sql_engine = await self._resource_manager.get_sql_engine(
-                database, validate=True
-            )
-        except ValueError:
-            # try graph store
-            neo4j_engine = await self._resource_manager.get_neo4j_driver(
-                database, validate=True
-            )
-            return Neo4jSemanticStorage(neo4j_engine)
-
-        # 'auto' treats any SQL database as pgvector storage.
+        # Both other backends, 'auto' and 'pgvector', store on pgvector.
+        sql_engine = await self._resource_manager.get_sql_engine(
+            database, validate=True
+        )
         return _build_pgvector_semantic_storage(
             sql_engine, database=database, storage_backend=self._conf.storage_backend
         )

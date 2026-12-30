@@ -113,6 +113,11 @@ By using Neo4j, MemMachine ensures that its memory isn't just a collection of fa
 
 For information on the table structures utilized by MemMachine in neo4j, please check out the Long-Term memory portion of our [Memory Types](./memory_types) section.
 
+Semantic memory does not use Neo4j. Upgrading does not carry over the semantic
+memory that an earlier release stored there: no search reads it and nothing
+deletes it, not even deleting its project. Delete it from Neo4j, before or
+after upgrading, to free its space.
+
 ## PostgreSQL
 
 PostgreSQL is an advanced, open-source **relational database management system (RDBMS)**. This means it stores data in structured tables, with defined rows and columns, and allows you to create explicit relationships between different pieces of data. It's known for its reliability, feature richness, and strong compliance with SQL standards, making it a trusted choice for applications that need durable and organized data storage.

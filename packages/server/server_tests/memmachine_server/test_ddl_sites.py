@@ -3,7 +3,7 @@
 Each site that changes schema is found with the function it is written in,
 and that function must be listed below: a store's `prepare`, a helper
 listed with it, or a request-path function that creates or drops what one
-partition, session, or semantic set needs. A new site fails this test until
+partition or session needs. A new site fails this test until
 it is listed. The test checks where each site is written, not which
 functions call it.
 """
@@ -85,10 +85,6 @@ _PREPARE = {
         "VectorStoreSemanticStorage.prepare",
     ),
     (
-        "semantic_memory/storage/neo4j_semantic_storage.py",
-        "Neo4jSemanticStorage.prepare",
-    ),
-    (
         "semantic_memory/config_store/config_store_sqlalchemy.py",
         "SemanticConfigStorageSqlAlchemy.prepare",
     ),
@@ -144,19 +140,6 @@ _REQUEST_PATH = {
     (
         "common/vector_graph_store/nebula_graph_vector_graph_store.py",
         "NebulaGraphVectorGraphStore.delete_all_data",
-    ),
-    # Neo4j semantic memory's index of one set.
-    (
-        "semantic_memory/storage/neo4j_semantic_storage.py",
-        "Neo4jSemanticStorage._create_vector_index",
-    ),
-    (
-        "semantic_memory/storage/neo4j_semantic_storage.py",
-        "Neo4jSemanticStorage._drop_index_if_named",
-    ),
-    (
-        "semantic_memory/storage/neo4j_semantic_storage.py",
-        "Neo4jSemanticStorage.delete_all",
     ),
 }
 

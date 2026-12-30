@@ -132,6 +132,8 @@ class VectorSemanticFeature(BaseVectorSemanticStorage):
             "tag_id",
             "feature",
         ),
+        # Without it, SQLite gives a new feature the id of a deleted one.
+        {"sqlite_autoincrement": True},
     )
 
     def to_typed_model(
