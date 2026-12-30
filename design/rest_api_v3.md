@@ -294,6 +294,11 @@ told not to. Until then, a request to its data answers 409 `project_creating`, w
 says that trying again will help. It isn't a 503, since the server works and only this
 project isn't ready.
 
+Every store that today's memories use is set up in moments, and a store may also leave its
+setup to the first write. The state is still in the API from the start, because it can't be
+added later: a client that never had to wait would break on the first store that is slow
+to set up.
+
 There is no cancellation. Whoever doesn't want a project that is being created
 deletes it, as any other. v2 creates within the request, and cancels when that fails.
 If the cancellation fails too, or the process stops, the project stays pending and
@@ -310,7 +315,7 @@ organization.
 **Two ids, as for an event.** `{project}` in every path is the project's `id`, which the
 server makes and never uses again. Creating answers with it. The `external_id` is the
 caller's own, such as the id of the user in its database. It is any string
-of up to 255 bytes of UTF-8 without a `/`. It is required, and only one project can have
+of up to 255 bytes of UTF-8. It is required, and only one project can have
 it at a time.
 
 - **A caller can keep either one.** With only its own id, it finds the project through
@@ -329,8 +334,8 @@ Inside, the `id` is the partition's UUID and the `external_id` is its name, so t
 registry stays as it is. It already finds and deletes a partition by either one, and lists
 partitions by a prefix of their names.
 
-The `/` is refused because the server registers a v2 project under `org_id/project_id`, so
-no v3 project can take a v2 project's name.
+v3's projects have a partition namespace of their own. So the two versions can't take each
+other's names, and neither lists the other's projects.
 
 ### Events
 
@@ -939,7 +944,9 @@ reads has to decide what that means.
   other component has to know whether it is there.
 - **An add doesn't name components.** Every component that consumes events gets every
   event.
-- **A memory that is added later** starts from the first event and catches up.
+- **A memory that is added later** starts from the first event and catches up. Before it is
+  given a project's first event, its storage for that project is created, by the same step
+  as for a new project. That step is safe to repeat, also for a project that is in use.
 - **Removing a memory is two decisions.** Taking it off the list stops serving it. Its
   data and its place as a consumer remain, so that a mistake in a file destroys
   nothing. An operator's command then deletes both. The server says at startup that a
@@ -1049,8 +1056,8 @@ Each step is a pull request or a short stack, and leaves the server working.
    clients that use them.
 3. The event model (#1909), and the ingot store (#2025) with what is needed above.
 4. Creation in the background, in the partition registry
-   ([#1934](https://github.com/MemMachine/MemMachine/issues/1934)). A pending partition
-   gets a job that any process can claim, as a deleted one has for its purge.
+   ([#2167](https://github.com/MemMachine/MemMachine/pull/2167)). A pending partition
+   is a job that any process can claim, as a deleted one is for its purge.
 5. The mount: a component's registration, project resolution, errors, paging,
    and the project routes.
 6. The event routes, with episodic memory as the first consumer
