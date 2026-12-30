@@ -133,9 +133,9 @@ For more information, refer to the [API Reference Guide](https://docs.memmachine
 2. **MemMachine manages memory**: Processes interactions and stores them as Episodic Memory (conversational context) and Profile Memory (long-term user facts).
 3. **Data is persisted**: Episodic memory is stored in a graph database; profile memory is stored in SQL.
 
-## Use Cases & Example Agents
+## Use Cases
 
-MemMachine's versatile memory architecture can be applied across any domain. Explore our [examples](examples/README.md) to see memory-powered agents in action:
+MemMachine's versatile memory architecture can be applied across any domain:
 
 | Agent | Description |
 |-------|-------------|
@@ -143,6 +143,8 @@ MemMachine's versatile memory architecture can be applied across any domain. Exp
 | **Healthcare Navigator** | Remembers medical history and tracks treatment progress |
 | **Personal Finance Advisor** | Stores portfolio preferences and risk tolerance for personalized insights |
 | **Writing Assistant** | Learns your style guide and terminology for consistent content |
+
+See the [examples](examples/README.md) for a chatbot and a notebook walkthrough.
 
 ## Built with MemMachine
 

@@ -149,10 +149,6 @@ const client = new MemMachineClient({ api_key: 'your_api_key', adapter: 'http' }
 
 An explicit `adapter` value always wins over the env-var auto-detection. When no `adapter` is passed and no proxy env var is set, behavior is unchanged from axios' default.
 
-## Examples
-
-See [basic usage examples](../../../examples/ts_rest_client_demo/) for practical code demonstrating memory management, project operations, and error handling with the MemMachine REST Client.
-
 ## Development
 
 1. Install dependencies:
