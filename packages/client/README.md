@@ -207,16 +207,6 @@ client = MemMachineClient(
 
 <!-- Comparison section removed: no external product references -->
 
-## Running Examples
-
-```bash
-# Start MemMachine server first
-python -m memmachine_server.server.app
-
-# Run examples
-python examples/memmachine_client_example.py
-```
-
 ## Contributing
 
 Contributions are welcome! Please feel free to submit issues and pull requests.

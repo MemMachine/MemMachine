@@ -656,12 +656,7 @@ Users typically configure this file when setting up their server. The Docker com
 
 - **Documentation**: [https://docs.memmachine.ai](https://docs.memmachine.ai)
 - **API Reference**: [https://docs.memmachine.ai/api_reference](https://docs.memmachine.ai/api_reference)
-- **Examples Directory**: Check the `examples/` directory in the repository for complete integration examples:
-  - `examples/crm/` - CRM agent with memory
-  - `examples/financial_analyst/` - Financial analysis agent
-  - `examples/health_assistant/` - Healthcare assistant
-  - `examples/writing_assistant/` - Writing assistant
-  - `examples/frontend/` - Web frontend integration
+- **Examples Directory**: Check the `examples/` directory in the repository for a chatbot and a notebook walkthrough
 
 ## Summary
 
