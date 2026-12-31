@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
 
 from memmachine_server.common.episode_store import Episode
@@ -23,22 +23,12 @@ from memmachine_server.retrieval_agent.common.agent_api import (
     QueryPolicy,
 )
 
-logger = logging.getLogger(__name__)
-
-# Non-LLM hop decomposer (embedded helper for RaragQueryAgent).
-# Optional (``multihop`` dependency-group): when spaCy is unavailable this stays
-# ``None`` and RaragQueryAgent falls back to LLM-based query splitting.
-MultiHopDecomposer: type[MultiHopDecomposer] | None = None
-try:
+if TYPE_CHECKING:
     from memmachine_server.retrieval_agent.agents.decomposer.decomposer import (
         MultiHopDecomposer,
     )
 
-    DECOMPOSER_AVAILABLE = True
-    logger.info("Decomposer imported successfully!")
-except ImportError:
-    DECOMPOSER_AVAILABLE = False
-    logger.exception("Decomposer import FAILED")
+logger = logging.getLogger(__name__)
 
 # Citation: Luo et al. (2025), "Agent Lightning: Train ANY AI Agents with
 # Reinforcement Learning", arXiv:2508.03680.
@@ -167,6 +157,27 @@ Output Format (strict)
 """
 
 
+def _load_decomposer() -> MultiHopDecomposer | None:
+    """Load the non-LLM decomposer, or log a warning and return None if it fails."""
+    try:
+        from memmachine_server.retrieval_agent.agents.decomposer.decomposer import (
+            MultiHopDecomposer,
+        )
+
+        return MultiHopDecomposer()
+    except Exception as e:
+        logger.warning(
+            "multi_hop_decomposer is on, but the spaCy decomposer could not be "
+            "loaded (%s: %s), so queries are split with the language model instead. "
+            'To use it, install spaCy (python -m pip install "spacy>=3.8.0,<3.9.0") '
+            "and its model (python -m spacy download en_core_web_sm), then restart "
+            "the server.",
+            type(e).__name__,
+            e,
+        )
+        return None
+
+
 class RaragQueryAgent(AgentToolBase):
     """Optimized ChainOfQueryAgent for multi-hop retrieval (RARAG)."""
 
@@ -181,13 +192,9 @@ class RaragQueryAgent(AgentToolBase):
         )
         # Hop-splitting strategy: non-LLM decomposer when configured and
         # available, otherwise the original LLM-based splitting.
-        self._use_decomposer = (
-            bool((param.extra_params or {}).get("multi_hop_decomposer", False))
-            and DECOMPOSER_AVAILABLE
-        )
         self._decomposer = (
-            MultiHopDecomposer()
-            if DECOMPOSER_AVAILABLE and MultiHopDecomposer is not None
+            _load_decomposer()
+            if (param.extra_params or {}).get("multi_hop_decomposer", False)
             else None
         )
         # Fixed per-sub-search limit for A, A->C, and combined-query searches,
@@ -197,7 +204,7 @@ class RaragQueryAgent(AgentToolBase):
         )
         logger.info(
             "RaragQueryAgent hop splitting: %s (sub_limit=%d)",
-            "non-LLM decomposer" if self._use_decomposer else "LLM-based",
+            "non-LLM decomposer" if self._decomposer is not None else "LLM-based",
             self._sub_search_limit,
         )
 
@@ -322,7 +329,7 @@ class RaragQueryAgent(AgentToolBase):
             "agent": self.agent_name,
         }
 
-        # Hop splitting: non-LLM decomposer when configured, else LLM-based.
+        # Hop splitting: non-LLM decomposer when it is loaded, else LLM-based.
         # If the decomposer cannot handle the query (not multi-hop per its
         # rules, or it raises), fall back to LLM-based splitting so the agent
         # still gets a real hop decomposition.
@@ -331,7 +338,7 @@ class RaragQueryAgent(AgentToolBase):
         output_token = 0
 
         use_decomposer_result = False
-        if self._use_decomposer and self._decomposer is not None:
+        if self._decomposer is not None:
             try:
                 result = self._decomposer.decompose(query.query)
                 if result.is_multi_hop:

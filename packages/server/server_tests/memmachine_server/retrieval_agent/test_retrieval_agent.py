@@ -1,15 +1,23 @@
 from __future__ import annotations
 
+import importlib.util
+import logging
+import sys
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
+from types import ModuleType
 from typing import Any
+from unittest.mock import MagicMock, Mock, patch
 from uuid import NAMESPACE_URL, uuid5
 
 import pytest
 
+from memmachine_server.common.configuration.retrieval_config import OptimizedCoqConf
 from memmachine_server.common.episode_store import Episode, EpisodeResponse
 from memmachine_server.common.language_model.language_model import LanguageModel
 from memmachine_server.common.reranker.reranker import Reranker
 from memmachine_server.episodic_memory import EpisodicMemory
+from memmachine_server.retrieval_agent import create_retrieval_agent
 from memmachine_server.retrieval_agent.agents import (
     ChainOfQueryAgent,
     MemMachineAgent,
@@ -17,6 +25,7 @@ from memmachine_server.retrieval_agent.agents import (
     ToolSelectAgent,
 )
 from memmachine_server.retrieval_agent.common.agent_api import (
+    AgentToolBase,
     AgentToolBaseParam,
     QueryParam,
     QueryPolicy,
@@ -468,3 +477,193 @@ async def test_rerank_logic(
 
     # Top scores are episode_b (0.9) and episode_c (0.5); returned sorted by time.
     assert reranked == [episode_c, episode_b]
+
+
+DECOMPOSER_MODULE = "memmachine_server.retrieval_agent.agents.decomposer.decomposer"
+MULTI_HOP_QUESTION = "Why did the founder of Versus die?"
+LLM_SPLIT = "Who founded Versus?\nWhy did he die?"
+
+
+@pytest.fixture
+def install_spacy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[Callable[[dict[str, ModuleType | None]], None]]:
+    """Give a test its own spaCy modules; the decomposer is imported afresh with them."""
+
+    def install(modules: dict[str, ModuleType | None]) -> None:
+        for name, module in modules.items():
+            monkeypatch.setitem(sys.modules, name, module)
+
+    with patch.dict(sys.modules):
+        sys.modules.pop(DECOMPOSER_MODULE, None)
+        yield install
+
+
+def _fake_spacy(load: Mock) -> dict[str, ModuleType | None]:
+    spacy = ModuleType("spacy")
+    tokens = ModuleType("spacy.tokens")
+    vars(spacy).update(load=load, tokens=tokens)
+    vars(tokens).update(Doc=object, Token=object)
+    return {"spacy": spacy, "spacy.tokens": tokens}
+
+
+def _optimized_agent(
+    model: DummyLanguageModel, *, multi_hop_decomposer: bool
+) -> AgentToolBase:
+    return create_retrieval_agent(
+        model=model,
+        reranker=DummyReranker(),
+        agent_name="ChainOfQueryAgent",
+        use_optimized_coq=True,
+        optimized_coq=OptimizedCoqConf(multi_hop_decomposer=multi_hop_decomposer),
+    )
+
+
+async def _first_sub_query(
+    agent: AgentToolBase, policy: QueryPolicy, question: str = MULTI_HOP_QUESTION
+) -> str:
+    """Ask the question and return the first sub-query, which shows how it was split."""
+    _, metrics = await agent.do_query(
+        policy,
+        QueryParam(query=question, limit=10, memory=FakeEpisodicMemory({})),
+    )
+    return metrics["queries"][0]
+
+
+def _warnings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+@pytest.mark.parametrize(
+    "spacy_modules",
+    [
+        pytest.param({"spacy": None}, id="spacy-missing"),
+        pytest.param(_fake_spacy(Mock()), id="spacy-installed"),
+    ],
+)
+def test_importing_the_agent_logs_nothing_and_leaves_the_decomposer_out(
+    spacy_modules: dict[str, ModuleType | None],
+    install_spacy: Callable[[dict[str, ModuleType | None]], None],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    install_spacy(spacy_modules)
+    spec = importlib.util.find_spec(
+        "memmachine_server.retrieval_agent.agents.rarag_query_agent"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+
+    # The agent is already imported, so run its module again as a separate copy.
+    with caplog.at_level(logging.DEBUG):
+        spec.loader.exec_module(importlib.util.module_from_spec(spec))
+
+    assert caplog.records == []
+    assert DECOMPOSER_MODULE not in sys.modules
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("spacy_modules", "reason"),
+    [
+        pytest.param(
+            {"spacy": None},
+            "ModuleNotFoundError: import of spacy halted",
+            id="spacy-missing",
+        ),
+        pytest.param(
+            {"spacy": ModuleType("spacy"), "spacy.tokens": ModuleType("spacy.tokens")},
+            "ImportError: cannot import name 'Doc' from 'spacy.tokens'",
+            id="spacy-broken",
+        ),
+        pytest.param(
+            _fake_spacy(Mock(side_effect=OSError("[E050] Can't find model"))),
+            "OSError: [E050] Can't find model",
+            id="model-missing",
+        ),
+    ],
+)
+async def test_decomposer_that_cannot_load_warns_once_and_the_llm_splits(
+    spacy_modules: dict[str, ModuleType | None],
+    reason: str,
+    install_spacy: Callable[[dict[str, ModuleType | None]], None],
+    query_policy: QueryPolicy,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    install_spacy(spacy_modules)
+    model = DummyLanguageModel(LLM_SPLIT)
+
+    agent = _optimized_agent(model, multi_hop_decomposer=True)
+    first_sub_query = await _first_sub_query(agent, query_policy)
+
+    (warning,) = _warnings(caplog)
+    assert warning.levelno == logging.WARNING
+    assert warning.exc_info is None
+    assert "multi_hop_decomposer is on" in warning.getMessage()
+    assert reason in warning.getMessage()
+    assert first_sub_query == "Who founded Versus?"
+    assert model.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_decomposer_that_is_off_never_loads_the_model(
+    install_spacy: Callable[[dict[str, ModuleType | None]], None],
+    query_policy: QueryPolicy,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    load = Mock()
+    install_spacy(_fake_spacy(load))
+
+    agent = _optimized_agent(DummyLanguageModel(LLM_SPLIT), multi_hop_decomposer=False)
+    first_sub_query = await _first_sub_query(agent, query_policy)
+
+    load.assert_not_called()
+    assert DECOMPOSER_MODULE not in sys.modules
+    assert _warnings(caplog) == []
+    assert first_sub_query == "Who founded Versus?"
+
+
+@pytest.mark.asyncio
+async def test_decomposer_that_loads_splits_without_the_llm(
+    install_spacy: Callable[[dict[str, ModuleType | None]], None],
+    query_policy: QueryPolicy,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    load = MagicMock()
+    install_spacy(_fake_spacy(load))
+    model = DummyLanguageModel(LLM_SPLIT)
+
+    agent = _optimized_agent(model, multi_hop_decomposer=True)
+    first_sub_query = await _first_sub_query(agent, query_policy)
+
+    load.assert_called_once_with("en_core_web_sm")
+    assert first_sub_query == "the founder of Versus"
+    assert model.call_count == 0
+    assert _warnings(caplog) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("pipeline", "question"),
+    [
+        pytest.param(MagicMock(), "Who runs Versus?", id="not-multi-hop"),
+        pytest.param(
+            Mock(side_effect=ValueError("[E088] Text exceeds maximum")),
+            MULTI_HOP_QUESTION,
+            id="decomposer-raises",
+        ),
+    ],
+)
+async def test_question_the_decomposer_cannot_split_goes_to_the_llm(
+    pipeline: Mock,
+    question: str,
+    install_spacy: Callable[[dict[str, ModuleType | None]], None],
+    query_policy: QueryPolicy,
+) -> None:
+    install_spacy(_fake_spacy(Mock(return_value=pipeline)))
+    model = DummyLanguageModel(LLM_SPLIT)
+
+    agent = _optimized_agent(model, multi_hop_decomposer=True)
+    first_sub_query = await _first_sub_query(agent, query_policy, question)
+
+    assert first_sub_query == "Who founded Versus?"
+    assert model.call_count == 1

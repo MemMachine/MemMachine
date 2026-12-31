@@ -12,8 +12,9 @@ class OptimizedCoqConf(YamlSerializableMixin):
         default=False,
         description=(
             "When true, RaragQueryAgent splits multi-hop queries with the "
-            "embedded non-LLM decomposer (spaCy-based). When false or unset, "
-            "the original LLM-based hop splitting is used."
+            "embedded non-LLM decomposer, which needs spaCy and its "
+            "en_core_web_sm model. When false or unset, or when the decomposer "
+            "can't be loaded, the original LLM-based hop splitting is used."
         ),
     )
     multi_hop_sub_limit: int = Field(

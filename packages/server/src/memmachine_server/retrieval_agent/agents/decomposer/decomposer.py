@@ -147,12 +147,8 @@ class MultiHopDecomposer:
     )
 
     def __init__(self, model: str = "en_core_web_sm") -> None:
-        """Load the spaCy pipeline, downloading it on first use."""
-        try:
-            self.nlp = spacy.load(model)
-        except OSError:
-            spacy.cli.download(model)
-            self.nlp = spacy.load(model)
+        """Load the spaCy pipeline, which must already be installed."""
+        self.nlp = spacy.load(model)
 
     def decompose(self, question: str) -> DecompositionResult:
         doc = self.nlp(question)
@@ -805,8 +801,3 @@ class MultiHopDecomposer:
         if match:
             return match.group(1)
         return None
-
-
-def decompose(question: str, model: str = "en_core_web_sm") -> DecompositionResult:
-    """Decompose a question using a fresh MultiHopDecomposer instance."""
-    return MultiHopDecomposer(model=model).decompose(question)
