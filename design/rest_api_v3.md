@@ -426,15 +426,19 @@ is the same for both:
 | | Holds | Filter by it |
 |---|---|---|
 | Fields | What MemMachine itself uses: ids, times, and the stream | With parameters |
-| `context` | What MemMachine defines to explain the content. So far, the `act`, which is what kind of entry this is in a conversation with an assistant or an agent's run, and `author_name` | Never, but `acts` asks for kinds of act |
+| `context` | What MemMachine defines to explain the content. So far, the `act`, which is what kind of entry this is in a conversation with an assistant or an agent's run, and `author_name` | With a parameter for each fact that has one. So far, `acts` |
 | `properties` | The caller's own values, as a flat map | With the general `filter` |
 | `blocks` | The content, with everything that a reader should see | By searching |
 
 So a new kind of entry needs no change here: its data is a JSON block, and the caller
 copies the few values worth filtering by into properties. MemMachine defines what is in
-the context, and refuses any other key or kind there. The context itself is only read. For
-`acts`, MemMachine copies the act's kind to where it is indexed, under a name that it
-[reserves](property_keys.md) and that is never seen in the API.
+the context, and refuses any other key or kind there.
+
+**The context itself is only read,** so it can be encrypted as a whole. Where searches need
+to filter by one of its facts, MemMachine keeps an indexed copy of that value, under a name
+that it [reserves](property_keys.md) and that is never seen in the API, and gives the
+search a parameter. So far, only the act's kind has one. Others can be added, but not for a
+value that is sensitive or free text, such as a name.
 
 **Two times.** The caller gives `timestamp`, when the event happened. A read also
 answers with `received_at`, when the server stored it, which helps to explain a late or
@@ -626,8 +630,8 @@ rank can be added as an option.
 
 **Filters are structured.** `filter` is a JSON tree and not a language to learn, so the
 OpenAPI document describes it fully and a mistake in it is refused. It names the
-caller's properties alone. What MemMachine defines has parameters of its own, and the
-context can't be filtered by. Its operators, and what they do with a missing value or
+caller's properties alone. What MemMachine defines is filtered by parameters of
+its own. The tree's operators, and what they do with a missing value or
 another type, are those of the server's filters
 ([#1616](https://github.com/MemMachine/MemMachine/pull/1616)) and aren't decided here.
 
