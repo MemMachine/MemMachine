@@ -617,7 +617,7 @@ events, and is deleted by deleting them.
 **Search** takes a `query` string, a `limit`, and optional filters: `since`,
 `until`, `stream_ids`, `acts`, and a `filter` on properties. A hit is a segment: its id,
 its event's two ids, and the event's timestamp, stream, context, properties, and
-matching block. `acts` takes a list of kinds, and `none` for events without an act.
+matching block. `acts` takes a list of kinds, and `none` for events whose context has no act.
 
 **Expand** takes a `segment_id`, a `direction` (`around`, `earlier`, or
 `later`), a `limit`, and the same filters. It returns segments in timeline
@@ -639,7 +639,7 @@ another type, are those of the server's filters
 ([#1616](https://github.com/MemMachine/MemMachine/pull/1616)) and aren't decided here.
 
 **Indexes change how fast a search is, and never what it finds.** The
-timestamp, the stream, and the act are always indexed. A deployment can declare a few
+timestamp, the stream, and the act's kind are always indexed. A deployment can declare a few
 properties in its configuration. It is worth it for a property that is often filtered by
 and matches few events. No key is indexed because it appears, since callers can send any
 number of them. A filter on any other property has to find the same events, more slowly.
