@@ -185,8 +185,8 @@ explains how to preview and check it locally.
 ## Releases
 
 Creating a release takes write access to the repository. Publishing one runs
-the workflows that upload the Python packages to PyPI, the TypeScript client and
-the OpenClaw plugin to npm, and the images to Docker Hub.
+the workflows that upload the Python packages to PyPI, the TypeScript client to
+npm, and the images to Docker Hub.
 
 - **Breaking changes:** while the major version is 0, changing the minor
   version, such as `0.4.1` to `0.5.0`, marks a breaking release. Breaking

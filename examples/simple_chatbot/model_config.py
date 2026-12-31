@@ -9,10 +9,6 @@ PROVIDER_MODEL_MAP = {
         "anthropic.claude-sonnet-4-5-20250929-v1:0",
         "anthropic.claude-opus-4-20250514-v1:0",
     ],
-    "google": [
-        "gemini-3-pro-preview",
-        "gemini-2.5-pro",
-    ],
 }
 
 
@@ -28,8 +24,6 @@ MODEL_DISPLAY_NAMES = {
     "anthropic.claude-haiku-4-5-20251001-v1:0": "AWS Bedrock - Anthropic - Claude Haiku 4.5",
     "anthropic.claude-sonnet-4-5-20250929-v1:0": "AWS Bedrock - Anthropic - Claude Sonnet 4.5",
     "anthropic.claude-opus-4-20250514-v1:0": "AWS Bedrock - Anthropic - Claude Opus 4",
-    "gemini-3-pro-preview": "Google - Gemini 3 Pro (Preview)",
-    "gemini-2.5-pro": "Google - Gemini 2.5 Pro",
 }
 
 MODEL_CHOICES = [model for models in PROVIDER_MODEL_MAP.values() for model in models]

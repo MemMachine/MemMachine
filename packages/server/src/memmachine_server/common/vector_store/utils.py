@@ -1,7 +1,8 @@
 """Shared utilities for vector store implementations."""
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from uuid import UUID
 
 from memmachine_server.common.data_types import PropertyType, PropertyValue
 from memmachine_server.common.filter.filter_parser import (
@@ -9,7 +10,20 @@ from memmachine_server.common.filter.filter_parser import (
     filter_fields,
 )
 
-from .data_types import PropertyTypeMismatchError, UndeclaredPropertyKeyError
+from .data_types import (
+    PropertyTypeMismatchError,
+    Record,
+    UndeclaredPropertyKeyError,
+)
+
+
+def validate_unique_record_uuids(records: Iterable[Record]) -> None:
+    """Raise ValueError if two records have the same UUID."""
+    seen_record_uuids: set[UUID] = set()
+    for record in records:
+        if record.uuid in seen_record_uuids:
+            raise ValueError(f"More than one record has the UUID {record.uuid}")
+        seen_record_uuids.add(record.uuid)
 
 
 def validate_declared_properties(

@@ -54,6 +54,7 @@ from .utils import (
     validate_query_vector,
     validate_score_threshold,
     validate_supported_filter,
+    validate_unique_record_uuids,
 )
 from .vector_store import VectorStore, VectorStoreParams, VectorStorePartition
 
@@ -87,10 +88,10 @@ _DECLARED_DATA_TYPES: dict[type[PropertyValue], DataType] = {
     datetime: DataType.TIMESTAMPTZ,
 }
 
-# HNSW_SQ with explicit parameters, so every server builds the same index
-# whatever its version or AUTOINDEX configuration; partition-key isolation
-# needs the HNSW family. refine gives refine_k FP16 vectors to rescore
-# against.
+# HNSW_SQ with explicit parameters, so that the index does not change with
+# the server's version. Partition-key isolation needs an index of the HNSW
+# family. `refine` stores FP16 vectors, which a search rescores
+# `refine_k` x `limit` candidates against.
 _VECTOR_INDEX_TYPE = "HNSW_SQ"
 _VECTOR_INDEX_PARAMS: dict[str, Any] = {
     "M": 18,
@@ -234,6 +235,7 @@ class MilvusVectorStorePartition(VectorStorePartition):
     async def upsert(self, *, records: Iterable[Record]) -> None:
         async with self._tracker("upsert"):
             records = list(records)
+            validate_unique_record_uuids(records)
             for record in records:
                 validate_declared_properties(
                     record.properties, self._store_schema.indexed_properties

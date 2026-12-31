@@ -65,6 +65,7 @@ from .utils import (
     validate_query_vector,
     validate_score_threshold,
     validate_supported_filter,
+    validate_unique_record_uuids,
 )
 from .vector_store import VectorStore, VectorStoreParams, VectorStorePartition
 
@@ -128,6 +129,7 @@ class SQLiteVecVectorStorePartition(VectorStorePartition):
     @override
     async def upsert(self, *, records: Iterable[Record]) -> None:
         records = list(records)
+        validate_unique_record_uuids(records)
         for record in records:
             validate_declared_properties(
                 record.properties, self._store_schema.indexed_properties
@@ -407,6 +409,8 @@ class SQLiteVecVectorStore(VectorStore):
     Each partition gets its own records table and vec0 virtual table. The
     database is a local file, so the processes sharing a partition must run
     on one host.
+
+    A query reflects every write that returned before the query began.
     """
 
     _SIMILARITY_METRIC_TO_SQLITE_VEC_DISTANCE: ClassVar[dict[SimilarityMetric, str]] = {

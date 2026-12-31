@@ -4,45 +4,16 @@ description: "Setting up MemMachine with LangGraph"
 icon: "circle-nodes"
 ---
 
-For a complete, runnable example (including python files), see the official **[LangGraph Example](https://github.com/MemMachine/MemMachine/tree/main/examples/langgraph)** in the repository.
-
 ## Overview
 
 MemMachine provides memory tools that can be integrated into LangGraph workflows to enable AI agents with persistent memory capabilities. This allows agents to remember past interactions, user preferences, and context across multiple sessions.
 
-## Configuration
+## Installation
 
-The demo can be configured via environment variables:
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `MEMORY_BACKEND_URL` | URL of the MemMachine backend service | `http://localhost:8080` |
-| `LANGGRAPH_GROUP_ID` | Group identifier for the demo | `langgraph_demo` |
-| `LANGGRAPH_AGENT_ID` | Agent identifier for the demo | `demo_agent` |
-| `LANGGRAPH_USER_ID` | User identifier for the demo | `demo_user` |
-| `LANGGRAPH_SESSION_ID` | Session identifier for the demo | `demo_session_001` |
-
-## Usage
-
-### Setting Environment Variables
+The tools are part of the MemMachine Python client:
 
 ```bash
-# Set environment variables (optional)
-export MEMORY_BACKEND_URL="http://localhost:8080"
-export LANGGRAPH_GROUP_ID="my_group"
-export LANGGRAPH_AGENT_ID="my_agent"
-export LANGGRAPH_USER_ID="my_user"
-export LANGGRAPH_SESSION_ID="my_session"
-
-# Run the demo
-python examples/langgraph/demo.py
-```
-
-### Running the Demo
-
-```bash
-cd examples/langgraph
-python demo.py
+pip install memmachine-client langgraph
 ```
 
 ## Integration Guide
@@ -51,7 +22,7 @@ python demo.py
 
 ```python
 import os
-from tool import MemMachineTools
+from memmachine_client.langgraph import MemMachineTools
 
 # Get configuration from environment variables or use defaults
 base_url = os.getenv("MEMORY_BACKEND_URL", "http://localhost:8080")
@@ -70,7 +41,10 @@ tools = MemMachineTools(
 ### 2. Create Tool Functions
 
 ```python
-from tool import create_add_memory_tool, create_search_memory_tool
+from memmachine_client.langgraph import (
+    create_add_memory_tool,
+    create_search_memory_tool,
+)
 
 add_memory = create_add_memory_tool(tools)
 search_memory = create_search_memory_tool(tools)
