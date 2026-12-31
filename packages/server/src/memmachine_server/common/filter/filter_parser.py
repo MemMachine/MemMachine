@@ -133,6 +133,7 @@ _TOKEN_SPEC = [
     ("STRING", r"'[^']*'"),
     ("IDENT", r"[A-Za-z0-9_\.]+"),
     ("WS", r"\s+"),
+    ("MISMATCH", r"."),
 ]
 
 _TOKEN_RE = re.compile(
@@ -149,6 +150,10 @@ def _tokenize(s: str) -> list[Token]:
         value = m.group()
         if kind == "WS":
             continue
+        if kind == "MISMATCH":
+            raise FilterParseError(
+                f"Unexpected character {value!r} at position {m.start()}"
+            )
         if kind == "STRING":
             # Strip quotes from string literals
             tokens.append(Token("STRING", value[1:-1]))

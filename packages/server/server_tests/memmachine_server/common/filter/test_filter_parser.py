@@ -195,6 +195,15 @@ def test_parse_filter_raises_custom_error() -> None:
         parse_filter("owner =")
 
 
+@pytest.mark.parametrize(
+    "spec",
+    ["age > -5", "name = 'alice", "owner = 'alice' ; tag = 'x'", "a = 1 & b = 2"],
+)
+def test_parse_filter_rejects_unrecognized_characters(spec: str) -> None:
+    with pytest.raises(FilterParseError, match="Unexpected character"):
+        parse_filter(spec)
+
+
 @pytest.fixture(
     params=[
         "set_id in ('user-88') AND tag in ('writing_style')",
