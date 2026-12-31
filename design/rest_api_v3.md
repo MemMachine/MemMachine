@@ -408,20 +408,22 @@ An event's fields are the event model's (#1909). As an example of a batch:
       "blocks": [{"kind": "text", "text": "I joined a support group."}]
     },
     {
-      "external_id": "deployments/881",
+      "external_id": "session-7/41/1",
       "timestamp": "2026-12-28T14:41:03-08:00",
-      "stream_id": "deployments/api",
-      "properties": {"environment": "production"},
-      "blocks": [
-        {"kind": "json", "json": {"environment": "production", "version": "3.1"}}
-      ]
+      "timestamp_tiebreaker": 41,
+      "stream_id": "session-7",
+      "context": {
+        "act": {"kind": "tool_call", "tool_name": "read_file", "call_id": "call_9"}
+      },
+      "properties": {"repository": "acme/api"},
+      "blocks": [{"kind": "json", "json": {"path": "config.yml"}}]
     }
   ]
 }
 ```
 
-**One place for each fact.** The two events above have little in common, and the model
-is the same for both:
+**One place for each fact.** The events above, a person's message and an agent's call of a
+tool, have the same shape:
 
 | | Holds | Filter by it |
 |---|---|---|
