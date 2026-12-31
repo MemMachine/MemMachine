@@ -426,7 +426,7 @@ is the same for both:
 | | Holds | Filter by it |
 |---|---|---|
 | Fields | What MemMachine itself uses: ids, times, and the stream | With parameters |
-| `context` | What MemMachine defines to explain the content. So far, the `act`, which is what kind of entry this is in a conversation with an assistant or an agent's run, and `author_name` | With a parameter for each fact that has one. So far, `acts` |
+| `context` | What MemMachine defines to explain the content. So far, the `act`, which is what kind of entry this is in a conversation with an assistant or an agent's run, and `author_name` | By the act's kind, with the parameter `acts`. Parameters for other facts can be added |
 | `properties` | The caller's own values, as a flat map | With the general `filter` |
 | `blocks` | The content, with everything that a reader should see | By searching |
 
@@ -437,8 +437,9 @@ the context, and refuses any other key or kind there.
 **The context itself is only read,** so it can be encrypted as a whole. Where searches need
 to filter by one of its facts, MemMachine keeps an indexed copy of that value, under a name
 that it [reserves](property_keys.md) and that is never seen in the API, and gives the
-search a parameter. So far, only the act's kind has one. Others can be added, but not for a
-value that is sensitive or free text, such as a name.
+search a parameter for it. Today, the act's kind is the only fact with a parameter.
+Parameters for other facts can be added, but not for a value that is sensitive or free
+text, such as a name.
 
 **Two times.** The caller gives `timestamp`, when the event happened. A read also
 answers with `received_at`, when the server stored it, which helps to explain a late or
