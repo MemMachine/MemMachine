@@ -43,6 +43,9 @@ from memmachine_server.common.vector_store.sqlite_vec_vector_store import (
 from server_tests.memmachine_server.common.vector_store.declared_schema_contract import (
     DeclaredSchemaContract,
 )
+from server_tests.memmachine_server.common.vector_store.upsert_contract import (
+    UpsertContract,
+)
 
 pytestmark = pytest.mark.skipif(
     not hasattr(sqlite3.Connection, "enable_load_extension"),
@@ -377,6 +380,15 @@ class TestUpsertAndQuery:
         finally:
             holder.execute("ROLLBACK")
             holder.close()
+
+
+class TestUpsertContract(UpsertContract):
+    """The contract of `upsert`, against this store."""
+
+    @staticmethod
+    async def settle(partition) -> None:
+        # A write commits before it returns, so reads reflect it already.
+        pass
 
 
 # ── Filters ──

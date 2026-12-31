@@ -54,6 +54,7 @@ from .utils import (
     validate_query_vector,
     validate_score_threshold,
     validate_supported_filter,
+    validate_unique_record_uuids,
 )
 from .vector_store import VectorStore, VectorStoreParams, VectorStorePartition
 
@@ -234,6 +235,7 @@ class MilvusVectorStorePartition(VectorStorePartition):
     async def upsert(self, *, records: Iterable[Record]) -> None:
         async with self._tracker("upsert"):
             records = list(records)
+            validate_unique_record_uuids(records)
             for record in records:
                 validate_declared_properties(
                     record.properties, self._store_schema.indexed_properties
