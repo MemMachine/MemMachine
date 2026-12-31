@@ -905,27 +905,30 @@ async def test_missing_episode_grace_uses_storage_clock(
 
 
 @pytest.mark.asyncio
-async def test_process_single_set_limits_features_sent_to_llm(
+@pytest.mark.parametrize("count", [50, 60])
+async def test_process_single_set_selects_relevant_features_when_over_cap(
+    count: int,
+    embedder_double: MockEmbedder,
     semantic_storage: SemanticStorage,
     episode_storage: EpisodeStorage,
     resource_retriever: MockResourceRetriever,
     semantic_category: SemanticCategory,
     monkeypatch,
 ):
-    """The feature lookup for each message must pass a page_size cap so that a
-    very large profile does not cause the LLM response to overflow its token budget."""
+    """Only oversized categories need a ranked lookup."""
+    search = AsyncMock(return_value=[[1.0, 0.0]])
+    monkeypatch.setattr(embedder_double, "search_embed", search)
     message_id = await add_history(episode_storage, content="I love sushi")
     await semantic_storage.add_history_to_set(set_id="user-222", history_id=message_id)
 
-    # Seed more features than the expected cap
-    for i in range(60):
+    for i in range(count):
         await semantic_storage.add_feature(
             set_id="user-222",
             category_name=semantic_category.name,
             feature=f"feature_{i}",
             value=f"value_{i}",
             tag="misc",
-            embedding=np.array([float(i), float(-i)]),
+            embedding=np.array([1.0, 0.0] if i == 55 else [0.0, 1.0]),
         )
 
     llm_mock = AsyncMock(return_value=[])
@@ -947,15 +950,15 @@ async def test_process_single_set_limits_features_sent_to_llm(
 
     await ingestion_service._process_single_set("user-222")
 
-    # get_feature_set must have been called with a non-None page_size
-    # to prevent sending all 60 features to the LLM at once.
     llm_mock.assert_awaited_once()
     assert llm_mock.await_args is not None
     passed_features: list[SemanticFeature] = llm_mock.await_args.kwargs["features"]
-    assert len(passed_features) < 60, (
-        "Expected feature set to be capped before calling the LLM, "
-        f"but {len(passed_features)} features were passed"
-    )
+    assert len(passed_features) == 50
+    if count > 50:
+        assert passed_features[0].feature_name == "feature_55"
+        search.assert_awaited_once_with(queries=["I love sushi"])
+    else:
+        search.assert_not_awaited()
 
 
 @pytest.mark.asyncio

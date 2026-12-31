@@ -94,8 +94,7 @@ class IngestionService:
             50,
             description=(
                 "Maximum number of existing features passed to the LLM per update "
-                "call. Limiting this prevents the LLM output from overflowing its "
-                "token budget when the profile has grown very large."
+                "call. Larger categories prioritize features similar to the message."
             ),
             gt=0,
         )
@@ -228,24 +227,53 @@ class IngestionService:
 
         logger.debug("Processing %d messages for set %s", len(messages), set_id)
 
+        searches: dict[UUID, asyncio.Task[list[list[float]]]] = {}
+
+        async def features_for_update(
+            message: Episode, category: str
+        ) -> list[SemanticFeature]:
+            limit = self._max_features_per_update
+            filter_expr = And(
+                left=Comparison(field="set_id", op="=", value=set_id),
+                right=Comparison(field="category", op="=", value=category),
+            )
+            features = [
+                f
+                async for f in self._semantic_storage.get_feature_set(
+                    filter_expr=filter_expr,
+                    page_size=limit + 1,
+                )
+            ]
+            if len(features) <= limit:
+                return features
+
+            # Concurrent categories share one query embedding per message.
+            if message.uid not in searches:
+                searches[message.uid] = asyncio.create_task(
+                    resources.embedder.search_embed(queries=[message.content])
+                )
+            [embedding] = await searches[message.uid]
+            ranked = [
+                f
+                async for f in self._semantic_storage.get_feature_set(
+                    filter_expr=filter_expr,
+                    page_size=limit,
+                    vector_search_opts=SemanticStorage.VectorSearchOpts(
+                        query_embedding=np.array(embedding),
+                    ),
+                )
+            ]
+            # Some stores filter by category after retrieving vector candidates.
+            if len(ranked) < limit:
+                seen = {f.metadata.id for f in ranked}
+                ranked.extend(f for f in features if f.metadata.id not in seen)
+            return ranked[:limit]
+
         async def process_semantic_type(
             semantic_category: InstanceOf[SemanticCategory],
         ) -> None:
             for message in messages:
-                filter_expr = And(
-                    left=Comparison(field="set_id", op="=", value=set_id),
-                    right=Comparison(
-                        field="category", op="=", value=semantic_category.name
-                    ),
-                )
-
-                features = [
-                    f
-                    async for f in self._semantic_storage.get_feature_set(
-                        filter_expr=filter_expr,
-                        page_size=self._max_features_per_update,
-                    )
-                ]
+                features = await features_for_update(message, semantic_category.name)
 
                 try:
                     commands = await llm_feature_update(
