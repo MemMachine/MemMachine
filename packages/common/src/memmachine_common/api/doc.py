@@ -147,15 +147,17 @@ class SpecDoc:
 
     FEATURE_LOAD_CITATIONS = "Whether to load referenced episode IDs."
 
-    EPISODIC_SHORT_EPISODES = "Matched short-term episodic entries."
+    EPISODIC_SHORT_EPISODES = "Always empty."
 
-    EPISODIC_SHORT_SUMMARY = "Summaries of matched short-term episodes."
+    EPISODIC_SHORT_SUMMARY = "Always empty."
 
     EPISODIC_LONG_EPISODES = "Matched long-term episodic entries."
 
     EPISODIC_LONG_TERM = "Long-term episodic search results."
 
-    EPISODIC_SHORT_TERM = "Short-term episodic search results."
+    EPISODIC_SHORT_TERM = (
+        "Always empty. Present for clients that require the field in a response."
+    )
 
     SEARCH_EPISODIC_MEMORY = "Episodic memory search results."
 
@@ -459,27 +461,15 @@ class SpecDoc:
     The ID of the vector graph store (database) for storing long-term memories.
     Must reference a database configured in the resources section."""
 
-    STM_LLM_MODEL = """
-    The ID of the language model to use for short-term memory summarization.
-    Must reference a language model configured in the resources section."""
-
-    STM_MESSAGE_CAPACITY = """
-    The maximum message capacity for short-term memory, in characters.
-    When exceeded, older messages are summarized."""
-
     EPISODIC_LTM_UPDATE = """
     Partial update for long-term memory settings. Only supplied fields
-    are updated; omitted fields remain unchanged."""
-
-    EPISODIC_STM_UPDATE = """
-    Partial update for short-term memory settings. Only supplied fields
     are updated; omitted fields remain unchanged."""
 
     EPISODIC_LTM_ENABLED = """
     Whether long-term episodic memory is enabled."""
 
     EPISODIC_STM_ENABLED = """
-    Whether short-term episodic memory is enabled."""
+    Always false. Present for clients that require the field in a response."""
 
     EPISODIC_ENABLED = """
     Whether episodic memory as a whole is enabled."""
@@ -537,9 +527,6 @@ class SpecDoc:
     LTM_CONFIG = """
     Current long-term memory configuration."""
 
-    STM_CONFIG = """
-    Current short-term memory configuration."""
-
     LTM_CONFIG_EMBEDDER = """
     ID of the embedder resource used for long-term memory."""
 
@@ -552,17 +539,8 @@ class SpecDoc:
     LTM_CONFIG_ENABLED = """
     Whether long-term memory is enabled."""
 
-    STM_CONFIG_LLM_MODEL = """
-    ID of the language model used for short-term memory summarization."""
-
-    STM_CONFIG_MESSAGE_CAPACITY = """
-    Maximum message capacity for short-term memory, in characters."""
-
-    STM_CONFIG_ENABLED = """
-    Whether short-term memory is enabled."""
-
     EPISODIC_MEMORY_CONFIG = """
-    Current episodic memory configuration including both long-term and short-term memory."""
+    Current episodic memory configuration."""
 
     SEMANTIC_MEMORY_CONFIG = """
     Current semantic memory configuration."""
@@ -708,9 +686,9 @@ class RouterDoc:
 
     Each project acts as an isolated memory namespace. All memories (episodes)
     inserted into a project belong exclusively to that project. Queries,
-    listings, and any background operations such as memory summarization or
-    knowledge extraction only access data within the same project. No
-    cross-project memory access is allowed.
+    listings, and any background operations such as knowledge extraction only
+    access data within the same project. No cross-project memory access is
+    allowed.
 
     If a project with the same ID already exists within the organization
     with the same configuration, the request succeeds and returns the
@@ -731,7 +709,7 @@ class RouterDoc:
     Each project acts as an isolated memory namespace. Queries and operations
     only access memories (episodes) stored within this project. No data from
     other projects is visible or included in any background processing, such as
-    memory summarization or knowledge extraction.
+    knowledge extraction.
 
     The response includes the project's description and effective configuration,
     and whether the project is live. A project whose creation has not completed
@@ -763,9 +741,8 @@ class RouterDoc:
 
     Projects are isolated memory namespaces. Memories (episodes) belong
     exclusively to their project. All project operations, including queries and
-    any background processes (e.g., memory summarization or knowledge
-    extraction), only operate within the project's own data. No cross-project
-    access is allowed.
+    any background processes (e.g., knowledge extraction), only operate within
+    the project's own data. No cross-project access is allowed.
     """
 
     DELETE_PROJECT = """
@@ -1173,39 +1150,24 @@ class RouterDoc:
     - enabled: Whether long-term memory is enabled
     """
 
-    UPDATE_STM_CONFIG = """
-    Update short-term memory configuration.
-
-    This endpoint updates the short-term memory configuration at runtime.
-    Only the fields you supply are modified; omitted fields retain their
-    current values.
-
-    The configuration includes:
-    - llm_model: The language model to use for summarization
-    - message_capacity: Maximum message capacity in characters
-    - enabled: Whether short-term memory is enabled
-    """
-
     GET_EPISODIC_CONFIG = """
     Get episodic memory configuration.
 
-    Returns the current episodic memory configuration including both
-    long-term and short-term memory settings, and the overall enabled status.
+    Returns the current episodic memory configuration including long-term
+    memory settings and the overall enabled status.
     """
 
     UPDATE_EPISODIC_CONFIG = """
     Update episodic memory configuration.
 
     This endpoint updates the episodic memory configuration at runtime,
-    including both long-term and short-term memory settings.
+    including long-term memory settings.
     Only the fields you supply are modified; omitted fields retain their
     current values.
 
     The configuration includes:
     - long_term_memory: Long-term memory settings (embedder, reranker, vector_graph_store)
-    - short_term_memory: Short-term memory settings (llm_model, message_capacity)
     - long_term_memory_enabled: Whether long-term memory is enabled
-    - short_term_memory_enabled: Whether short-term memory is enabled
     - enabled: Whether episodic memory is enabled overall
     """
 
@@ -1214,13 +1176,6 @@ class RouterDoc:
 
     Returns the current long-term memory configuration including embedder,
     reranker, vector graph store, and enabled status.
-    """
-
-    GET_STM_CONFIG = """
-    Get short-term memory configuration.
-
-    Returns the current short-term memory configuration including LLM model,
-    message capacity, and enabled status.
     """
 
     GET_SEMANTIC_CONFIG = """
@@ -1400,8 +1355,8 @@ class RouterDoc:
     Get episodic memory configuration for a project.
 
     Returns the current episodic memory configuration for the specified
-    project, including whether episodic memory, long-term memory, and
-    short-term memory are enabled.
+    project, including whether episodic memory and long-term memory are
+    enabled.
 
     Returns 404 if the project does not exist.
     """
@@ -1415,32 +1370,11 @@ class RouterDoc:
     - **enabled**: Master switch for all episodic memory. When disabled,
       no episodic memories will be stored or retrieved.
     - **long_term_memory_enabled**: Controls long-term memory storage.
-      Long-term memory provides persistent storage with summarization
-      and vector search capabilities.
-    - **short_term_memory_enabled**: Controls short-term memory storage.
-      Short-term memory maintains recent context for the current session.
+      Long-term memory provides persistent storage and vector search
+      capabilities.
 
     Only provided (non-null) values are updated. Fields not specified
     in the request retain their current values.
-
-    Returns 404 if the project does not exist.
-    """
-
-    GET_SHORT_TERM_MEMORY_CONFIG = """
-    Get short-term memory configuration for a project.
-
-    Returns whether short-term episodic memory is enabled for the specified
-    project.
-
-    Returns 404 if the project does not exist.
-    """
-
-    CONFIGURE_SHORT_TERM_MEMORY = """
-    Configure short-term memory for a project.
-
-    Allows enabling or disabling short-term episodic memory for a specific
-    project session. Short-term memory maintains recent context for the
-    current session.
 
     Returns 404 if the project does not exist.
     """
@@ -1458,8 +1392,8 @@ class RouterDoc:
     Configure long-term memory for a project.
 
     Allows enabling or disabling long-term episodic memory for a specific
-    project session. Long-term memory provides persistent storage with
-    summarization and vector search capabilities.
+    project session. Long-term memory provides persistent storage and
+    vector search capabilities.
 
     Returns 404 if the project does not exist.
     """

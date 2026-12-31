@@ -31,7 +31,6 @@ MemMachine is an open-source **long-term memory layer** for AI agents and LLM-po
 
 - **Episodic Memory**: Graph-based conversational context that persists across sessions
 - **Profile Memory**: Long-term user facts and preferences stored in SQL
-- **Working Memory**: Short-term context for the current session
 - **Agent Memory Persistence**: Memory that survives restarts, sessions, and even model changes
 
 ## Quick Start
@@ -83,14 +82,9 @@ MemMachine works seamlessly with your favorite AI frameworks:
 
 | Framework | Description |
 |-----------|-------------|
-| [**LangChain**](integrations/langchain/) | Memory provider for LangChain agents |
-| [**LangGraph**](integrations/langgraph/) | Stateful memory for LangGraph workflows |
-| [**CrewAI**](integrations/crewai/) | Persistent memory for CrewAI multi-agent systems |
-| [**LlamaIndex**](integrations/llamaindex/) | Memory integration for LlamaIndex applications |
-| [**AWS Strands**](integrations/aws_strands_agent_sdk/) | Memory for AWS Strands Agent SDK |
+| [**LangGraph**](https://docs.memmachine.ai/install_guide/integrate/LangGraph) | Stateful memory for LangGraph workflows |
 | [**n8n**](integrations/n8n/) | No-code workflow automation integration |
 | [**Dify**](integrations/dify/) | Memory backend for Dify AI applications |
-| [**FastGPT**](integrations/fastgpt/) | Integration with FastGPT platform |
 
 </div>
 
@@ -119,7 +113,7 @@ See the [MCP documentation](https://docs.memmachine.ai/integrations/mcp) for set
 
 ## Key Features
 
-- **Multiple Memory Types**: Working (short-term), Episodic (long-term conversational), and Profile (user facts) memory
+- **Multiple Memory Types**: Episodic (conversational) and Profile (user facts) memory
 - **Developer-Friendly APIs**: Python SDK, RESTful API, TypeScript SDK, and MCP server interfaces
 - **Flexible Storage**: Graph database (Neo4j) for episodic memory, SQL for profiles
 - **LLM Agnostic**: Works with OpenAI, Anthropic, Bedrock, Ollama, and any LLM provider
@@ -139,9 +133,9 @@ For more information, refer to the [API Reference Guide](https://docs.memmachine
 2. **MemMachine manages memory**: Processes interactions and stores them as Episodic Memory (conversational context) and Profile Memory (long-term user facts).
 3. **Data is persisted**: Episodic memory is stored in a graph database; profile memory is stored in SQL.
 
-## Use Cases & Example Agents
+## Use Cases
 
-MemMachine's versatile memory architecture can be applied across any domain. Explore our [examples](examples/README.md) to see memory-powered agents in action:
+MemMachine's versatile memory architecture can be applied across any domain:
 
 | Agent | Description |
 |-------|-------------|
@@ -149,6 +143,8 @@ MemMachine's versatile memory architecture can be applied across any domain. Exp
 | **Healthcare Navigator** | Remembers medical history and tracks treatment progress |
 | **Personal Finance Advisor** | Stores portfolio preferences and risk tolerance for personalized insights |
 | **Writing Assistant** | Learns your style guide and terminology for consistent content |
+
+See the [examples](examples/README.md) for a chatbot and a notebook walkthrough.
 
 ## Built with MemMachine
 

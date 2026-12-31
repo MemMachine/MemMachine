@@ -260,16 +260,6 @@ class SemanticMemoryConf(YamlSerializableMixin):
         return missing
 
 
-def _read_txt(filename: str) -> str:
-    """Read a text file into a string, resolving relative paths from CWD."""
-    path = Path(filename)
-    if not path.is_absolute():
-        path = Path.cwd() / path
-
-    with path.open("r", encoding="utf-8") as f:
-        return f.read()
-
-
 class PromptConf(YamlSerializableMixin):
     """Prompt configuration for semantic memory contexts."""
 
@@ -284,14 +274,6 @@ class PromptConf(YamlSerializableMixin):
     default_user_categories: list[str] = Field(
         default=[],
         description="The default prompts to use for semantic user memory",
-    )
-    episode_summary_system_prompt_path: str = Field(
-        default="",
-        description="The prompt template to use for episode summary generation - system part",
-    )
-    episode_summary_user_prompt_path: str = Field(
-        default="",
-        description="The prompt template to use for episode summary generation - user part",
     )
 
     @classmethod
@@ -312,24 +294,6 @@ class PromptConf(YamlSerializableMixin):
             if not cls.prompt_exists(prompt_name):
                 raise ValueError(f"Prompt {prompt_name} does not exist")
         return v
-
-    @property
-    def episode_summary_system_prompt(self) -> str:
-        """Load the system portion of the episode summary prompt."""
-        file_path = self.episode_summary_system_prompt_path
-        if not file_path:
-            txt = "default_episode_summary_system_prompt.txt"
-            file_path = str(Path(__file__).parent / txt)
-        return _read_txt(file_path)
-
-    @property
-    def episode_summary_user_prompt(self) -> str:
-        """Load the user portion of the episode summary prompt."""
-        file_path = self.episode_summary_user_prompt_path
-        if not file_path:
-            txt = "default_episode_summary_user_prompt.txt"
-            file_path = str(Path(__file__).parent / txt)
-        return _read_txt(file_path)
 
     @property
     def default_semantic_categories(
@@ -564,9 +528,8 @@ class Configuration(BaseModel):
             self.semantic_memory.enabled = False
 
     def _maybe_disable_episodic_memory(self) -> None:
-        """Disable episodic memory subsystems if their OpenAI resources have empty credentials."""
+        """Disable episodic memory if its OpenAI resources have empty credentials."""
         em = self.episodic_memory
-        lms = self.resources.language_models
 
         if (
             em.long_term_memory_enabled is not False
@@ -583,43 +546,7 @@ class Configuration(BaseModel):
                     embedder_id,
                 )
                 em.long_term_memory_enabled = False
-
-        if (
-            em.short_term_memory_enabled is not False
-            and em.short_term_memory
-            and em.short_term_memory.llm_model
-        ):
-            lm_id = em.short_term_memory.llm_model
-            if (
-                lm_id in lms.openai_responses_language_model_confs
-                and _is_openai_incomplete(
-                    lms.openai_responses_language_model_confs[lm_id]
-                )
-            ):
-                logger.warning(
-                    "Episodic short-term memory auto-disabled: language model '%s' has "
-                    "empty OpenAI credentials and no base_url.",
-                    lm_id,
-                )
-                em.short_term_memory_enabled = False
-            if (
-                lm_id in lms.openai_chat_completions_language_model_confs
-                and _is_openai_incomplete(
-                    lms.openai_chat_completions_language_model_confs[lm_id]
-                )
-            ):
-                logger.warning(
-                    "Episodic short-term memory auto-disabled: language model '%s' has "
-                    "empty OpenAI credentials and no base_url.",
-                    lm_id,
-                )
-                em.short_term_memory_enabled = False
-
-        if (
-            em.long_term_memory_enabled is False
-            and em.short_term_memory_enabled is False
-        ):
-            em.enabled = False
+                em.enabled = False
 
     def check_reranker(self, reranker_name: str) -> None:
         long_term_memory = self.episodic_memory.long_term_memory

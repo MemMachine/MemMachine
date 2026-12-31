@@ -116,7 +116,7 @@ Connect this node directly to the **Memory** input of a native n8n **AI Agent** 
 | **contextWindowLength**   | Number   | 10                 | Max recent messages to include in chat history.              |
 | **enableMemoryTemplate**  | Boolean  | `false`            | Whether to wrap history in a formatted template.             |
 | **historyCount**          | Number   | 5                  | Number of episodic memories to include in the template.      |
-| **shortTermCount**        | Number   | 10                 | Number of short-term memories to include.                    |
+| **shortTermCount**        | Number   | 10                 | Number of episodic memories after the first `historyCount` to put in the template's short-term section. |
 | **memoryContextTemplate** | String   | `default template` | Markdown template for formatting.                            |
 
 <Note> `default template` refers to the system's built-in memory context template. Users may override it with a custom template. </Note>

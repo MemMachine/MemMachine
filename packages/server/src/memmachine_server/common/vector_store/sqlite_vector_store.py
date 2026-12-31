@@ -69,6 +69,7 @@ from .utils import (
     validate_query_vector,
     validate_score_threshold,
     validate_supported_filter,
+    validate_unique_record_uuids,
 )
 from .vector_search_engine import VectorSearchEngine
 from .vector_search_engine.index_persistence import (
@@ -372,8 +373,8 @@ class SQLiteVectorStorePartition(VectorStorePartition):
 
     @override
     async def upsert(self, *, records: Iterable[Record]) -> None:
-        # A call may have a record more than once. Only the last one is stored.
-        records = list({record.uuid: record for record in records}.values())
+        records = list(records)
+        validate_unique_record_uuids(records)
         for record in records:
             validate_declared_properties(
                 record.properties, self._store_schema.indexed_properties

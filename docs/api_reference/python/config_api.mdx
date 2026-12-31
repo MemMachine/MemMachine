@@ -28,8 +28,7 @@ Configures the behavior of the episodic memory stream.
 | **Parameter** | **Type** | **Description**                                              |
 | ------------- | -------- | ------------------------------------------------------------ |
 | `enabled`     | `bool`   | Master toggle for all episodic operations.                   |
-| `long_term`   | `bool`   | Enable/disable vector-based retrieval for older memories.    |
-| `short_term`  | `bool`   | Enable/disable the sliding-window buffer of recent interactions. |
+| `long_term`   | `bool`   | Enable/disable vector-based retrieval for episodic memories. |
 
 ### `update_long_term`
 
@@ -67,7 +66,7 @@ client.config.add_embedder(
 
 ### `add_language_model`
 
-Registers a new LLM provider for summarization and semantic extraction.
+Registers a new LLM provider for semantic extraction and retrieval-agent usage.
 
 | **Parameter** | **Type** | **Description**                                |
 | ------------- | -------- | ---------------------------------------------- |

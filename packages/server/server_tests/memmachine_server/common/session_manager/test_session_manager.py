@@ -11,7 +11,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from memmachine_server.common.configuration.episodic_config import (
     DeclarativeLongTermMemoryConf,
     EpisodicMemoryConf,
-    ShortTermMemoryConf,
 )
 from memmachine_server.common.errors import (
     SessionAlreadyExistsError,
@@ -70,14 +69,7 @@ def episodic_memory_conf():
             embedder="test_embedder",
             reranker="test_reranker",
         ),
-        short_term_memory=ShortTermMemoryConf(
-            session_key="test_session",
-            llm_model="test_model",
-            summary_prompt_system="test_system",
-            summary_prompt_user="test_user",
-        ),
         long_term_memory_enabled=True,
-        short_term_memory_enabled=True,
         enabled=True,
     )
 
@@ -447,143 +439,6 @@ async def test_get_sessions_empty(session_manager: SessionDataManager):
 
 
 @pytest.mark.asyncio
-async def test_save_short_term_memory_new(
-    session_manager: SessionDataManager,
-    episodic_memory_conf: EpisodicMemoryConf,
-):
-    """Test saving short-term memory for a session for the first time."""
-    session_key = "stm_session_1"
-    await session_manager.create_or_validate_session(
-        session_key,
-        {},
-        episodic_memory_conf,
-        "",
-        {},
-    )
-
-    summary = "This is a summary."
-    last_seq = 10
-    episode_num = 5
-
-    await session_manager.save_short_term_memory(
-        session_key,
-        summary,
-        last_seq,
-        episode_num,
-    )
-
-    ret_summary, ret_ep_num, ret_last_seq = await session_manager.get_short_term_memory(
-        session_key,
-    )
-
-    assert ret_summary == summary
-    assert ret_last_seq == last_seq
-    assert ret_ep_num == episode_num
-
-
-@pytest.mark.asyncio
-async def test_save_short_term_memory_update(
-    session_manager: SessionDataManager,
-    episodic_memory_conf: EpisodicMemoryConf,
-):
-    """Test updating existing short-term memory for a session."""
-    session_key = "stm_session_2"
-    await session_manager.create_or_validate_session(
-        session_key,
-        {},
-        episodic_memory_conf,
-        "",
-        {},
-    )
-
-    # First save
-    await session_manager.save_short_term_memory(session_key, "summary1", 1, 1)
-
-    # Second save (update)
-    summary = "This is an updated summary."
-    last_seq = 20
-    episode_num = 10
-    await session_manager.save_short_term_memory(
-        session_key,
-        summary,
-        last_seq,
-        episode_num,
-    )
-
-    ret_summary, ret_ep_num, ret_last_seq = await session_manager.get_short_term_memory(
-        session_key,
-    )
-
-    assert ret_summary == summary
-    assert ret_last_seq == last_seq
-    assert ret_ep_num == episode_num
-
-
-@pytest.mark.asyncio
-async def test_save_short_term_memory_for_nonexistent_session(
-    session_manager: SessionDataManager,
-):
-    """Test that saving STM for a non-existent session raises a ValueError."""
-    session_key = "nonexistent_session"
-    with pytest.raises(
-        SessionNotFoundError, match=f"Session '{session_key}' does not exist"
-    ):
-        await session_manager.save_short_term_memory(session_key, "summary", 1, 1)
-
-
-@pytest.mark.asyncio
-async def test_get_short_term_memory_nonexistent(
-    session_manager: SessionDataManager,
-    episodic_memory_conf: EpisodicMemoryConf,
-):
-    """Test that getting STM for which none has been saved raises a ValueError."""
-    session_key = "session_no_stm"
-    await session_manager.create_or_validate_session(
-        session_key,
-        {},
-        episodic_memory_conf,
-        "",
-        {},
-    )
-
-    with pytest.raises(
-        ValueError,
-        match=f"session {session_key} does not have short term memory",
-    ):
-        await session_manager.get_short_term_memory(session_key)
-
-
-@pytest.mark.asyncio
-async def test_delete_session_cascades_to_short_term_memory(
-    session_manager: SessionDataManager,
-    episodic_memory_conf: EpisodicMemoryConf,
-):
-    """Test that deleting a session also deletes its associated short-term memory data."""
-    session_key = "cascade_delete_session"
-    await session_manager.create_or_validate_session(
-        session_key,
-        {},
-        episodic_memory_conf,
-        "",
-        {},
-    )
-    await session_manager.save_short_term_memory(session_key, "summary", 1, 1)
-
-    # Verify STM exists
-    await session_manager.get_short_term_memory(session_key)
-
-    # Delete the parent session
-    await session_manager.delete_session(session_key)
-
-    # Verify STM is also gone
-    with pytest.raises(
-        ValueError,
-        match=f"session {session_key} does not have short term memory",
-    ):
-        await session_manager.get_short_term_memory(session_key)
-
-
-@pytest.mark.asyncio
 async def test_concurrent_episodic_config_updates_both_land(
     session_manager: SessionDataManagerSQL,
     episodic_memory_conf: EpisodicMemoryConf,
@@ -620,9 +475,7 @@ async def test_concurrent_episodic_config_updates_both_land(
             session_manager.update_session_episodic_config(
                 "flags", long_term_memory_enabled=False
             ),
-            session_manager.update_session_episodic_config(
-                "flags", short_term_memory_enabled=False
-            ),
+            session_manager.update_session_episodic_config("flags", enabled=False),
         ),
         30,
     )
@@ -631,7 +484,7 @@ async def test_concurrent_episodic_config_updates_both_land(
     session_info = await session_manager.get_session_info("flags")
     assert session_info is not None
     assert not session_info.episode_memory_conf.long_term_memory_enabled
-    assert not session_info.episode_memory_conf.short_term_memory_enabled
+    assert not session_info.episode_memory_conf.enabled
 
 
 @pytest.mark.asyncio

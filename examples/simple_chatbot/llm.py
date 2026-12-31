@@ -7,41 +7,6 @@ import openai
 from dotenv import load_dotenv
 from model_config import MODEL_TO_INFERENCE_PROFILE_ARN, MODEL_TO_PROVIDER
 
-# Lazy initialization of Google Gemini client
-_google_client = None
-
-
-def get_google_client():
-    """Get or create the Google Gemini client with proper error handling."""
-    global _google_client
-    if _google_client is None:
-        try:
-            import google.generativeai as genai
-        except ImportError as err:
-            raise ValueError(
-                "google-generativeai package not installed. "
-                "Please add 'google-generativeai' to requirements.txt"
-            ) from err
-
-        google_api_key = os.getenv("GOOGLE_API_KEY", "").strip()
-        if not google_api_key:
-            raise ValueError(
-                "Google API key not found. Please set GOOGLE_API_KEY "
-                "as an environment variable."
-            )
-
-        try:
-            genai.configure(api_key=google_api_key)
-            _google_client = genai
-        except Exception as e:
-            raise ValueError(
-                f"Failed to initialize Google Gemini client: {e!s}. "
-                "Please verify your GOOGLE_API_KEY is correct."
-            ) from e
-
-    return _google_client
-
-
 # ──────────────────────────────────────────────────────────────
 # Load environment variables
 load_dotenv()
@@ -210,81 +175,7 @@ def chat(messages, persona):
         total_tok = len(text.split())
 
         return text, dt, total_tok, (total_tok / dt if dt else total_tok)
-    if provider == "google":
-        print("Using google (Gemini): ", MODEL_STRING)
-        t0 = time.time()
-
-        try:
-            genai = get_google_client()
-
-            # Get the model
-            model = genai.GenerativeModel(MODEL_STRING)
-
-            # Convert messages to Gemini format
-            # Gemini API expects a chat history format with "user" and "model" roles
-            chat_history = []
-            for msg in messages:
-                role = msg.get("role", "user")
-                content = msg.get("content", "")
-                # Skip system messages (we'll handle them separately)
-                if role == "system":
-                    continue
-                # Gemini uses "model" instead of "assistant"
-                if role == "assistant":
-                    role = "model"
-                chat_history.append({"role": role, "parts": [content]})
-
-            # Separate history from the last user message
-            if chat_history and chat_history[-1]["role"] == "user":
-                history = chat_history[:-1]
-                last_user_message = chat_history[-1]["parts"][0]
-            else:
-                history = []
-                last_user_message = chat_history[-1]["parts"][0] if chat_history else ""
-
-            # Start a chat session with history
-            chat = model.start_chat(history=history)
-
-            # Send the last message
-            response = chat.send_message(
-                last_user_message,
-                generation_config=genai.types.GenerationConfig(
-                    max_output_tokens=4000,
-                    temperature=0.3,
-                ),
-            )
-
-            dt = time.time() - t0
-            text = response.text.strip()
-
-            # Calculate tokens (approximate)
-            total_tok = len(text.split())
-
-            return text, dt, total_tok, (total_tok / dt if dt else total_tok)
-        except ValueError:
-            # Re-raise ValueError (credential errors) as-is
-            raise
-        except Exception as e:
-            error_msg = str(e)
-            if (
-                "API key" in error_msg
-                or "invalid" in error_msg.lower()
-                or "401" in error_msg
-                or "403" in error_msg
-            ):
-                raise ValueError(
-                    f"Google API authentication failed: {error_msg}. "
-                    "Please verify your GOOGLE_API_KEY secret is correct and has Gemini API access."
-                ) from e
-            if "not found" in error_msg.lower() or "404" in error_msg:
-                raise ValueError(
-                    f"Invalid Gemini model ID: '{MODEL_STRING}'. "
-                    f"Error: {error_msg}. "
-                    "Please verify the model ID is correct. "
-                    "Common Gemini model IDs: 'gemini-1.5-pro', 'gemini-1.5-flash', 'gemini-2.0-flash-exp', 'gemini-pro'"
-                ) from e
-            raise
-    elif provider == "deepseek":
+    if provider == "deepseek":
         print("Using deepseek: ", MODEL_STRING)
         t0 = time.time()
 
@@ -539,21 +430,6 @@ def check_credentials():
             print(f"Missing environment variables: {missing}")
             return False
         return True
-
-    # For Google Gemini, check API key
-    if MODEL_TO_PROVIDER.get(MODEL_STRING) == "google":
-        required = ["GOOGLE_API_KEY"]
-        missing = [var for var in required if not os.getenv(var)]
-        if missing:
-            print(f"Missing environment variables: {missing}")
-            return False
-        # Try to initialize the client to verify the key works
-        try:
-            get_google_client()
-            return True
-        except Exception as e:
-            print(f"Google API client initialization failed: {e}")
-            return False
 
     return True
 

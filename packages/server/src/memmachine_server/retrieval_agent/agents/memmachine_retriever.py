@@ -6,7 +6,6 @@ import time
 from typing import Any
 
 from memmachine_server.common.episode_store import Episode, EpisodeType
-from memmachine_server.episodic_memory import EpisodicMemory
 from memmachine_server.retrieval_agent.common.agent_api import (
     AgentToolBase,
     AgentToolBaseParam,
@@ -64,7 +63,6 @@ class MemMachineAgent(AgentToolBase):
             expand_context=query.expand_context,
             score_threshold=query.score_threshold,
             property_filter=query.property_filter,
-            mode=EpisodicMemory.QueryMode.LONG_TERM_ONLY,
         )
         if query_response is None:
             episodes = []

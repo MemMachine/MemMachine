@@ -59,6 +59,9 @@ from memmachine_server.common.vector_store.vector_search_engine.vector_search_en
 from server_tests.memmachine_server.common.vector_store.declared_schema_contract import (
     DeclaredSchemaContract,
 )
+from server_tests.memmachine_server.common.vector_store.upsert_contract import (
+    UpsertContract,
+)
 
 VECTOR_STORE_NAME = "test_vector_store"
 VECTOR_DIM = 3
@@ -465,6 +468,15 @@ class TestUpsertAndQuery:
         finally:
             holder.execute("ROLLBACK")
             holder.close()
+
+
+class TestUpsertContract(UpsertContract):
+    """The contract of `upsert`, against this store."""
+
+    @staticmethod
+    async def settle(partition) -> None:
+        # A write commits before it returns, so reads reflect it already.
+        pass
 
 
 # ── Filters ──
@@ -1821,29 +1833,7 @@ class TestPendingLogStates:
 
 
 class TestBatchEdges:
-    """Batches that repeat a UUID, and records with equal scores."""
-
-    @pytest.mark.asyncio
-    async def test_upsert_batch_with_a_repeated_uuid_keeps_the_last(self, partition):
-        record_uuid = uuid4()
-        v1 = _normalize([1.0, 0.0, 0.0])
-        v2 = _normalize([0.0, 1.0, 0.0])
-        await partition.upsert(
-            records=[
-                _make_record(uuid=record_uuid, vector=v1, properties={"name": "first"}),
-                _make_record(uuid=record_uuid, vector=v2, properties={"name": "last"}),
-            ]
-        )
-
-        [named_last] = await partition.query(
-            query_vectors=[v2],
-            limit=5,
-            property_filter=Comparison(field="name", op="=", value="last"),
-        )
-        assert [m.record_uuid for m in named_last.matches] == [record_uuid]
-
-        results = await partition.query(query_vectors=[v2], limit=5)
-        assert [m.record_uuid for m in results[0].matches] == [record_uuid]
+    """Deletes that repeat a UUID, and records with equal scores."""
 
     @pytest.mark.asyncio
     async def test_delete_tolerates_a_repeated_uuid(self, partition):

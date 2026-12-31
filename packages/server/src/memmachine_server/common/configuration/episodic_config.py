@@ -71,64 +71,6 @@ def merge_partial_configs[TFull: BaseModel, TPartial: BaseModel](
     return full_cls(**data)
 
 
-class ShortTermMemoryConf(BaseModel):
-    """Configuration for short-term memory behavior."""
-
-    session_key: str = Field(..., description="Session identifier", min_length=1)
-    llm_model: str = Field(
-        ...,
-        description="ID of the language model to use for summarization",
-    )
-    summary_prompt_system: str = Field(
-        ...,
-        min_length=1,
-        description="The system prompt for the summarization",
-    )
-    summary_prompt_user: str = Field(
-        ...,
-        min_length=1,
-        description="The user prompt for the summarization",
-    )
-    message_capacity: int = Field(
-        default=64000,
-        gt=0,
-        description="The maximum length of short-term memory",
-    )
-
-
-class ShortTermMemoryConfPartial(BaseModel):
-    """Partial configuration for short-term memory."""
-
-    session_key: str | None = Field(
-        default=None,
-        description="Session identifier",
-        min_length=1,
-    )
-    llm_model: str | None = Field(
-        default=None,
-        description="ID of the language model to use for summarization",
-    )
-    summary_prompt_system: str | None = Field(
-        default=None,
-        min_length=1,
-        description="The system prompt for the summarization",
-    )
-    summary_prompt_user: str | None = Field(
-        default=None,
-        min_length=1,
-        description="The user prompt for the summarization",
-    )
-    message_capacity: int | None = Field(
-        default=None,
-        gt=0,
-        description="The maximum length of short-term memory",
-    )
-
-    def merge(self, other: Self) -> ShortTermMemoryConf:
-        """Merge with another partial into a complete short-term config."""
-        return merge_partial_configs(self, other, ShortTermMemoryConf)
-
-
 # Segmenter / Deriver sub-configurations for the event-backed long-term memory.
 
 
@@ -362,17 +304,9 @@ class EpisodicMemoryConf(MetricsFactoryIdMixin, YamlSerializableMixin):
         default=None,
         description="The long-term memory configuration",
     )
-    short_term_memory: ShortTermMemoryConf | None = Field(
-        default=None,
-        description="The short-term memory configuration",
-    )
     long_term_memory_enabled: bool = Field(
         default=True,
         description="Whether the long-term memory is enabled",
-    )
-    short_term_memory_enabled: bool = Field(
-        default=True,
-        description="Whether the short-term memory is enabled",
     )
     enabled: bool = Field(
         default=True,
@@ -396,17 +330,9 @@ class EpisodicMemoryConfPartial(YamlSerializableMixin):
         default=None,
         description="Partial configuration for long-term memory in episodic memory",
     )
-    short_term_memory: ShortTermMemoryConfPartial | None = Field(
-        default=None,
-        description="Partial configuration for session memory in episodic memory",
-    )
     long_term_memory_enabled: bool | None = Field(
         default=None,
         description="Whether the long-term memory is enabled",
-    )
-    short_term_memory_enabled: bool | None = Field(
-        default=None,
-        description="Whether the short-term memory is enabled",
     )
     enabled: bool | None = Field(
         default=True,
@@ -420,9 +346,6 @@ class EpisodicMemoryConfPartial(YamlSerializableMixin):
 
         # ---- Step 2: normalize partial nested configs ----
         # Convert None -> empty partial so merge() always works
-        stm_self = self.short_term_memory or ShortTermMemoryConfPartial()
-        stm_other = other.short_term_memory or ShortTermMemoryConfPartial()
-
         ltm_self = self.long_term_memory or LongTermMemoryConfPartial()
         ltm_other = other.long_term_memory or LongTermMemoryConfPartial()
 
@@ -431,9 +354,7 @@ class EpisodicMemoryConfPartial(YamlSerializableMixin):
         if session_key is None:
             raise ValueError("EpisodicMemoryConfPartial.merge() requires session_key")
 
-        stm_self.session_key = session_key
         ltm_self.session_id = session_key
-        stm_merged = stm_self.merge(stm_other)
         ltm_merged = ltm_self.merge(ltm_other)
 
         # ---- Step 4: update nested configuration in the base result ----
@@ -442,13 +363,9 @@ class EpisodicMemoryConfPartial(YamlSerializableMixin):
             metrics_factory_id=merged.metrics_factory_id
             if merged.metrics_factory_id is not None
             else "prometheus",
-            short_term_memory=stm_merged,
             long_term_memory=ltm_merged,
             long_term_memory_enabled=True
-            if merged.long_term_memory_enabled is None and ltm_merged is not None
+            if merged.long_term_memory_enabled is None
             else merged.long_term_memory_enabled,
-            short_term_memory_enabled=True
-            if merged.short_term_memory_enabled is None and stm_merged is not None
-            else merged.short_term_memory_enabled,
             enabled=True if merged.enabled is None else merged.enabled,
         )

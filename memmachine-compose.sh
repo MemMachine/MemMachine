@@ -325,7 +325,6 @@ generate_config_for_provider() {
         in_semantic = 0
         in_retrieval = 0
         in_long_term = 0
-        in_short_term = 0
     }
     
     # Track embedders and language_models sections (2 spaces, under resources:)
@@ -377,11 +376,9 @@ generate_config_for_provider() {
         if (current_section == "episodic_memory") {
             in_episodic = 1
             in_long_term = 0
-            in_short_term = 0
         } else {
             in_episodic = 0
             in_long_term = 0
-            in_short_term = 0
         }
         
         if (current_section == "semantic_memory") {
@@ -451,14 +448,6 @@ generate_config_for_provider() {
         # Track long_term_memory subsection
         if (/^  long_term_memory:/) {
             in_long_term = 1
-            in_short_term = 0
-            print
-            next
-        }
-        # Track short_term_memory subsection
-        if (/^  short_term_memory:/) {
-            in_short_term = 1
-            in_long_term = 0
             print
             next
         }
@@ -469,11 +458,6 @@ generate_config_for_provider() {
         }
         # Update llm_model reference in long_term_memory
         if (in_long_term && /^    llm_model:/) {
-            print "    llm_model: " model_name
-            next
-        }
-        # Update llm_model reference in short_term_memory
-        if (in_short_term && /^    llm_model:/) {
             print "    llm_model: " model_name
             next
         }
