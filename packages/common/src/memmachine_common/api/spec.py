@@ -1,6 +1,7 @@
 """API v2 specification models for request and response structures."""
 
 import logging
+import math
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Annotated, Any, Literal
@@ -156,6 +157,12 @@ def _validate_int_compatible(v: str) -> str:
         int(v)
     except ValueError as e:
         raise ValueError("ID must be int-compatible") from e
+    return v
+
+
+def _reject_nan(v: float | None) -> float | None:
+    if v is not None and math.isnan(v):
+        raise ValueError("score_threshold must be a number, not NaN")
     return v
 
 
@@ -586,6 +593,11 @@ class SearchMemoriesSpec(_WithOrgAndProj):
             description=SpecDoc.SCORE_THRESHOLD,
             examples=Examples.SCORE_THRESHOLD,
         ),
+        # Every comparison with NaN is false, so a NaN threshold drops every
+        # long-term result while the request still succeeds. Only NaN is
+        # refused: -inf is the "no threshold" value the service passes on when
+        # this is None, and infinities compare like any other bound.
+        AfterValidator(_reject_nan),
     ]
     types: Annotated[
         list[MemoryType],
