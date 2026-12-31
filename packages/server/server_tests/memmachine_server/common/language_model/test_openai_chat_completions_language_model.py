@@ -868,3 +868,69 @@ async def test_metrics_collection(mock_async_openai, full_config):
     total_counter.increment.assert_any_call(value=150)
 
     latency_histogram.observe.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_generate_response_empty_choices_raises_external_service_api_error(
+    mock_async_openai,
+    minimal_config,
+):
+    """Empty choices list should raise ExternalServiceAPIError instead of IndexError."""
+    mock_response = make_chat_completion(
+        {
+            "id": "chatcmpl-empty",
+            "object": "chat.completion",
+            "created": 1234567890,
+            "model": "gpt-4o-mini",
+            "choices": [],
+        }
+    )
+    mock_client = mock_async_openai.return_value
+    mock_client.chat.completions.create.return_value = mock_response
+
+    lm = OpenAIChatCompletionsLanguageModel(minimal_config)
+    with pytest.raises(ExternalServiceAPIError, match="no choices"):
+        await lm.generate_response(user_prompt="hello")
+
+
+@pytest.mark.asyncio
+async def test_generate_parsed_response_empty_choices_raises_external_service_api_error(
+    mock_async_openai,
+    minimal_config,
+):
+    """Empty choices list in parsed response should raise ExternalServiceAPIError."""
+    mock_response = make_chat_completion(
+        {
+            "id": "chatcmpl-empty-parsed",
+            "object": "chat.completion",
+            "created": 1234567890,
+            "model": "gpt-4o-mini",
+            "choices": [],
+        }
+    )
+    mock_client = mock_async_openai.return_value
+    mock_client.chat.completions.create.return_value = mock_response
+
+    lm = OpenAIChatCompletionsLanguageModel(minimal_config)
+    with pytest.raises(ExternalServiceAPIError, match="no choices"):
+        await lm.generate_parsed_response(
+            output_format=ParsedResponse,
+            user_prompt="hello",
+        )
+
+
+def test_extract_tool_calls_from_completion_empty_choices_returns_empty_list(
+    minimal_config,
+):
+    """Direct tool call extraction on a completion with no choices returns []."""
+    mock_response = make_chat_completion(
+        {
+            "id": "chatcmpl-empty-tools",
+            "object": "chat.completion",
+            "created": 1234567890,
+            "model": "gpt-4o-mini",
+            "choices": [],
+        }
+    )
+    lm = OpenAIChatCompletionsLanguageModel(minimal_config)
+    assert lm._extract_tool_calls_from_completion(mock_response) == []

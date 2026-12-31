@@ -304,6 +304,10 @@ class OpenAIChatCompletionsLanguageModel(LanguageModel):
         if not self._is_streaming_response(response):
             response = cast(ChatCompletion, response)
             self._collect_usage_metrics(response)
+            if not response.choices:
+                raise ExternalServiceAPIError(
+                    "OpenAI chat completion response returned no choices"
+                )
             function_calls_arguments = self._extract_tool_calls_from_completion(
                 response
             )
@@ -324,11 +328,19 @@ class OpenAIChatCompletionsLanguageModel(LanguageModel):
         if not self._is_streaming_response(response):
             response = cast(ChatCompletion, response)
             self._collect_usage_metrics(response)
+            if not response.choices:
+                raise ExternalServiceAPIError(
+                    "OpenAI chat completion response returned no choices"
+                )
             parsed_response = parse_chat_completion(
                 response_format=output_format,
                 input_tools=[],
                 chat_completion=response,
             )
+            if not parsed_response.choices:
+                raise ExternalServiceAPIError(
+                    "OpenAI chat completion response returned no choices"
+                )
             return TypeAdapter(output_format).validate_python(
                 parsed_response.choices[0].message.parsed
             )
@@ -340,6 +352,8 @@ class OpenAIChatCompletionsLanguageModel(LanguageModel):
         self,
         response: ChatCompletion,
     ) -> list[dict[str, Any]]:
+        if not response.choices:
+            return []
         function_calls_arguments = []
         try:
             if response.choices[0].message.tool_calls:
