@@ -1,14 +1,17 @@
 """Tests for SQLiteVectorStore."""
 
 import asyncio
+import contextlib
 import math
 import sqlite3
+import threading
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
 import aiosqlite
+import numpy as np
 import pytest
 import pytest_asyncio
 from pydantic import ValidationError
@@ -27,6 +30,7 @@ from memmachine_server.common.filter.filter_parser import (
     Not,
     Or,
 )
+from memmachine_server.common.rw_locks import AsyncRWLock
 from memmachine_server.common.sql import (
     enable_sqlite_explicit_begin,
     enable_sqlite_foreign_keys,
@@ -41,6 +45,7 @@ from memmachine_server.common.vector_store.sqlite_properties import (
 from memmachine_server.common.vector_store.sqlite_vector_store import (
     BaseSQLiteVectorStore,
     IndexLoadError,
+    PendingOperationCorruptError,
     SQLiteVectorStore,
     SQLiteVectorStoreParams,
     SQLiteVectorStorePartition,
@@ -96,6 +101,28 @@ def _make_record(
     )
 
 
+_RACE_WINDOW_SECONDS = 2.0
+
+
+async def _wait_for(condition) -> None:
+    """Poll `condition` until it holds, or give up quietly at the deadline.
+
+    Both outcomes are expected. Without the write lock, the condition comes to
+    hold while another `upsert` or `delete` is parked. With it, the operation
+    that would make it hold has to wait. The assertions tell the cases apart.
+    """
+    # Polling, because the condition is what another task committed to the
+    # database, which no in-process event tracks. The deadline sits between
+    # polls: cancelling a query mid-flight returns its connection to the pool
+    # with a read transaction still open, which blocks the next commit.
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _RACE_WINDOW_SECONDS
+    while loop.time() < deadline:
+        if await condition():
+            return
+        await asyncio.sleep(0.01)
+
+
 async def _stored(partition) -> dict[UUID, dict]:
     """The records the partition's table holds, UUID to properties.
 
@@ -122,6 +149,24 @@ def _declared_values(row, indexed_properties) -> dict:
             value = _EPOCH + timedelta(microseconds=value)
         values[key] = value
     return values
+
+
+_FETCH_LIMIT = 1000
+
+
+async def _present_uuids(partition, record_uuids) -> list[UUID]:
+    """Which of these UUIDs the partition's search engine finds, in the order given.
+
+    With no score threshold, a probe vector in any direction lists
+    the whole partition, up to `_FETCH_LIMIT` records.
+    """
+    record_uuids = list(record_uuids)
+    if not record_uuids:
+        return []
+    probe = [1.0] + [0.0] * (VECTOR_DIM - 1)
+    [result] = await partition.query(query_vectors=[probe], limit=_FETCH_LIMIT)
+    present = {match.record_uuid for match in result.matches}
+    return [uuid for uuid in record_uuids if uuid in present]
 
 
 @pytest_asyncio.fixture
@@ -1245,15 +1290,11 @@ class TestConcurrentAsync:
         await engine.dispose()
 
 
-# ── row_id reuse (issue #1468) ──
+# ── Engine access ──
 
 
-class _GatedSearchEngine(VectorSearchEngine):
-    """Delegates to a real engine; the next search() parks after scoring.
-
-    query() scores keys and then resolves them to rows without a lock, so a
-    write can retire a scored row in the gap. The gate parks in that gap.
-    """
+class _GatedAfterRemoveEngine(VectorSearchEngine):
+    """Delegates to a real engine; the next remove() parks after removing."""
 
     def __init__(self, inner: VectorSearchEngine) -> None:
         self.inner = inner
@@ -1265,22 +1306,116 @@ class _GatedSearchEngine(VectorSearchEngine):
 
     async def remove(self, keys):
         await self.inner.remove(keys)
-
-    async def search(self, vectors, *, limit, allowed_keys=None):
-        results = await self.inner.search(
-            vectors, limit=limit, allowed_keys=allowed_keys
-        )
         if self.gate is not None:
             gate, self.gate = self.gate, None
             self.gate_reached.set()
             await gate.wait()
-        return results
+
+    async def search(self, vectors, *, limit, allowed_keys=None):
+        return await self.inner.search(vectors, limit=limit, allowed_keys=allowed_keys)
 
     async def save(self, path):
         await self.inner.save(path)
 
     async def load(self, path):
         await self.inner.load(path)
+
+
+class TestEngineAccess:
+    """The store's lock around its search engine calls."""
+
+    @pytest.mark.asyncio
+    async def test_a_reader_never_sees_a_rewrite_half_done(self, tmp_path):
+        """A rewrite removes the old vector and adds the new one as one step.
+
+        The store holds the engine lock across both calls, so a query issued
+        between them waits, and then finds the new vector.
+        """
+        db_path = tmp_path / "test.db"
+        engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+        enable_sqlite_explicit_begin(engine)
+        enable_sqlite_foreign_keys(engine)
+        wrapped: list[_GatedAfterRemoveEngine] = []
+
+        def factory(ndim, metric):
+            gated = _GatedAfterRemoveEngine(_engine_factory(ndim, metric))
+            wrapped.append(gated)
+            return gated
+
+        store = SQLiteVectorStore(_params(engine, vector_search_engine_factory=factory))
+        await store.prepare()
+        await store.startup()
+        # The store built one engine at construction, to refuse what no
+        # engine of the factory can serve; the partition's is the next.
+        wrapped.clear()
+        try:
+            partition = await _created(store)
+            (gated_engine,) = wrapped
+            record_uuid = uuid4()
+            await partition.upsert(
+                records=[
+                    _make_record(uuid=record_uuid, vector=_normalize([1.0, 0.0, 0.0]))
+                ]
+            )
+
+            gate = asyncio.Event()
+            gated_engine.gate = gate
+            rewrite_task = asyncio.create_task(
+                partition.upsert(
+                    records=[
+                        _make_record(
+                            uuid=record_uuid, vector=_normalize([0.0, 1.0, 0.0])
+                        )
+                    ]
+                )
+            )
+            await gated_engine.gate_reached.wait()
+
+            # Issued while the old vector is gone and the new one not yet added.
+            query_task = asyncio.create_task(
+                partition.query(query_vectors=[_normalize([0.0, 1.0, 0.0])], limit=1)
+            )
+
+            gate.set()
+            await rewrite_task
+            [result] = await query_task
+            assert [m.record_uuid for m in result.matches] == [record_uuid]
+        finally:
+            await store.shutdown()
+            await engine.dispose()
+
+
+# ── row_id reuse (issue #1468) ──
+
+
+async def _row_id_of(partition, record_uuid) -> int:
+    async with partition._create_session() as session:
+        return (
+            await session.execute(
+                select(partition._records_table.c.row_id).where(
+                    partition._records_table.c.uuid == record_uuid
+                )
+            )
+        ).scalar_one()
+
+
+async def _all_row_ids(partition) -> set[int]:
+    async with partition._create_session() as session:
+        rows = (await session.execute(select(partition._records_table.c.row_id))).all()
+    return {row.row_id for row in rows}
+
+
+async def _committed_name_is(partition, record_uuid, name: str) -> bool:
+    """Whether SQLite currently holds `name` as the record's `name` property."""
+    async with partition._create_session() as session:
+        committed = (
+            await session.execute(
+                select(partition._records_table.c[property_column_name("name")]).where(
+                    partition._records_table.c.uuid == record_uuid
+                )
+            )
+        ).scalar_one_or_none()
+    return committed == name
 
 
 class TestRowIdReuse:
@@ -1291,33 +1426,25 @@ class TestRowIdReuse:
     without a lock, so these tests pin the id policy itself.
     """
 
-    async def _row_id_of(self, partition, record_uuid):
-        async with partition._create_session() as session:
-            return (
-                await session.execute(
-                    select(partition._records_table.c.row_id).where(
-                        partition._records_table.c.uuid == record_uuid
-                    )
-                )
-            ).scalar_one()
-
     @pytest.mark.asyncio
     async def test_row_ids_are_never_reused(self, partition):
         """A new record must not be assigned a previously deleted row_id."""
         record_a = _make_record(vector=_normalize([1.0, 0.0, 0.0]))
         await partition.upsert(records=[record_a])
-        row_id_a = await self._row_id_of(partition, record_a.uuid)
+        row_id_a = await _row_id_of(partition, record_a.uuid)
 
         await partition.delete(record_uuids=[record_a.uuid])
 
         record_b = _make_record(vector=_normalize([0.0, 1.0, 0.0]))
         await partition.upsert(records=[record_b])
-        row_id_b = await self._row_id_of(partition, record_b.uuid)
+        row_id_b = await _row_id_of(partition, record_b.uuid)
 
         assert row_id_b != row_id_a
 
     @pytest.mark.asyncio
-    async def test_a_query_cannot_return_a_record_it_never_scored(self, tmp_path):
+    async def test_a_query_cannot_return_a_record_it_never_scored(
+        self, partition, monkeypatch
+    ):
         """A key the engine scored must never resolve to a later record.
 
         Writes run freely between scoring and row lookup, so a reused row_id
@@ -1325,54 +1452,165 @@ class TestRowIdReuse:
         record orthogonal to the query as a perfect hit. With ids never reused
         the stale key matches no row and is dropped.
         """
-        db_path = tmp_path / "test.db"
-        engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
-        enable_sqlite_explicit_begin(engine)
-        enable_sqlite_foreign_keys(engine)
-        gated_engines: list[_GatedSearchEngine] = []
+        scored = _make_record(vector=_normalize([1.0, 0.0, 0.0]))
+        await partition.upsert(records=[scored])
 
-        def factory(ndim, metric):
-            gated = _GatedSearchEngine(
-                USearchVectorSearchEngine(num_dimensions=ndim, similarity_metric=metric)
+        # The query parks holding the scored key, after the engine search and
+        # before the row lookup: the highest row_id, and so the one a reused
+        # id would hand out next.
+        gate = asyncio.Event()
+        gate_reached = asyncio.Event()
+        build_matches = partition._build_matches
+
+        async def parked_build_matches(*args, **kwargs):
+            gate_reached.set()
+            await gate.wait()
+            return await build_matches(*args, **kwargs)
+
+        monkeypatch.setattr(partition, "_build_matches", parked_build_matches)
+        query_task = asyncio.create_task(
+            partition.query(query_vectors=[_normalize([1.0, 0.0, 0.0])], limit=1)
+        )
+        await gate_reached.wait()
+
+        await partition.delete(record_uuids=[scored.uuid])
+        successor = _make_record(vector=_normalize([0.0, 1.0, 0.0]))
+        await partition.upsert(records=[successor])
+
+        gate.set()
+        results = await query_task
+
+        assert [match.record_uuid for match in results[0].matches] == [], (
+            "a record the engine never scored was returned"
+        )
+
+
+class _GatedKeyFilter:
+    """Wraps a query's key filter; the first check parks until `gate` is set.
+
+    The check runs on the engine's worker thread, inside the search, so
+    parking it holds the query between scoring and filtering while the event
+    loop runs a rewrite.
+    """
+
+    def __init__(self, inner, loop: asyncio.AbstractEventLoop) -> None:
+        self.inner = inner
+        self.gate = threading.Event()
+        self.gate_reached = asyncio.Event()
+        self._loop = loop
+        self._parked = False
+
+    def __contains__(self, key: object) -> bool:
+        if not self._parked:
+            self._parked = True
+            self._loop.call_soon_threadsafe(self.gate_reached.set)
+            self.gate.wait()
+        return key in self.inner
+
+
+class TestVersionedKeys:
+    """A key names one version of a record.
+
+    Every `upsert` gives the record a new row id, so the score the engine computed under a
+    key, the filter verdict for that key, and the uuid it resolves to belong to
+    one version. A rewrite retires the old key.
+    """
+
+    @pytest.mark.asyncio
+    async def test_a_rewrite_moves_the_record_to_a_new_row_id(self, partition):
+        record_uuid = uuid4()
+        await partition.upsert(
+            records=[_make_record(uuid=record_uuid, vector=_normalize([1.0, 0.0, 0.0]))]
+        )
+        first_row_id = await _row_id_of(partition, record_uuid)
+
+        await partition.upsert(
+            records=[_make_record(uuid=record_uuid, vector=_normalize([0.0, 1.0, 0.0]))]
+        )
+
+        assert await _row_id_of(partition, record_uuid) != first_row_id
+        assert first_row_id not in await _all_row_ids(partition)
+
+    @pytest.mark.asyncio
+    async def test_a_query_cannot_pair_a_score_with_a_later_version(
+        self, partition, monkeypatch
+    ):
+        """Version 1 fails the filter and scores high; version 2 passes, low.
+
+        The query scores version 1 and parks before the filter check, and
+        version 2 commits in that gap. The check must not admit version 1's
+        score on version 2's properties: the record is absent, or it comes
+        back with version 2's score.
+        """
+        record_uuid = uuid4()
+        query_vector = _normalize([1.0, 0.0, 0.0])
+        await partition.upsert(
+            records=[
+                _make_record(
+                    uuid=record_uuid, vector=query_vector, properties={"name": "alice"}
+                )
+            ]
+        )
+
+        loop = asyncio.get_running_loop()
+        gated: list[_GatedKeyFilter] = []
+        key_filter_built = asyncio.Event()
+        build_key_filter = partition._build_key_filter
+
+        def build_gated_key_filter(property_filter):
+            key_filter = build_key_filter(property_filter)
+            if gated:
+                # Only the first query is held; the one at the end runs free.
+                return key_filter
+            gated.append(_GatedKeyFilter(key_filter, loop))
+            key_filter_built.set()
+            return gated[0]
+
+        monkeypatch.setattr(partition, "_build_key_filter", build_gated_key_filter)
+        query_task = asyncio.create_task(
+            partition.query(
+                query_vectors=[query_vector],
+                limit=1,
+                property_filter=Comparison(field="name", op="=", value="bob"),
             )
-            gated_engines.append(gated)
-            return gated
-
-        store = SQLiteVectorStore(_params(engine, vector_search_engine_factory=factory))
-        await store.prepare()
-        await store.startup()
-        # The store built one engine at construction, to refuse what no
-        # engine of the factory can serve; the partition's is the next.
-        gated_engines.clear()
+        )
         try:
-            partition = await _created(store)
-            (gated_engine,) = gated_engines
+            await key_filter_built.wait()
+            await gated[0].gate_reached.wait()
 
-            scored = _make_record(vector=_normalize([1.0, 0.0, 0.0]))
-            await partition.upsert(records=[scored])
-
-            # The query parks holding the scored key: the highest row_id, and
-            # so the one a reused id would hand out next.
-            gate = asyncio.Event()
-            gated_engine.gate = gate
-            query_task = asyncio.create_task(
-                partition.query(query_vectors=[_normalize([1.0, 0.0, 0.0])], limit=1)
+            # Version 2 commits while the check is parked. Its engine apply
+            # waits for the search to finish, which is fine, because the
+            # check reads SQLite.
+            rewrite_task = asyncio.create_task(
+                partition.upsert(
+                    records=[
+                        _make_record(
+                            uuid=record_uuid,
+                            vector=_normalize([0.0, 1.0, 0.0]),
+                            properties={"name": "bob"},
+                        )
+                    ]
+                )
             )
-            await gated_engine.gate_reached.wait()
-
-            await partition.delete(record_uuids=[scored.uuid])
-            successor = _make_record(vector=_normalize([0.0, 1.0, 0.0]))
-            await partition.upsert(records=[successor])
-
-            gate.set()
-            results = await query_task
-
-            assert [match.record_uuid for match in results[0].matches] == [], (
-                "a record the engine never scored was returned"
-            )
+            await _wait_for(lambda: _committed_name_is(partition, record_uuid, "bob"))
         finally:
-            await store.shutdown()
-            await engine.dispose()
+            for key_filter in gated:
+                key_filter.gate.set()
+
+        results = await query_task
+        await rewrite_task
+        for match in results[0].matches:
+            assert match.record_uuid == record_uuid
+            assert match.score < 0.5, "version 1's score was returned for version 2"
+
+        # Once the rewrite has fully applied, version 2 is what a query finds.
+        [settled] = await partition.query(
+            query_vectors=[query_vector],
+            limit=1,
+            property_filter=Comparison(field="name", op="=", value="bob"),
+        )
+        assert [m.record_uuid for m in settled.matches] == [record_uuid]
+        assert settled.matches[0].score < 0.5
 
 
 # ── Crash recovery & pending operations ──
@@ -1426,8 +1664,359 @@ async def _unapplied_operation_counts(engine) -> dict[str, int]:
     return {row[0]: row[1] for row in rows}
 
 
+class TestPendingLogStates:
+    """What the pending operations log holds, and what a restart does with it."""
+
+    @pytest.mark.asyncio
+    async def test_replay_refuses_an_undecodable_vector(self, tmp_path):
+        """A blob that is not a float32 vector is damage, not a shorter vector."""
+        db_path = tmp_path / "test.db"
+        store1, engine1 = await _fresh_store(db_path, tmp_path)
+        partition = await _created(store1)
+        await partition.upsert(
+            records=[_make_record(vector=_normalize([1.0, 0.0, 0.0]))]
+        )
+
+        session_factory = async_sessionmaker(engine1, expire_on_commit=False)
+        async with session_factory() as session, session.begin():
+            await session.execute(
+                update(pending_operation_table).values(vector=b"\x01\x02\x03")
+            )
+        await engine1.dispose()
+
+        with pytest.raises(PendingOperationCorruptError, match="cannot be decoded"):
+            await _fresh_store(db_path, tmp_path)
+
+    @pytest.mark.asyncio
+    async def test_replay_refuses_a_vector_with_the_wrong_dimensions(self, tmp_path):
+        """Whole 32-bit floats, but not as many as the store's dimensions."""
+        db_path = tmp_path / "test.db"
+        store1, engine1 = await _fresh_store(db_path, tmp_path)
+        partition = await _created(store1)
+        await partition.upsert(
+            records=[_make_record(vector=_normalize([1.0, 0.0, 0.0]))]
+        )
+
+        session_factory = async_sessionmaker(engine1, expire_on_commit=False)
+        async with session_factory() as session, session.begin():
+            await session.execute(
+                update(pending_operation_table).values(
+                    vector=np.zeros(VECTOR_DIM - 1, dtype=np.float32).tobytes()
+                )
+            )
+        await engine1.dispose()
+
+        with pytest.raises(PendingOperationCorruptError, match="dimension"):
+            await _fresh_store(db_path, tmp_path)
+
+    @pytest.mark.asyncio
+    async def test_a_rewritten_uuid_replays_its_last_write(self, tmp_path):
+        """After two upserts of one UUID, replay restores the second vector."""
+        db_path = tmp_path / "test.db"
+        store1, engine1 = await _fresh_store(db_path, tmp_path)
+        partition = await _created(store1)
+        first = _normalize([1.0, 0.0, 0.0])
+        second = _normalize([0.0, 1.0, 0.0])
+        record_uuid = uuid4()
+        await partition.upsert(records=[_make_record(uuid=record_uuid, vector=first)])
+        await partition.upsert(records=[_make_record(uuid=record_uuid, vector=second)])
+
+        # Crash: dispose without shutting down, so nothing is saved or trimmed.
+        await engine1.dispose()
+
+        store2, engine2 = await _fresh_store(db_path, tmp_path)
+        partition_2 = await store2.get_partition(partition._partition_uuid)
+
+        results = await partition_2.query(query_vectors=[second], limit=1)
+        assert results[0].matches[0].record_uuid == record_uuid
+        assert results[0].matches[0].score == pytest.approx(1.0, abs=0.01)
+
+        # A query for the first vector returns the record once.
+        stale = await partition_2.query(query_vectors=[first], limit=5)
+        assert [m.record_uuid for m in stale[0].matches] == [record_uuid]
+
+        await store2.shutdown()
+        await engine2.dispose()
+
+    @pytest.mark.asyncio
+    async def test_an_upsert_then_delete_of_one_uuid_stays_deleted(self, tmp_path):
+        """A delete staged over an untrimmed upsert wins the replay."""
+        db_path = tmp_path / "test.db"
+        store1, engine1 = await _fresh_store(db_path, tmp_path)
+        partition = await _created(store1)
+        vector = _normalize([1.0, 0.0, 0.0])
+        record = _make_record(vector=vector)
+        await partition.upsert(records=[record])
+        await partition.delete(record_uuids=[record.uuid])
+        await engine1.dispose()
+
+        store2, engine2 = await _fresh_store(db_path, tmp_path)
+        partition_2 = await store2.get_partition(partition._partition_uuid)
+        results = await partition_2.query(query_vectors=[vector], limit=5)
+        assert results[0].matches == []
+
+        await store2.shutdown()
+        await engine2.dispose()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_index_save_leaves_the_write_replayable(
+        self, tmp_path, monkeypatch
+    ):
+        """A save that fails must not take the write with it.
+
+        The log is trimmed only after the save returns.
+        """
+        db_path = tmp_path / "test.db"
+        store1, engine1 = await _fresh_store(db_path, tmp_path, save_threshold=1)
+        partition = await _created(store1)
+        vector = _normalize([1.0, 0.0, 0.0])
+        record = _make_record(vector=vector)
+
+        search_engine = partition._search_engine
+
+        async def failing_save(path: Path) -> None:
+            raise OSError("no space left on device")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(search_engine, "save", failing_save)
+            with pytest.raises(OSError, match="no space"):
+                await partition.upsert(records=[record])
+
+        assert await _pending_operation_count(engine1) == 1
+        await engine1.dispose()
+
+        store2, engine2 = await _fresh_store(db_path, tmp_path)
+        partition_2 = await store2.get_partition(partition._partition_uuid)
+        results = await partition_2.query(query_vectors=[vector], limit=1)
+        assert results[0].matches[0].record_uuid == record.uuid
+
+        await store2.shutdown()
+        await engine2.dispose()
+
+    @pytest.mark.asyncio
+    async def test_save_threshold_counts_log_rows(self, tmp_path):
+        """The save threshold counts rows of the log, not calls.
+
+        An upsert of a record that is already stored logs a delete of the old
+        key and an upsert of the new one. The delete takes the place of the old
+        key's upsert if that is still in the log.
+        """
+        db_path = tmp_path / "test.db"
+        store, engine = await _fresh_store(db_path, tmp_path, save_threshold=3)
+        partition = await _created(store)
+        record_uuid = uuid4()
+        for i in range(6):
+            await partition.upsert(
+                records=[
+                    _make_record(
+                        uuid=record_uuid, vector=_normalize([1.0, float(i) + 1.0, 0.0])
+                    )
+                ]
+            )
+
+        # Upserts 3 and 5 reach the threshold of three and trim the log,
+        # leaving the two rows of upsert 6.
+        assert await _pending_operation_count(engine) == 2
+
+        # Three distinct records reach it again.
+        await partition.upsert(
+            records=[
+                _make_record(vector=_normalize([1.0, 0.0, 0.0])),
+                _make_record(vector=_normalize([0.0, 1.0, 0.0])),
+                _make_record(vector=_normalize([0.0, 0.0, 1.0])),
+            ]
+        )
+        assert await _pending_operation_count(engine) == 0
+
+        await store.shutdown()
+        await engine.dispose()
+
+
+class TestBatchEdges:
+    """Deletes that repeat a UUID, and records with equal scores."""
+
+    @pytest.mark.asyncio
+    async def test_delete_tolerates_a_repeated_uuid(self, partition):
+        record = _make_record(vector=_normalize([1.0, 0.0, 0.0]))
+        await partition.upsert(records=[record])
+
+        await partition.delete(record_uuids=[record.uuid, record.uuid])
+
+        assert await _present_uuids(partition, [record.uuid]) == []
+
+    @pytest.mark.asyncio
+    async def test_tied_scores_return_distinct_records(self, partition):
+        """Identical vectors must not collapse into one match or duplicate one."""
+        vector = _normalize([1.0, 0.0, 0.0])
+        records = [_make_record(vector=vector) for _ in range(3)]
+        await partition.upsert(records=records)
+
+        results = await partition.query(query_vectors=[vector], limit=3)
+        matched = [m.record_uuid for m in results[0].matches]
+        assert len(matched) == 3
+        assert set(matched) == {record.uuid for record in records}
+
+
+class TestOneLockPerPartition:
+    """The lock belongs to the store, not to a handle.
+
+    A handle is constructed per `get_partition` call, so a per-handle lock
+    would serialize nothing across handles.
+    """
+
+    @pytest.mark.asyncio
+    async def test_two_handles_on_one_partition_are_serialized(self, tmp_path):
+        """The same-uuid interleaving as one handle, across two handles.
+
+        An upsert on one handle is parked before its engine change, and a
+        delete of the same record starts on another handle. The delete must
+        wait. If it ran, the upsert would then add a vector for a deleted
+        record.
+        """
+        db_path = tmp_path / "test.db"
+        store, engine = await _fresh_store(db_path, tmp_path)
+        try:
+            writer, gated_lock = await _created_with_gated_lock(store)
+            deleter = await store.get_partition(writer._partition_uuid)
+            assert deleter is not writer
+
+            decoy = _make_record(vector=_normalize([1.0, 1.0, 0.0]))
+            racer = _make_record(vector=_normalize([0.0, 1.0, 0.0]))
+            await writer.upsert(records=[decoy, racer])
+
+            gate = asyncio.Event()
+            gated_lock.park_before_write(gate)
+            upsert_task = asyncio.create_task(
+                writer.upsert(
+                    records=[
+                        _make_record(
+                            uuid=racer.uuid, vector=_normalize([1.0, 0.0, 0.0])
+                        )
+                    ]
+                )
+            )
+            await gated_lock.gate_reached.wait()
+
+            # A task, not an await: with per-handle locks this runs to
+            # completion inside the window; with the store's lock it waits.
+            delete_task = asyncio.create_task(deleter.delete(record_uuids=[racer.uuid]))
+            await _wait_for(lambda: _a_delete_has_been_applied(engine))
+
+            gate.set()
+            await asyncio.gather(upsert_task, delete_task)
+
+            # The racer's vector scores 1.0 here, so if it is still in the
+            # engine it takes the only slot and resolves to nothing.
+            results = await writer.query(
+                query_vectors=[_normalize([1.0, 0.0, 0.0])], limit=1
+            )
+            assert [match.record_uuid for match in results[0].matches] == [
+                decoy.uuid
+            ], "a vector belonging to no record is still in the engine"
+        finally:
+            await store.shutdown()
+            await engine.dispose()
+
+
+class TestConcurrentWrites:
+    """Concurrent operations on different records all take effect."""
+
+    @pytest.mark.asyncio
+    async def test_concurrent_upsert_and_delete_of_disjoint_sets(self, partition):
+        """Deleting one set while upserting another loses neither."""
+        kept = [
+            _make_record(vector=_normalize([1.0, float(i) + 1.0, 0.0]))
+            for i in range(5)
+        ]
+        doomed = [
+            _make_record(vector=_normalize([0.0, 1.0, float(i) + 1.0]))
+            for i in range(5)
+        ]
+        await partition.upsert(records=doomed)
+
+        await asyncio.gather(
+            partition.upsert(records=kept),
+            partition.delete(record_uuids=[record.uuid for record in doomed]),
+        )
+
+        candidates = [record.uuid for record in kept + doomed]
+        surviving = set(await _present_uuids(partition, candidates))
+        assert surviving == {record.uuid for record in kept}
+
+    @pytest.mark.asyncio
+    async def test_writes_racing_a_checkpoint_are_not_lost(self, tmp_path):
+        """Concurrent upserts, each followed by a save, are all found after a restart."""
+        db_path = tmp_path / "test.db"
+        store, engine = await _fresh_store(db_path, tmp_path, save_threshold=1)
+        partition = await _created(store)
+        records = [
+            _make_record(vector=_normalize([1.0, float(i) + 1.0, float(i)]))
+            for i in range(20)
+        ]
+        await asyncio.gather(
+            *(partition.upsert(records=[record]) for record in records)
+        )
+
+        await store.shutdown()
+        await engine.dispose()
+
+        store2, engine2 = await _fresh_store(db_path, tmp_path)
+        partition_2 = await store2.get_partition(partition._partition_uuid)
+        found = set(
+            await _present_uuids(partition_2, [record.uuid for record in records])
+        )
+        assert found == {record.uuid for record in records}
+
+        await store2.shutdown()
+        await engine2.dispose()
+
+
 class TestCrashRecovery:
     """Tests for pending operations replay on startup."""
+
+    @pytest.mark.asyncio
+    async def test_replay_refuses_an_upsert_with_no_vector(self, tmp_path):
+        """A damaged log row fails the restart instead of vanishing.
+
+        Until the next index save the log holds the only copy of the vector,
+        so a skipped row is a record no search can find.
+        """
+        db_path = tmp_path / "test.db"
+        store1, engine1 = await _fresh_store(db_path, tmp_path)
+        partition = await _created(store1)
+        await partition.upsert(
+            records=[_make_record(vector=_normalize([1.0, 0.0, 0.0]))]
+        )
+
+        session_factory = async_sessionmaker(engine1, expire_on_commit=False)
+        async with session_factory() as session, session.begin():
+            await session.execute(update(pending_operation_table).values(vector=None))
+        await engine1.dispose()
+
+        with pytest.raises(PendingOperationCorruptError, match="no vector"):
+            await _fresh_store(db_path, tmp_path)
+
+    @pytest.mark.asyncio
+    async def test_replay_refuses_an_unknown_operation_type(self, tmp_path):
+        """An operation_type replay does not understand fails the restart."""
+        db_path = tmp_path / "test.db"
+        store1, engine1 = await _fresh_store(db_path, tmp_path)
+        partition = await _created(store1)
+        await partition.upsert(
+            records=[_make_record(vector=_normalize([1.0, 0.0, 0.0]))]
+        )
+
+        session_factory = async_sessionmaker(engine1, expire_on_commit=False)
+        async with session_factory() as session, session.begin():
+            await session.execute(
+                update(pending_operation_table).values(operation_type="rewrite")
+            )
+        await engine1.dispose()
+
+        with pytest.raises(
+            PendingOperationCorruptError, match="unknown operation_type"
+        ):
+            await _fresh_store(db_path, tmp_path)
 
     @pytest.mark.asyncio
     async def test_replay_upserts_after_crash(self, tmp_path):
@@ -1625,6 +2214,380 @@ class TestCrashRecovery:
             await store.drop_partition(uuid4())
 
         await engine.dispose()
+
+
+# ── Concurrent write ordering (issue #1468) ──
+
+
+class _GatedRemoveEngine(VectorSearchEngine):
+    """Delegates to a real engine; the next remove() waits on `gate` first.
+
+    delete() already suspends at its engine remove(), after the SQL commit;
+    the gate widens that window so the interleaving is deterministic.
+    """
+
+    def __init__(self, inner: VectorSearchEngine) -> None:
+        self.inner = inner
+        self.gate: asyncio.Event | None = None
+        self.gate_reached = asyncio.Event()
+
+    async def add(self, vectors):
+        await self.inner.add(vectors)
+
+    async def remove(self, keys):
+        if self.gate is not None:
+            gate, self.gate = self.gate, None
+            self.gate_reached.set()
+            await gate.wait()
+        await self.inner.remove(keys)
+
+    async def search(self, vectors, *, limit, allowed_keys=None):
+        return await self.inner.search(vectors, limit=limit, allowed_keys=allowed_keys)
+
+    async def save(self, path):
+        await self.inner.save(path)
+
+    async def load(self, path):
+        await self.inner.load(path)
+
+
+class _GatedSaveEngine(VectorSearchEngine):
+    """Delegates to a real engine; the first save after `gate` is set parks once it has written.
+
+    A save writes the index under the engine lock, then releases the lock and
+    trims the log. That first save arms `lock` to park once released, widening
+    the window in which another operation can be applied to the engine: too
+    late for the file, early enough for the trim to delete its log row.
+
+    Later saves park before writing, so a test can reach its crash without a
+    save publishing what it is trying to observe.
+    """
+
+    def __init__(self, inner: VectorSearchEngine) -> None:
+        self.inner = inner
+        self.lock: _GatedEngineLock | None = None
+        self.gate: asyncio.Event | None = None
+        self.saves_blocked = False
+        self.blocked_save_reached = asyncio.Event()
+
+    async def add(self, vectors):
+        await self.inner.add(vectors)
+
+    async def remove(self, keys):
+        await self.inner.remove(keys)
+
+    async def search(self, vectors, *, limit, allowed_keys=None):
+        return await self.inner.search(vectors, limit=limit, allowed_keys=allowed_keys)
+
+    async def save(self, path):
+        if self.gate is None:
+            if self.saves_blocked:
+                self.blocked_save_reached.set()
+                await asyncio.Event().wait()
+            await self.inner.save(path)
+            return
+
+        gate, self.gate = self.gate, None
+        self.saves_blocked = True
+        await self.inner.save(path)
+        assert self.lock is not None
+        self.lock.park_after_write(gate)
+
+    async def load(self, path):
+        await self.inner.load(path)
+
+
+class _GatedEngineLock(AsyncRWLock):
+    """A partition's engine lock that can park one write hold at its edge.
+
+    The store takes the engine lock after a write's SQL commit, and a save
+    releases it before its trim, so a gate inside an engine call parks with
+    the lock held and no other write can reach the engine. These gates park
+    outside the lock instead: before the next write hold takes it, or after
+    the hold in progress releases it.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._park_before: asyncio.Event | None = None
+        self._park_after: asyncio.Event | None = None
+        self.gate_reached = asyncio.Event()
+
+    def park_before_write(self, gate: asyncio.Event) -> None:
+        """Park the next write hold, before it takes the lock, until `gate` is set."""
+        self._park_before = gate
+
+    def park_after_write(self, gate: asyncio.Event) -> None:
+        """Park the write hold in progress, once released, until `gate` is set."""
+        self._park_after = gate
+
+    @contextlib.asynccontextmanager
+    async def write_lock(self):
+        if self._park_before is not None:
+            gate, self._park_before = self._park_before, None
+            self.gate_reached.set()
+            await gate.wait()
+        async with super().write_lock():
+            yield
+        if self._park_after is not None:
+            gate, self._park_after = self._park_after, None
+            self.gate_reached.set()
+            await gate.wait()
+
+
+async def _created_with_gated_lock(
+    store: SQLiteVectorStore,
+) -> tuple[SQLiteVectorStorePartition, _GatedEngineLock]:
+    """A freshly created partition whose handles all take a gated engine lock."""
+    partition_uuid = uuid4()
+    await store.create_partition(partition_uuid)
+    gated_lock = _GatedEngineLock()
+    store._engine_locks[partition_uuid] = gated_lock
+    return await store.get_partition(partition_uuid), gated_lock
+
+
+async def _wrapped_engine_store(db_path, tmp_path, wrap, *, save_threshold=1000):
+    """Create a store whose partitions' engines are wrapped by `wrap`, and collect them."""
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    enable_sqlite_explicit_begin(engine)
+    enable_sqlite_foreign_keys(engine)
+    wrapped: list = []
+
+    def factory(ndim, metric):
+        gated = wrap(_engine_factory(ndim, metric))
+        wrapped.append(gated)
+        return gated
+
+    store = SQLiteVectorStore(
+        _params(
+            engine,
+            vector_search_engine_factory=factory,
+            index_directory=str(tmp_path / "indexes"),
+            save_threshold=save_threshold,
+        )
+    )
+    await store.prepare()
+    await store.startup()
+    # The store built one engine at construction, to refuse what no engine of
+    # the factory can serve; the partitions' are the ones after it.
+    wrapped.clear()
+    return store, engine, wrapped
+
+
+async def _record_exists(engine, store, partition_uuid, record_uuid) -> bool:
+    """Whether a concurrent upsert's transaction has committed yet."""
+    return record_uuid in await _stored_record_uuids(engine, store, partition_uuid)
+
+
+async def _a_delete_has_been_applied(engine) -> bool:
+    """Whether a concurrent delete has reached the search engine.
+
+    An applied `upsert` that replaced a record also counts.
+
+    Its pending row is marked applied last, so this is true only once the
+    delete has both committed and removed from the engine.
+    """
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with session_factory() as session:
+        applied_deletes = (
+            await session.execute(
+                select(func.count())
+                .select_from(pending_operation_table)
+                .where(
+                    pending_operation_table.c.operation_type == "delete",
+                    pending_operation_table.c.applied.is_(True),
+                )
+            )
+        ).scalar_one()
+    return applied_deletes > 0
+
+
+async def _both_writes_applied(engine) -> bool:
+    """Whether a second write has reached the engine behind a parked save."""
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with session_factory() as session:
+        applied = (
+            await session.execute(
+                select(func.count())
+                .select_from(pending_operation_table)
+                .where(pending_operation_table.c.applied.is_(True))
+            )
+        ).scalar_one()
+    return applied == 2
+
+
+class TestConcurrentWriteOrdering:
+    """The engine must get a partition's changes in the order in which they committed.
+
+    An `upsert` or a `delete` commits to SQLite before it changes the engine,
+    so without the write lock two of them could reach the engine in the
+    opposite order. Never reusing a row_id does not cover this, because an
+    `upsert` that reaches the engine after a `delete` of the same record adds
+    a vector under a key that has no row.
+    """
+
+    @pytest.mark.asyncio
+    async def test_an_upsert_survives_a_delete_of_another_record(self, tmp_path):
+        """A delete must not carry an unrelated concurrent upsert with it.
+
+        A delete of A is parked at its engine removal, and an upsert of B
+        starts. B must be searchable afterwards.
+        """
+        db_path = tmp_path / "test.db"
+        store, engine, wrapped = await _wrapped_engine_store(
+            db_path, tmp_path, _GatedRemoveEngine
+        )
+        try:
+            partition = await _created(store)
+            (gated_engine,) = wrapped
+
+            deleted = _make_record(vector=_normalize([1.0, 0.0, 0.0]))
+            await partition.upsert(records=[deleted])
+
+            gate = asyncio.Event()
+            gated_engine.gate = gate
+            delete_task = asyncio.create_task(
+                partition.delete(record_uuids=[deleted.uuid])
+            )
+            await gated_engine.gate_reached.wait()
+
+            # A task, not an await, because the write lock makes this wait for
+            # the delete.
+            upserted = _make_record(vector=_normalize([0.0, 1.0, 0.0]))
+            upsert_task = asyncio.create_task(partition.upsert(records=[upserted]))
+            await _wait_for(
+                lambda: _record_exists(
+                    engine, store, partition._partition_uuid, upserted.uuid
+                )
+            )
+
+            gate.set()
+            await asyncio.gather(delete_task, upsert_task)
+
+            results = await partition.query(
+                query_vectors=[_normalize([0.0, 1.0, 0.0])], limit=5
+            )
+            assert upserted.uuid in {
+                match.record_uuid for match in results[0].matches
+            }, "upserted record lost from the search engine"
+        finally:
+            await store.shutdown()
+            await engine.dispose()
+
+    @pytest.mark.asyncio
+    async def test_an_upsert_cannot_overtake_a_delete_of_the_same_uuid(self, tmp_path):
+        """A vector re-added after its record is deleted belongs to nothing.
+
+        An upsert is parked between its commit and its engine change, and a
+        delete of the same record starts. The delete must wait. If it ran, the
+        upsert would then add a vector that has no row, which could take a
+        place in results and would be saved.
+        """
+        db_path = tmp_path / "test.db"
+        store, engine = await _fresh_store(db_path, tmp_path)
+        try:
+            partition, gated_lock = await _created_with_gated_lock(store)
+
+            # The record the query should return once the racers are done.
+            decoy = _make_record(vector=_normalize([1.0, 1.0, 0.0]))
+            racer = _make_record(vector=_normalize([0.0, 1.0, 0.0]))
+            await partition.upsert(records=[decoy, racer])
+
+            # upsert(racer) commits, then parks before its engine apply.
+            gate = asyncio.Event()
+            gated_lock.park_before_write(gate)
+            upsert_task = asyncio.create_task(
+                partition.upsert(
+                    records=[
+                        _make_record(
+                            uuid=racer.uuid, vector=_normalize([1.0, 0.0, 0.0])
+                        )
+                    ]
+                )
+            )
+            await gated_lock.gate_reached.wait()
+
+            # Without the write lock, this delete would run while the upsert is
+            # parked.
+            delete_task = asyncio.create_task(
+                partition.delete(record_uuids=[racer.uuid])
+            )
+            await _wait_for(lambda: _a_delete_has_been_applied(engine))
+
+            gate.set()
+            await asyncio.gather(upsert_task, delete_task)
+
+            # The racer's vector scores 1.0 here, so if it is still in the
+            # engine it takes the only slot and resolves to nothing.
+            results = await partition.query(
+                query_vectors=[_normalize([1.0, 0.0, 0.0])], limit=1
+            )
+            assert [match.record_uuid for match in results[0].matches] == [decoy.uuid]
+        finally:
+            await store.shutdown()
+            await engine.dispose()
+
+    @pytest.mark.asyncio
+    async def test_a_save_cannot_trim_a_write_it_did_not_publish(self, tmp_path):
+        """A save must not trim an operation that its index file does not hold.
+
+        An upsert applied to the engine after the file is written and before
+        the trim would be in neither the file nor the log, so a process crash
+        would lose its vector.
+        """
+        db_path = tmp_path / "test.db"
+        store, engine, wrapped = await _wrapped_engine_store(
+            db_path, tmp_path, _GatedSaveEngine, save_threshold=1
+        )
+        partition, gated_lock = await _created_with_gated_lock(store)
+        (gated_engine,) = wrapped
+        gated_engine.lock = gated_lock
+
+        # This upsert's own save parks with the index written, the engine lock
+        # released, and the trim still to come.
+        gate = asyncio.Event()
+        gated_engine.gate = gate
+        published = _make_record(vector=_normalize([1.0, 0.0, 0.0]))
+        publish_task = asyncio.create_task(partition.upsert(records=[published]))
+        await gated_lock.gate_reached.wait()
+
+        # Without the write lock, this upsert would be applied and marked as
+        # applied here, too late for the index file.
+        behind = _make_record(vector=_normalize([0.0, 1.0, 0.0]))
+        behind_task = asyncio.create_task(partition.upsert(records=[behind]))
+        await _wait_for(lambda: _both_writes_applied(engine))
+
+        gate.set()
+        await publish_task
+
+        # The second upsert parks in its own save, which never writes the
+        # file. By then it is committed, applied, and marked as applied.
+        async with asyncio.timeout(_RACE_WINDOW_SECONDS):
+            await gated_engine.blocked_save_reached.wait()
+
+        # Crash.
+        behind_task.cancel()
+        await asyncio.gather(behind_task, return_exceptions=True)
+        await engine.dispose()
+
+        store2, engine2 = await _fresh_store(db_path, tmp_path)
+        try:
+            partition_2 = await store2.get_partition(partition._partition_uuid)
+
+            # The record is still a row.
+            assert behind.uuid in await _stored_record_uuids(
+                engine2, store2, partition._partition_uuid
+            )
+
+            results = await partition_2.query(
+                query_vectors=[_normalize([0.0, 1.0, 0.0])], limit=5
+            )
+            assert behind.uuid in {match.record_uuid for match in results[0].matches}, (
+                "a committed write was trimmed by a save that never published it"
+            )
+        finally:
+            await store2.shutdown()
+            await engine2.dispose()
 
 
 # ── Index file durability contract ──
