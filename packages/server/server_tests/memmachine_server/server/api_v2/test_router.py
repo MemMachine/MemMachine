@@ -694,6 +694,21 @@ def test_search_memories(client, mock_memmachine):
         assert response.json()["detail"]["message"] == "Project does not exist"
 
 
+def test_search_memories_rejects_nan_score_threshold(client, mock_memmachine):
+    """A NaN threshold is refused before search runs, not answered with 200."""
+    with patch(
+        "memmachine_server.server.api_v2.router.search_target_memories"
+    ) as mock_search:
+        response = client.post(
+            "/api/v2/memories/search",
+            content='{"query": "hello", "score_threshold": NaN}',
+            headers={"Content-Type": "application/json"},
+        )
+        assert response.status_code == 422
+        assert "not NaN" in response.text
+        mock_search.assert_not_called()
+
+
 def test_search_memories_with_set_metadata(client, mock_memmachine):
     """set_metadata in the request body is forwarded to search_target_memories."""
     payload = {

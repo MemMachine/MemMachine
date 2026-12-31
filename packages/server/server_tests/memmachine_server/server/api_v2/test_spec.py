@@ -474,6 +474,28 @@ def test_search_top_k_must_be_positive(top_k):
         )
 
 
+def test_search_score_threshold_rejects_nan():
+    """A NaN threshold fails every comparison, so it would drop every result."""
+    with pytest.raises(ValidationError, match="not NaN"):
+        SearchMemoriesSpec.model_validate_json('{"query": "q", "score_threshold": NaN}')
+    with pytest.raises(ValidationError, match="not NaN"):
+        SearchMemoriesSpec.model_validate({"query": "q", "score_threshold": "nan"})
+    with pytest.raises(ValidationError, match="not NaN"):
+        SearchMemoriesSpec.model_validate(
+            {"query": "q", "score_threshold": float("nan")}
+        )
+
+
+@pytest.mark.parametrize(
+    "score_threshold", [None, 0.0, 0.5, -1.5, float("-inf"), float("inf")]
+)
+def test_search_score_threshold_accepts_numbers_and_none(score_threshold):
+    spec = SearchMemoriesSpec.model_validate(
+        {"query": "q", "score_threshold": score_threshold}
+    )
+    assert spec.score_threshold == score_threshold
+
+
 def test_search_top_k_accepts_one_and_the_default():
     assert (
         SearchMemoriesSpec.model_validate({"query": "q", "project_id": "p"}).top_k == 10
