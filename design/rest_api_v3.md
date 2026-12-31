@@ -403,8 +403,7 @@ An event's fields are the event model's (#1909). As an example of a batch:
       "timestamp": "2026-12-28T14:35:27-08:00",
       "timestamp_tiebreaker": 12,
       "stream_id": "7d1f0c52-3c0e-4c55-9a55-1f3b8a0f6c21",
-      "act": {"kind": "user_message"},
-      "context": {"author_name": "Caroline"},
+      "context": {"act": {"kind": "user_message"}, "author_name": "Caroline"},
       "properties": {"channel": "mobile"},
       "blocks": [{"kind": "text", "text": "I joined a support group."}]
     },
@@ -427,15 +426,15 @@ is the same for both:
 | | Holds | Filter by it |
 |---|---|---|
 | Fields | What MemMachine itself uses: ids, times, and the stream | With parameters |
-| `act` | What kind of entry it is in a conversation with an assistant or an agent's run, with the details of that kind. Missing for anything else | With a parameter, by its kind |
-| `context` | What can be true of any event and a reader should know. So far, `author_name` | Never |
+| `context` | What MemMachine defines to explain the content. So far, the `act`, which is what kind of entry this is in a conversation with an assistant or an agent's run, and `author_name` | Never, but `acts` asks for kinds of act |
 | `properties` | The caller's own values, as a flat map | With the general `filter` |
 | `blocks` | The content, with everything that a reader should see | By searching |
 
 So a new kind of entry needs no change here: its data is a JSON block, and the caller
 copies the few values worth filtering by into properties. MemMachine defines what is in
-`act` and `context`, and refuses any other kind or key there. How it stores them, such as
-under names that it [reserves](property_keys.md), is never seen in the API.
+the context, and refuses any other key or kind there. The context itself is only read. For
+`acts`, MemMachine copies the act's kind to where it is indexed, under a name that it
+[reserves](property_keys.md) and that is never seen in the API.
 
 **Two times.** The caller gives `timestamp`, when the event happened. A read also
 answers with `received_at`, when the server stored it, which helps to explain a late or
@@ -610,7 +609,7 @@ events, and is deleted by deleting them.
 
 **Search** takes a `query` string, a `limit`, and optional filters: `since`,
 `until`, `stream_ids`, `acts`, and a `filter` on properties. A hit is a segment: its id,
-its event's two ids, and the event's timestamp, stream, act, context, properties, and
+its event's two ids, and the event's timestamp, stream, context, properties, and
 matching block. `acts` takes a list of kinds, and `none` for events without an act.
 
 **Expand** takes a `segment_id`, a `direction` (`around`, `earlier`, or
@@ -626,9 +625,10 @@ ahead](https://arxiv.org/abs/2409.01666) for many passages of one document. An o
 rank can be added as an option.
 
 **Filters are structured.** `filter` is a JSON tree and not a language to learn, so the
-OpenAPI document describes it fully and a mistake in it is refused. It names the caller's
-properties alone. What MemMachine defines has parameters of its own, and the context can't
-be filtered by. Its operators, and what they do with a missing value or another type, are those of the server's filters
+OpenAPI document describes it fully and a mistake in it is refused. It names the
+caller's properties alone. What MemMachine defines has parameters of its own, and the
+context can't be filtered by. Its operators, and what they do with a missing value or
+another type, are those of the server's filters
 ([#1616](https://github.com/MemMachine/MemMachine/pull/1616)) and aren't decided here.
 
 **Indexes change how fast a search is, and never what it finds.** The
