@@ -1649,3 +1649,100 @@ async def test_deduplicate_features_context_length_does_not_raise_in_debug_mode(
 
     assert await semantic_storage.get_feature(id1) is not None
     assert await semantic_storage.get_feature(id2) is not None
+
+
+@pytest.mark.asyncio
+async def test_process_single_set_no_categories_and_no_messages_skips_mark_ingested(
+    semantic_storage: SemanticStorage,
+    episode_storage: EpisodeStorage,
+    embedder_double: MockEmbedder,
+    llm_model,
+    monkeypatch,
+):
+    """Empty history with no semantic categories must return early without calling
+    mark_messages_ingested([]) (issue #2115)."""
+    empty_resources = Resources(
+        embedder=embedder_double,
+        language_model=llm_model,
+        semantic_categories=[],
+    )
+    retriever = MockResourceRetriever(empty_resources)
+    service = IngestionService(
+        IngestionService.Params(
+            semantic_storage=semantic_storage,
+            history_store=episode_storage,
+            is_episode_live=every_episode_is_live,
+            resource_retriever=retriever.get_resources,
+            consolidated_threshold=2,
+        )
+    )
+
+    mark_calls: list[list[UUID]] = []
+    orig_mark = semantic_storage.mark_messages_ingested
+
+    async def strict_mark(*, set_id: str, history_ids: list[UUID]) -> None:
+        mark_calls.append(list(history_ids))
+        if not history_ids:
+            raise ValueError("No ids provided")
+        await orig_mark(set_id=set_id, history_ids=history_ids)
+
+    monkeypatch.setattr(semantic_storage, "mark_messages_ingested", strict_mark)
+
+    await service.process_set_ids(["user-no-cat-empty"])
+
+    assert retriever.seen_ids == ["user-no-cat-empty"]
+    assert mark_calls == []
+
+
+@pytest.mark.asyncio
+async def test_process_single_set_no_categories_marks_pending_messages_ingested(
+    semantic_storage: SemanticStorage,
+    episode_storage: EpisodeStorage,
+    embedder_double: MockEmbedder,
+    llm_model,
+    monkeypatch,
+):
+    """Pending history with no semantic categories marks those messages ingested
+    and returns without loading episodes (issue #2115)."""
+    empty_resources = Resources(
+        embedder=embedder_double,
+        language_model=llm_model,
+        semantic_categories=[],
+    )
+    retriever = MockResourceRetriever(empty_resources)
+    service = IngestionService(
+        IngestionService.Params(
+            semantic_storage=semantic_storage,
+            history_store=episode_storage,
+            is_episode_live=every_episode_is_live,
+            resource_retriever=retriever.get_resources,
+            consolidated_threshold=2,
+        )
+    )
+
+    message_id = await add_history(episode_storage, content="Hello without categories")
+    await semantic_storage.add_history_to_set(
+        set_id="user-no-cat-pending", history_id=message_id
+    )
+
+    get_episode_mock = AsyncMock(side_effect=AssertionError("should not load episodes"))
+    monkeypatch.setattr(episode_storage, "get_episode", get_episode_mock)
+
+    await service.process_set_ids(["user-no-cat-pending"])
+
+    get_episode_mock.assert_not_awaited()
+    assert (
+        await _collect(
+            semantic_storage.get_history_messages(
+                set_ids=["user-no-cat-pending"],
+                is_ingested=False,
+            )
+        )
+        == []
+    )
+    assert await _collect(
+        semantic_storage.get_history_messages(
+            set_ids=["user-no-cat-pending"],
+            is_ingested=True,
+        )
+    ) == [message_id]
