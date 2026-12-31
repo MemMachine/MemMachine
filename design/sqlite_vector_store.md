@@ -66,7 +66,47 @@ removes that entry.
 
 ### Alternative: a lock
 
-A lock held from the search until the rows are read would also prevent the
-wrong score. It was not chosen because an `upsert` or a `delete` would wait
-while a `query` reads its rows, and a `query` would wait while an `upsert` or
-a `delete` commits.
+The wrong score could also be prevented by a lock that a `query` holds from
+its search until it has read its rows, and that an `upsert` or a `delete`
+holds while it commits. It was not chosen because an `upsert` or a `delete`
+would wait while a `query` reads its rows, and a `query` would wait while an
+`upsert` or a `delete` commits.
+
+## The engine lock
+
+A vector search engine can run several searches at the same time, but any
+other call has to run alone. The store therefore calls it under a read-write
+lock, with one lock for each partition:
+
+- Searches take the read side, so they run together.
+- `add`, `remove`, `load`, and `save` take the write side, so each of them
+  runs alone.
+
+Every handle on a partition uses the same lock.
+
+### Why the store holds it
+
+The lock could also be inside each engine. It is in the store because the
+store can hold it across two calls. An `upsert` that replaces a record removes
+the old vector and adds the new one under one hold, so no search runs between
+the two calls. A lock inside the engine would be released there, and a search
+could find neither vector.
+
+It also keeps every rule about which calls exclude each other in one file,
+instead of in each engine. One lock there is enough, because only the store
+calls its engines.
+
+Compared with a lock inside each engine, throughput was between 3 percent
+lower and 8 percent higher. This was measured on one partition of 20,000
+64-dimensional records with a save every 2,000 operations, with four readers,
+with two writers, and with both (medians of three 8-second runs, or of five
+for the writers alone).
+
+### What a save holds it for
+
+A save holds the lock while the engine writes the index file, so searches wait
+for the file. The store then trims the pending operations log, which [vector
+index publication](vector_index_publication.md) describes. It releases the
+lock before the trim, so a search does not wait for the whole transaction. A
+`query` can still wait for its commit, because it reads rows from the same
+database.

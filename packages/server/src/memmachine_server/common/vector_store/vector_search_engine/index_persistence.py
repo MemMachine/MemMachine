@@ -141,6 +141,30 @@ def create_index_directory(path: Path) -> None:
         _flush_path(directory_path)
 
 
+def flush_index_file(path: Path) -> None:
+    """
+    Flush the index file at `path` and its directory entry.
+
+    This is for an engine whose library writes or renames the file at `path`
+    itself. Once this returns, what the library wrote stays at `path` through
+    a power failure. The library must report its own failed writes, because on
+    Linux this flush can succeed although an earlier write of the file failed.
+
+    Args:
+        path (Path):
+            The index file path the library wrote the index to.
+
+    Raises:
+        OSError:
+            If the file or its directory could not be flushed.
+    """
+    _flush_path(path)
+    # The name is written by this flush of the directory. On Windows, the flush
+    # above writes it.
+    if sys.platform != "win32":
+        _flush_path(path.parent)
+
+
 def _flush_path(path: Path) -> None:
     """
     Flush the file at `path` to the storage device.
