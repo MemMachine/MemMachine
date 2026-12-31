@@ -17,7 +17,11 @@ The fastest method to get started with MemMachine is by using Docker and Docker 
 Before installing MemMachine, ensure you have the following prerequisites:
 
 - **Docker & Docker Compose** - Required to run the server containers.
-- **OpenAI API Key** - For language models and embeddings (configured in the server).
+- **A model provider** - For language models and embeddings. The setup script lets you choose:
+  - **OpenAI** (default) - Needs an OpenAI API key.
+  - **[AWS Bedrock](../install_guide/config/aws_bedrock)** - Needs AWS credentials.
+  - **[Ollama](../install_guide/config/ollama)** - Runs open source models on your own machine, no API key needed.
+  - **OpenAI-compatible** - Any other service with an OpenAI-compatible API.
 
 ### Download and Start the Server
 
@@ -65,7 +69,7 @@ Before installing MemMachine, ensure you have the following prerequisites:
         </Tab>
       </Tabs>
 
-      The script will walk you through the setup process, including configuring your OpenAI API key.
+      The script will walk you through the setup process, including choosing your model provider and entering any credentials it needs.
   </Step>
   <Step title="Verify Installation">
     Once the script completes, your MemMachine server should be running. You can verify it by checking the health endpoint:
@@ -80,7 +84,11 @@ Before installing MemMachine, ensure you have the following prerequisites:
 
 ## Next Steps: Connect Your App
 
-Now that the server is running, you need to install the Python Client SDK to interact with it from your application.
+Now that the server is running, you need to install the [Python Client SDK](https://pypi.org/project/memmachine-client/) to interact with it from your application:
+
+```bash
+pip install memmachine-client
+```
 
 <CardGroup cols={2}>
   <Card title="Python Client Guide" icon="python" href="../examples/python">
