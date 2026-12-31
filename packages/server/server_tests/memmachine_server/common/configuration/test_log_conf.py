@@ -102,6 +102,14 @@ def test_apply_basic_config(monkeypatch):
     assert any(isinstance(h, logging.StreamHandler) for h in logger.handlers)
 
 
+def test_apply_console_only_after_yaml_round_trip(restore_logging):
+    conf = LogConf.model_validate(LogConf(path="").to_yaml_dict())
+    conf.apply()
+    assert not any(
+        isinstance(h, logging.FileHandler) for h in logging.getLogger().handlers
+    )
+
+
 @pytest.fixture
 def restore_logging():
     root = logging.getLogger()
