@@ -1,18 +1,22 @@
 """Reranker configuration models."""
 
 import json
+import os
 import string
-from typing import ClassVar, Self
+from typing import Annotated, ClassVar, Self
 from urllib.parse import urlparse
 
+import httpx
 import yaml
 from pydantic import (
+    AfterValidator,
     BaseModel,
     Field,
     JsonValue,
     PrivateAttr,
     SecretStr,
     field_validator,
+    model_validator,
 )
 
 from memmachine_server.common.configuration.mixin_confs import (
@@ -21,9 +25,9 @@ from memmachine_server.common.configuration.mixin_confs import (
     YamlSerializableMixin,
 )
 
-# The Cohere SDK merges additional_body_parameters over the request body, so
-# model, query and documents would replace what CohereReranker sends, and
-# top_n would drop candidates.
+# CohereReranker merges additional_body_parameters over the request body, so
+# model, query and documents would replace what it sends, and top_n would
+# drop candidates.
 _COHERE_RESERVED_BODY_PARAMETERS = {
     "model": "it would replace the model field; set model instead",
     "query": "it would replace the query; set query_template to change it",
@@ -131,13 +135,44 @@ class AmazonBedrockRerankerConf(
         return cls._resolve_env_secret(v)
 
 
+_COHERE_API_BASE_URL = "https://api.cohere.com"
+_COHERE_API_DOMAINS = ("cohere.com", "cohere.ai")
+
+
+def _is_cohere_api_url(url: httpx.URL) -> bool:
+    """Whether the URL is on one of Cohere's own hosts."""
+    host = url.host.rstrip(".")
+    return any(
+        host == domain or host.endswith("." + domain) for domain in _COHERE_API_DOMAINS
+    )
+
+
+def _validate_cohere_key(cohere_key: SecretStr | None) -> SecretStr | None:
+    """Ensure the key can be sent in an HTTP header."""
+    if cohere_key is not None:
+        key = cohere_key.get_secret_value()
+        if key != key.strip() or not (key.isascii() and key.isprintable()):
+            raise ValueError(
+                "cohere_key must be printable ASCII, with no space or line "
+                "break at either end"
+            )
+    return cohere_key
+
+
+# A check in the type runs after the key is wrapped in a SecretStr, so its
+# error shows the key masked.
+_CohereKey = Annotated[SecretStr | None, AfterValidator(_validate_cohere_key)]
+
+
 class CohereRerankerConf(YamlSerializableMixin, WithValueFromEnv):
     """Parameters for CohereReranker."""
 
-    cohere_key: SecretStr | None = Field(
-        ...,
+    cohere_key: _CohereKey = Field(
+        default=None,
         description=(
-            "Cohere API key for authentication. Can reference an "
+            "API key of Cohere or of the server at base_url, sent as a "
+            "Bearer token; none is sent when it is unset or empty. "
+            "Required for Cohere's own API. Can reference an "
             "environment variable using $ENV_NAME syntax."
         ),
     )
@@ -147,7 +182,28 @@ class CohereRerankerConf(YamlSerializableMixin, WithValueFromEnv):
     )
     base_url: str | None = Field(
         default=None,
-        description="Cohere-compatible Rerank API base URL",
+        validate_default=True,
+        description=(
+            "Base URL of a Cohere-compatible rerank API, such as a vLLM "
+            "server; Cohere's API when unset"
+        ),
+    )
+    rerank_path: str = Field(
+        default="/v2/rerank",
+        description="Path of the rerank endpoint, joined to base_url",
+    )
+    request_timeout_seconds: int = Field(
+        default=30,
+        description=(
+            "Whole seconds a rerank request may take, including any wait "
+            "for a free connection"
+        ),
+        gt=0,
+    )
+    max_retry_interval_seconds: int = Field(
+        default=60,
+        description="Maximal wait in whole seconds before a rerank request is retried",
+        gt=0,
     )
     additional_body_parameters: dict[str, JsonValue] = Field(
         default_factory=dict,
@@ -183,12 +239,90 @@ class CohereRerankerConf(YamlSerializableMixin, WithValueFromEnv):
     @field_validator("base_url")
     @classmethod
     def validate_base_url(cls, v: str | None) -> str | None:
-        """Ensure the base URL includes a scheme and host."""
+        """Ensure the base URL is an http or https URL that httpx can send to."""
         if v is not None:
             parsed_url = urlparse(v)
             if not parsed_url.scheme or not parsed_url.netloc:
                 raise ValueError(f"Invalid base URL: base_url={v}")
+            try:
+                url = httpx.URL(v)
+            except httpx.InvalidURL:
+                url = None
+            if (
+                url is None
+                or any(character.isspace() for character in v)
+                or url.scheme not in ("http", "https")
+                or not url.host
+                or (url.port is not None and not 0 < url.port < 65536)
+                or "?" in v
+                or "#" in v
+            ):
+                raise ValueError(
+                    "base_url must be an http or https URL with a host, a valid "
+                    f"port, and no spaces, query or fragment: base_url={v!r}"
+                )
+            if "v1" in url.path.split("/") and _is_cohere_api_url(url):
+                raise ValueError(
+                    "base_url for Cohere's API must not have /v1 in its path, "
+                    "because rerank_path has the API version; drop /v1: "
+                    f"base_url={v!r}"
+                )
         return v
+
+    # A check on base_url alone, since the error of a check on the whole
+    # config would show cohere_key.
+    @field_validator("base_url")
+    @classmethod
+    def _refuse_unread_co_api_url(cls, v: str | None) -> str | None:
+        """Refuse to default to Cohere's API when CO_API_URL names another."""
+        if v is None and os.environ.get("CO_API_URL"):
+            raise ValueError(
+                "base_url is unset, so requests would go to Cohere's API, but "
+                "the CO_API_URL environment variable is set, and MemMachine "
+                "doesn't read it. Set base_url to the rerank API's URL, or "
+                "unset CO_API_URL."
+            )
+        return v
+
+    @field_validator("rerank_path")
+    @classmethod
+    def validate_rerank_path(cls, v: str) -> str:
+        """Ensure the rerank path is a path, with no host, query or fragment."""
+        if (
+            not v.startswith("/")
+            or v.startswith("//")
+            or "?" in v
+            or "#" in v
+            or any(character.isspace() for character in v)
+            or not v.isprintable()
+        ):
+            raise ValueError(
+                "rerank_path must start with a single / and have no spaces, "
+                f"control characters, query or fragment: rerank_path={v!r}"
+            )
+        return v
+
+    @model_validator(mode="after")
+    def _require_cohere_key_for_cohere_api(self) -> Self:
+        """Refuse a config that would send requests to Cohere's API with no key."""
+        uses_cohere_api = self.base_url is None or _is_cohere_api_url(
+            httpx.URL(self.base_url)
+        )
+        if uses_cohere_api and (
+            self.cohere_key is None or not self.cohere_key.get_secret_value()
+        ):
+            raise ValueError(
+                "cohere_key is needed for Cohere's API. Set cohere_key, such as "
+                "to $COHERE_API_KEY to read that environment variable, or set "
+                "base_url to a rerank API that needs no key."
+            )
+        return self
+
+    @property
+    def rerank_url(self) -> str:
+        """URL of the rerank endpoint: rerank_path under base_url or Cohere's API."""
+        base_url = self.base_url if self.base_url is not None else _COHERE_API_BASE_URL
+        return base_url.rstrip("/") + "/" + self.rerank_path.lstrip("/")
 
     @field_validator("additional_body_parameters")
     @classmethod

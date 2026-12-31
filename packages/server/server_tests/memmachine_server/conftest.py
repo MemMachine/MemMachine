@@ -6,6 +6,7 @@ from importlib.util import find_spec
 from unittest.mock import create_autospec
 from uuid import uuid4
 
+import httpx
 import pytest
 import pytest_asyncio
 from neo4j import AsyncGraphDatabase
@@ -209,11 +210,10 @@ def cohere_integration_config():
     }
 
 
-@pytest.fixture(scope="session")
-def cohere_client(cohere_integration_config):
-    from cohere import AsyncClientV2
-
-    return AsyncClientV2(api_key=cohere_integration_config["api_key"])
+@pytest_asyncio.fixture(scope="session")
+async def cohere_client(cohere_integration_config):
+    async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
+        yield client
 
 
 @pytest.fixture(scope="session")
