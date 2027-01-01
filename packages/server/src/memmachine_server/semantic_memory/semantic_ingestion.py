@@ -21,6 +21,7 @@ from memmachine_server.semantic_memory.semantic_llm import (
     llm_feature_update,
 )
 from memmachine_server.semantic_memory.semantic_model import (
+    FeatureIdT,
     ResourceRetrieverT,
     Resources,
     SemanticCategory,
@@ -525,9 +526,6 @@ class IngestionService:
             if m.metadata.id is not None
             and m.metadata.id not in consolidate_resp.keep_memories
         ]
-        await self._semantic_storage.delete_features(
-            [m.metadata.id for m in memories_to_delete if m.metadata.id is not None],
-        )
 
         merged_citations: chain[UUID] = itertools.chain.from_iterable(
             [
@@ -541,8 +539,9 @@ class IngestionService:
         )
 
         original_tag = memories[0].tag if memories else None
+        added_feature_ids: list[FeatureIdT] = []
 
-        async def _add_feature(f: LLMReducedFeature) -> None:
+        async def _add_feature(f: LLMReducedFeature, embedding: list[float]) -> None:
             tag = original_tag if original_tag is not None else f.tag
             if tag != f.tag:
                 logger.warning(
@@ -552,22 +551,33 @@ class IngestionService:
                     f.tag,
                 )
 
-            value_embedding = (await resources.embedder.ingest_embed([f.value]))[0]
-
             f_id = await self._semantic_storage.add_feature(
                 set_id=set_id,
                 category_name=semantic_category.name,
                 tag=tag,
                 feature=f.feature,
                 value=f.value,
-                embedding=np.array(value_embedding),
+                embedding=np.array(embedding),
             )
+            added_feature_ids.append(f_id)
 
             await self._semantic_storage.add_citations(f_id, citation_ids)
 
-        await asyncio.gather(
-            *[
-                _add_feature(feature)
-                for feature in consolidate_resp.consolidated_memories
-            ],
+        # The messages these features came from are already marked ingested, so
+        # nothing extracts the features again. The originals are therefore
+        # deleted only once every feature that replaces them is stored.
+        value_embeddings = await resources.embedder.ingest_embed(
+            [f.value for f in consolidate_resp.consolidated_memories]
+        )
+        try:
+            for feature, value_embedding in zip(
+                consolidate_resp.consolidated_memories, value_embeddings, strict=True
+            ):
+                await _add_feature(feature, value_embedding)
+        except Exception:
+            await self._semantic_storage.delete_features(added_feature_ids)
+            raise
+
+        await self._semantic_storage.delete_features(
+            [m.metadata.id for m in memories_to_delete if m.metadata.id is not None],
         )

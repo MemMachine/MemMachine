@@ -1103,6 +1103,134 @@ async def test_empty_keep_memories_deletes_all_features(
 
 
 @pytest.mark.asyncio
+async def test_failed_consolidation_embedding_keeps_original_features(
+    ingestion_service: IngestionService,
+    semantic_storage: SemanticStorage,
+    episode_storage: EpisodeStorage,
+    embedder_double: MockEmbedder,
+    semantic_category: SemanticCategory,
+    monkeypatch,
+):
+    """The originals' messages are ingested by the time their tag is
+    consolidated, so an embedding error must not cost the originals."""
+    set_id = "user-embedding-error"
+    message_id = await add_history(episode_storage, content="nothing new")
+    await semantic_storage.add_history_to_set(set_id=set_id, history_id=message_id)
+    for value in ("value a", "value b"):
+        await semantic_storage.add_feature(
+            set_id=set_id,
+            category_name=semantic_category.name,
+            feature="feature",
+            value=value,
+            tag="bugfix",
+            embedding=np.array([1.0, 0.0]),
+        )
+
+    monkeypatch.setattr(
+        "memmachine_server.semantic_memory.semantic_ingestion.llm_feature_update",
+        AsyncMock(return_value=[]),
+    )
+    monkeypatch.setattr(
+        "memmachine_server.semantic_memory.semantic_ingestion.llm_consolidate_features",
+        AsyncMock(
+            return_value=SemanticConsolidateMemoryRes(
+                consolidated_memories=[
+                    LLMReducedFeature(tag="bugfix", feature="feature", value="merged")
+                ],
+                keep_memories=[],
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        embedder_double,
+        "ingest_embed",
+        AsyncMock(side_effect=ExternalServiceAPIError("embedding provider error")),
+    )
+
+    with pytest.raises(ExternalServiceAPIError):
+        await ingestion_service._process_single_set(set_id)
+
+    assert (
+        await semantic_storage.get_history_messages_count(
+            set_ids=[set_id],
+            is_ingested=False,
+        )
+        == 0
+    )
+    remaining = await _collect(
+        semantic_storage.get_feature_set(
+            filter_expr=parse_filter(f"set_id IN ('{set_id}')"),
+        )
+    )
+    assert {f.value for f in remaining} == {"value a", "value b"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing_method", ["add_feature", "add_citations"])
+async def test_failed_consolidation_store_keeps_only_original_features(
+    failing_method: str,
+    ingestion_service: IngestionService,
+    semantic_storage: SemanticStorage,
+    resources: Resources,
+    semantic_category: SemanticCategory,
+    monkeypatch,
+):
+    """When a merged feature can't be stored, the ones stored before it are
+    removed again, so none stays beside the originals it repeats."""
+    set_id = "user-store-error"
+    for value in ("value a", "value b"):
+        await semantic_storage.add_feature(
+            set_id=set_id,
+            category_name=semantic_category.name,
+            feature="feature",
+            value=value,
+            tag="bugfix",
+            embedding=np.array([1.0, 0.0]),
+        )
+
+    filter_expr = parse_filter(f"set_id IN ('{set_id}')")
+    memories = await _collect(semantic_storage.get_feature_set(filter_expr=filter_expr))
+
+    monkeypatch.setattr(
+        "memmachine_server.semantic_memory.semantic_ingestion.llm_consolidate_features",
+        AsyncMock(
+            return_value=SemanticConsolidateMemoryRes(
+                consolidated_memories=[
+                    LLMReducedFeature(tag="bugfix", feature="feature", value=value)
+                    for value in ("merged a", "merged b")
+                ],
+                keep_memories=[],
+            ),
+        ),
+    )
+
+    store = getattr(semantic_storage, failing_method)
+    calls = 0
+
+    async def fail_on_second_call(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise ExternalServiceAPIError("store error")
+        return await store(*args, **kwargs)
+
+    monkeypatch.setattr(semantic_storage, failing_method, fail_on_second_call)
+
+    with pytest.raises(ExternalServiceAPIError):
+        await ingestion_service._deduplicate_features(
+            set_id=set_id,
+            memories=memories,
+            semantic_category=semantic_category,
+            resources=resources,
+        )
+
+    remaining = await _collect(
+        semantic_storage.get_feature_set(filter_expr=filter_expr)
+    )
+    assert {f.value for f in remaining} == {"value a", "value b"}
+
+
+@pytest.mark.asyncio
 async def test_consolidation_rejects_llm_tag_rename(
     ingestion_service: IngestionService,
     semantic_storage: SemanticStorage,
