@@ -5,9 +5,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import openai
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
-from memmachine_server.common.data_types import ExternalServiceAPIError
+from memmachine_server.common.data_types import (
+    ContextLengthExceededError,
+    ExternalServiceAPIError,
+)
 from memmachine_server.common.language_model.openai_responses_language_model import (
     OpenAIResponsesLanguageModel,
     OpenAIResponsesLanguageModelParams,
@@ -408,6 +411,66 @@ async def test_generate_response_runtime_exception_mapping(
     lm = OpenAIResponsesLanguageModel(minimal_config)
     with pytest.raises(ExternalServiceAPIError):
         await lm.generate_response()
+
+
+class _ParsedSample(BaseModel):
+    answer: str
+
+
+@pytest.mark.asyncio
+async def test_generate_response_preserves_error_message_and_classifies_context_length(
+    mock_async_openai,
+    minimal_config,
+):
+    mock_client = mock_async_openai.return_value
+    mock_client.responses.create.side_effect = openai.BadRequestError(
+        "This model's maximum context length is 128000 tokens.",
+        response=MagicMock(),
+        body=None,
+    )
+
+    lm = OpenAIResponsesLanguageModel(minimal_config)
+    with pytest.raises(ContextLengthExceededError, match="context length"):
+        await lm.generate_response(user_prompt="too long")
+
+
+@pytest.mark.asyncio
+async def test_generate_parsed_response_preserves_error_message_and_classifies_context_length(
+    mock_async_openai,
+    minimal_config,
+):
+    mock_client = mock_async_openai.return_value
+    mock_client.with_options.return_value.responses.parse = AsyncMock(
+        side_effect=openai.BadRequestError(
+            "Your input exceeds the context window of this model.",
+            response=MagicMock(),
+            body={"code": "context_length_exceeded"},
+        )
+    )
+
+    lm = OpenAIResponsesLanguageModel(minimal_config)
+    with pytest.raises(ContextLengthExceededError, match="context window"):
+        await lm.generate_parsed_response(_ParsedSample, user_prompt="too long")
+
+
+@pytest.mark.asyncio
+async def test_generate_parsed_response_non_context_bad_request_is_not_context_length(
+    mock_async_openai,
+    minimal_config,
+):
+    mock_client = mock_async_openai.return_value
+    mock_client.with_options.return_value.responses.parse = AsyncMock(
+        side_effect=openai.BadRequestError(
+            "Invalid schema",
+            response=MagicMock(),
+            body=None,
+        )
+    )
+
+    lm = OpenAIResponsesLanguageModel(minimal_config)
+    with pytest.raises(ExternalServiceAPIError, match="Invalid schema") as exc_info:
+        await lm.generate_parsed_response(_ParsedSample, user_prompt="hi")
+    assert not isinstance(exc_info.value, ContextLengthExceededError)
 
 
 @pytest.mark.asyncio

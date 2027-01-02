@@ -45,3 +45,7 @@ class SimilarityMetric(Enum):
 
 class ExternalServiceAPIError(Exception):
     """Raised when an API error occurs for an external service."""
+
+
+class ContextLengthExceededError(ExternalServiceAPIError):
+    """Raised when an external service rejects an input that exceeds its context length."""

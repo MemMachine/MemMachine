@@ -10,10 +10,14 @@ from uuid import uuid4
 import json_repair
 from pydantic import BaseModel, Field, InstanceOf, TypeAdapter
 
-from memmachine_server.common.data_types import ExternalServiceAPIError
+from memmachine_server.common.data_types import (
+    ContextLengthExceededError,
+    ExternalServiceAPIError,
+)
 from memmachine_server.common.metrics_factory import MetricsFactory, OperationTracker
 from memmachine_server.common.optional_dependencies import requires_extra
 
+from .context_length import is_bedrock_context_length_error
 from .language_model import LanguageModel
 
 T = TypeVar("T")
@@ -228,6 +232,7 @@ class AmazonBedrockLanguageModel(LanguageModel):
         """Generate a structured response parsed into the given Pydantic model."""
         with requires_extra("bedrock", "Amazon Bedrock language model"):
             import instructor
+            from instructor.core.exceptions import InstructorRetryException
 
         async with self._tracker("generate_parsed_response"):
             from_bedrock: Callable[..., Any] | None = getattr(
@@ -268,10 +273,11 @@ class AmazonBedrockLanguageModel(LanguageModel):
                 ) = await client.chat.completions.create_with_completion(
                     **converse_kwargs
                 )
-            except instructor.core.exceptions.InstructorRetryException as exc:
-                parsed = self._try_parse_bedrock_completion(
-                    completion=getattr(exc, "last_completion", None),
+            except Exception as exc:
+                parsed = self._recover_parsed_response_error(
+                    exc=exc,
                     output_format=output_format,
+                    retry_exception_type=InstructorRetryException,
                 )
                 if parsed is not None:
                     return parsed
@@ -377,6 +383,12 @@ class AmazonBedrockLanguageModel(LanguageModel):
                     )
                     break
                 except Exception as e:
+                    self._raise_if_context_length_error(
+                        e,
+                        call_uuid=generate_response_call_uuid,
+                        attempt=attempt,
+                    )
+
                     # Exception may be retried.
                     if attempt >= max_attempts:
                         error_message = (
@@ -384,7 +396,7 @@ class AmazonBedrockLanguageModel(LanguageModel):
                             "Giving up generating response "
                             f"after failed attempt {attempt} "
                             f"due to assumed retryable {type(e).__name__}: "
-                            f"max attempts {max_attempts} reached"
+                            f"max attempts {max_attempts} reached: {e}"
                         )
                         logger.exception(error_message)
                         raise ExternalServiceAPIError(error_message) from e
@@ -450,6 +462,47 @@ class AmazonBedrockLanguageModel(LanguageModel):
                 input_tokens,
                 output_tokens,
             )
+
+    @classmethod
+    def _recover_parsed_response_error(
+        cls,
+        exc: Exception,
+        output_format: type[T],
+        retry_exception_type: type[Exception],
+    ) -> T | None:
+        if isinstance(exc, retry_exception_type):
+            parsed = cls._try_parse_bedrock_completion(
+                completion=getattr(exc, "last_completion", None),
+                output_format=output_format,
+            )
+            if parsed is not None:
+                return parsed
+        cls._raise_if_context_length_error(exc)
+        return None
+
+    @staticmethod
+    def _raise_if_context_length_error(
+        exc: Exception,
+        *,
+        call_uuid: object | None = None,
+        attempt: int | None = None,
+    ) -> None:
+        if not is_bedrock_context_length_error(exc):
+            return
+        if call_uuid is not None and attempt is not None:
+            error_message = (
+                f"[call uuid: {call_uuid}] "
+                "Giving up generating response "
+                f"after failed attempt {attempt} "
+                f"due to non-retryable {type(exc).__name__}: {exc}"
+            )
+        else:
+            error_message = (
+                "Giving up generating parsed response "
+                f"due to non-retryable {type(exc).__name__}: {exc}"
+            )
+        logger.error(error_message, exc_info=exc)
+        raise ContextLengthExceededError(error_message) from exc
 
     @staticmethod
     def _object_output_content_blocks(

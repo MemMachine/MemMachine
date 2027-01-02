@@ -13,7 +13,10 @@ from openai.types.chat.chat_completion_message_function_tool_call import (
 )
 from pydantic import BaseModel, ValidationError
 
-from memmachine_server.common.data_types import ExternalServiceAPIError
+from memmachine_server.common.data_types import (
+    ContextLengthExceededError,
+    ExternalServiceAPIError,
+)
 from memmachine_server.common.language_model.openai_chat_completions_language_model import (
     OpenAIChatCompletionsLanguageModel,
     OpenAIChatCompletionsLanguageModelParams,
@@ -832,8 +835,88 @@ async def test_generate_response_preserves_original_error_message(
     )
 
     lm = OpenAIChatCompletionsLanguageModel(minimal_config)
-    with pytest.raises(ExternalServiceAPIError, match="context length"):
+    with pytest.raises(ContextLengthExceededError, match="context length"):
         await lm.generate_response()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("message", "body"),
+    [
+        pytest.param(
+            "Error code: 400 - {'error': {'message': \"You passed 202753 input tokens and requested 0 output tokens. However, the model's context length is only 202752 tokens, resulting in a maximum input length of 202752 tokens. Please reduce the length of the input prompt.\", 'code': 400}}",
+            {"code": 400, "type": "BadRequestError"},
+            id="vllm-int-code-400",
+        ),
+        pytest.param(
+            "Input rejected",
+            {"code": "context_length_exceeded"},
+            id="openai-error-code",
+        ),
+        pytest.param(
+            "request (10000 tokens) exceeds the available context size (8192 tokens)",
+            None,
+            id="llamacpp-context-size",
+        ),
+    ],
+)
+async def test_generate_parsed_response_raises_context_length_exceeded_error(
+    mock_async_openai,
+    minimal_config,
+    message,
+    body,
+):
+    mock_client = mock_async_openai.return_value
+    mock_client.chat.completions.create.side_effect = openai.BadRequestError(
+        message,
+        response=MagicMock(),
+        body=body,
+    )
+
+    lm = OpenAIChatCompletionsLanguageModel(minimal_config)
+    with pytest.raises(ContextLengthExceededError):
+        await lm.generate_parsed_response(ParsedResponse, user_prompt="long input")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "exception",
+    [
+        pytest.param(
+            openai.BadRequestError("Invalid model", response=MagicMock(), body=None),
+            id="non-context-bad-request",
+        ),
+        pytest.param(
+            openai.BadRequestError("", response=MagicMock(), body=None),
+            id="empty-bad-request",
+        ),
+        pytest.param(
+            openai.RateLimitError(
+                "Rate limit reached on tokens per min (TPM)",
+                response=httpx.Response(
+                    429,
+                    request=httpx.Request(
+                        "POST", "https://api.openai.com/v1/chat/completions"
+                    ),
+                ),
+                body=None,
+            ),
+            id="rate-limit-429",
+        ),
+    ],
+)
+async def test_non_context_errors_do_not_raise_context_length_exceeded_error(
+    mock_async_openai,
+    minimal_config,
+    exception,
+):
+    mock_client = mock_async_openai.return_value
+    mock_client.chat.completions.create.side_effect = exception
+
+    lm = OpenAIChatCompletionsLanguageModel(minimal_config)
+    with pytest.raises(ExternalServiceAPIError) as exc_info:
+        await lm.generate_parsed_response(ParsedResponse, user_prompt="hi")
+    assert not isinstance(exc_info.value, ContextLengthExceededError)
 
 
 @pytest.mark.asyncio

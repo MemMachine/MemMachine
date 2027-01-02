@@ -146,13 +146,13 @@ class AmazonBedrockReranker(Reranker):
                         error_message = (
                             f"[call uuid: {score_call_uuid}] "
                             "Failed to score candidates "
-                            f"due to {type(e).__name__}"
+                            f"due to {type(e).__name__}: {e}"
                         )
                     else:
                         error_message = (
                             f"[call uuid: {score_call_uuid}] "
                             "Failed to retrieve next batch of scoring results "
-                            f"due to {type(e).__name__}"
+                            f"due to {type(e).__name__}: {e}"
                         )
                     logger.exception(error_message)
                     raise ExternalServiceAPIError(error_message) from e

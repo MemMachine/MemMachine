@@ -1,14 +1,19 @@
 """Tests for the ingestion service using the in-memory semantic storage."""
 
+import sys
+import types
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
 
+import httpx
 import numpy as np
+import openai
 import pytest
 import pytest_asyncio
+from pydantic import TypeAdapter, ValidationError
 
 from memmachine_server.common.data_types import ExternalServiceAPIError
 from memmachine_server.common.episode_store import (
@@ -17,6 +22,23 @@ from memmachine_server.common.episode_store import (
     EpisodeStorage,
 )
 from memmachine_server.common.filter.filter_parser import parse_filter
+from memmachine_server.common.language_model import LanguageModel
+from memmachine_server.common.language_model.amazon_bedrock_language_model import (
+    AmazonBedrockLanguageModel,
+    AmazonBedrockLanguageModelParams,
+)
+from memmachine_server.common.language_model.litellm_language_model import (
+    LiteLLMLanguageModel,
+    LiteLLMLanguageModelParams,
+)
+from memmachine_server.common.language_model.openai_chat_completions_language_model import (
+    OpenAIChatCompletionsLanguageModel,
+    OpenAIChatCompletionsLanguageModelParams,
+)
+from memmachine_server.common.language_model.openai_responses_language_model import (
+    OpenAIResponsesLanguageModel,
+    OpenAIResponsesLanguageModelParams,
+)
 from memmachine_server.semantic_memory.semantic_ingestion import IngestionService
 from memmachine_server.semantic_memory.semantic_llm import (
     LLMReducedFeature,
@@ -368,6 +390,661 @@ async def test_process_single_set_marks_context_length_errors_as_ingested(
             is_ingested=True,
         )
     ) == [message_id]
+
+
+def _make_openai_bad_request(
+    message: str,
+    *,
+    code: str | int | None = None,
+    url: str = "http://localhost:8000/v1/chat/completions",
+) -> openai.BadRequestError:
+    request = httpx.Request("POST", url)
+    error_body: dict[str, object] = {
+        "message": message,
+        "type": "BadRequestError",
+        "param": "input_tokens",
+        "code": code,
+    }
+    response = httpx.Response(400, json={"error": error_body}, request=request)
+    return openai.BadRequestError(
+        message=f"Error code: 400 - {{'error': {error_body!r}}}",
+        response=response,
+        body=error_body,
+    )
+
+
+def _make_ingestion_service_for_model(
+    semantic_storage: SemanticStorage,
+    episode_storage: EpisodeStorage,
+    embedder_double: MockEmbedder,
+    semantic_category: SemanticCategory,
+    language_model: LanguageModel,
+    *,
+    debug_fail_loudly: bool = False,
+) -> IngestionService:
+    resources = Resources(
+        embedder=embedder_double,
+        language_model=language_model,
+        semantic_categories=[semantic_category],
+    )
+    retriever = MockResourceRetriever(resources)
+    return IngestionService(
+        IngestionService.Params(
+            semantic_storage=semantic_storage,
+            history_store=episode_storage,
+            is_episode_live=every_episode_is_live,
+            resource_retriever=retriever.get_resources,
+            consolidated_threshold=2,
+            debug_fail_loudly=debug_fail_loudly,
+        )
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error_message", "error_code"),
+    [
+        pytest.param(
+            (
+                "You passed 202753 input tokens and requested 0 output tokens. "
+                "However, the model's context length is only 202752 tokens, "
+                "resulting in a maximum input length of 202752 tokens. "
+                "Please reduce the length of the input prompt. "
+                "(parameter=input_tokens, value=202753)"
+            ),
+            400,
+            id="vllm-integer-code-400",
+        ),
+        pytest.param(
+            "This model's maximum context length is 8192 tokens. However, your messages resulted in 9000 tokens.",
+            None,
+            id="openai-compat-maximum-context-length",
+        ),
+        pytest.param(
+            "request (10000 tokens) exceeds the available context size (8192 tokens)",
+            400,
+            id="llamacpp-context-size",
+        ),
+    ],
+)
+async def test_process_single_set_marks_openai_chat_completions_context_length_errors_as_ingested(
+    semantic_storage: SemanticStorage,
+    episode_storage: EpisodeStorage,
+    embedder_double: MockEmbedder,
+    semantic_category: SemanticCategory,
+    error_message: str,
+    error_code: str | int | None,
+):
+    mock_client = MagicMock(spec=openai.AsyncOpenAI)
+    mock_client.chat.completions.create = AsyncMock(
+        side_effect=_make_openai_bad_request(error_message, code=error_code)
+    )
+    model = OpenAIChatCompletionsLanguageModel(
+        OpenAIChatCompletionsLanguageModelParams(
+            client=mock_client,
+            model="local-model",
+        )
+    )
+    service = _make_ingestion_service_for_model(
+        semantic_storage,
+        episode_storage,
+        embedder_double,
+        semantic_category,
+        model,
+    )
+
+    message_id = await add_history(episode_storage, content="oversized message")
+    await semantic_storage.add_history_to_set(
+        set_id="user-vllm-overflow",
+        history_id=message_id,
+    )
+
+    await service._process_single_set("user-vllm-overflow")
+
+    assert (
+        await _collect(
+            semantic_storage.get_history_messages(
+                set_ids=["user-vllm-overflow"],
+                is_ingested=False,
+            )
+        )
+        == []
+    )
+    assert await _collect(
+        semantic_storage.get_history_messages(
+            set_ids=["user-vllm-overflow"],
+            is_ingested=True,
+        )
+    ) == [message_id]
+
+
+@pytest.mark.asyncio
+async def test_process_single_set_marks_openai_responses_context_length_errors_as_ingested(
+    semantic_storage: SemanticStorage,
+    episode_storage: EpisodeStorage,
+    embedder_double: MockEmbedder,
+    semantic_category: SemanticCategory,
+):
+    mock_client = MagicMock(spec=openai.AsyncOpenAI)
+    mock_client.with_options.return_value.responses.parse = AsyncMock(
+        side_effect=_make_openai_bad_request(
+            "This model's maximum context length is 8192 tokens.",
+            code=None,
+            url="https://api.openai.com/v1/responses",
+        )
+    )
+    model = OpenAIResponsesLanguageModel(
+        OpenAIResponsesLanguageModelParams(
+            client=mock_client,
+            model="gpt-6-luna",
+        )
+    )
+    service = _make_ingestion_service_for_model(
+        semantic_storage,
+        episode_storage,
+        embedder_double,
+        semantic_category,
+        model,
+    )
+
+    message_id = await add_history(episode_storage, content="oversized message")
+    await semantic_storage.add_history_to_set(
+        set_id="user-responses-overflow",
+        history_id=message_id,
+    )
+
+    await service._process_single_set("user-responses-overflow")
+
+    assert (
+        await _collect(
+            semantic_storage.get_history_messages(
+                set_ids=["user-responses-overflow"],
+                is_ingested=False,
+            )
+        )
+        == []
+    )
+    assert await _collect(
+        semantic_storage.get_history_messages(
+            set_ids=["user-responses-overflow"],
+            is_ingested=True,
+        )
+    ) == [message_id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bedrock_message",
+    [
+        pytest.param(
+            "Input is too long for requested model.",
+            id="bedrock-input-too-long",
+        ),
+        pytest.param(
+            "The model returned the following errors: prompt is too long: 210000 tokens > 200000 maximum",
+            id="bedrock-claude-prompt-too-long",
+        ),
+    ],
+)
+async def test_process_single_set_marks_bedrock_context_length_errors_as_ingested(
+    semantic_storage: SemanticStorage,
+    episode_storage: EpisodeStorage,
+    embedder_double: MockEmbedder,
+    semantic_category: SemanticCategory,
+    bedrock_message: str,
+):
+    boto3 = pytest.importorskip("boto3")
+    botocore_exceptions = pytest.importorskip("botocore.exceptions")
+    pytest.importorskip("instructor")
+
+    bedrock_client = boto3.client(
+        "bedrock-runtime",
+        region_name="us-east-1",
+        aws_access_key_id="test",
+        aws_secret_access_key="test",
+    )
+    client_error = botocore_exceptions.ClientError(
+        {"Error": {"Code": "ValidationException", "Message": bedrock_message}},
+        "Converse",
+    )
+    model = AmazonBedrockLanguageModel(
+        AmazonBedrockLanguageModelParams(
+            client=bedrock_client,
+            model_id="anthropic.claude-3-5-sonnet-20241022-v2:0",
+        )
+    )
+    service = _make_ingestion_service_for_model(
+        semantic_storage,
+        episode_storage,
+        embedder_double,
+        semantic_category,
+        model,
+    )
+
+    message_id = await add_history(episode_storage, content="oversized message")
+    await semantic_storage.add_history_to_set(
+        set_id="user-bedrock-overflow",
+        history_id=message_id,
+    )
+
+    with patch.object(bedrock_client, "converse", side_effect=client_error):
+        await service._process_single_set("user-bedrock-overflow")
+
+    assert (
+        await _collect(
+            semantic_storage.get_history_messages(
+                set_ids=["user-bedrock-overflow"],
+                is_ingested=False,
+            )
+        )
+        == []
+    )
+    assert await _collect(
+        semantic_storage.get_history_messages(
+            set_ids=["user-bedrock-overflow"],
+            is_ingested=True,
+        )
+    ) == [message_id]
+
+
+@pytest.mark.asyncio
+async def test_process_single_set_marks_litellm_context_window_exceeded_as_ingested(
+    semantic_storage: SemanticStorage,
+    episode_storage: EpisodeStorage,
+    embedder_double: MockEmbedder,
+    semantic_category: SemanticCategory,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    context_error_cls = type("ContextWindowExceededError", (Exception,), {})
+
+    class _FakeLiteLLMModule(types.ModuleType):
+        acompletion: AsyncMock
+
+    fake_litellm = _FakeLiteLLMModule("litellm")
+    fake_litellm.acompletion = AsyncMock(
+        side_effect=context_error_cls(
+            "AnthropicError - prompt is too long: 210000 > 200000"
+        )
+    )
+    monkeypatch.setitem(sys.modules, "litellm", fake_litellm)
+
+    model = LiteLLMLanguageModel(
+        LiteLLMLanguageModelParams(
+            model="anthropic/claude-sonnet-4-6",
+            max_retry_interval_seconds=1,
+        )
+    )
+    service = _make_ingestion_service_for_model(
+        semantic_storage,
+        episode_storage,
+        embedder_double,
+        semantic_category,
+        model,
+    )
+
+    message_id = await add_history(episode_storage, content="oversized message")
+    await semantic_storage.add_history_to_set(
+        set_id="user-litellm-overflow",
+        history_id=message_id,
+    )
+
+    await service._process_single_set("user-litellm-overflow")
+
+    assert (
+        await _collect(
+            semantic_storage.get_history_messages(
+                set_ids=["user-litellm-overflow"],
+                is_ingested=False,
+            )
+        )
+        == []
+    )
+    assert await _collect(
+        semantic_storage.get_history_messages(
+            set_ids=["user-litellm-overflow"],
+            is_ingested=True,
+        )
+    ) == [message_id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "provider_error",
+    [
+        pytest.param(
+            _make_openai_bad_request("Invalid model 'unknown'", code=400),
+            id="non-context-bad-request",
+        ),
+        pytest.param(
+            _make_openai_bad_request("", code=None),
+            id="empty-bad-request",
+        ),
+        pytest.param(
+            openai.RateLimitError(
+                "Rate limit reached on tokens per min (TPM): Limit 1000000",
+                response=httpx.Response(
+                    429,
+                    request=httpx.Request(
+                        "POST", "http://localhost:8000/v1/chat/completions"
+                    ),
+                ),
+                body=None,
+            ),
+            id="rate-limit-429",
+        ),
+        pytest.param(
+            openai.APIConnectionError(
+                message="Connection reset while reading context length metadata",
+                request=httpx.Request(
+                    "POST", "http://localhost:8000/v1/chat/completions"
+                ),
+            ),
+            id="api-connection-error-with-context-phrase",
+        ),
+    ],
+)
+async def test_process_single_set_does_not_mark_non_context_errors_as_ingested(
+    semantic_storage: SemanticStorage,
+    episode_storage: EpisodeStorage,
+    embedder_double: MockEmbedder,
+    semantic_category: SemanticCategory,
+    provider_error: openai.OpenAIError,
+):
+    mock_client = MagicMock(spec=openai.AsyncOpenAI)
+    mock_client.chat.completions.create = AsyncMock(side_effect=provider_error)
+    model = OpenAIChatCompletionsLanguageModel(
+        OpenAIChatCompletionsLanguageModelParams(
+            client=mock_client,
+            model="local-model",
+        )
+    )
+    service = _make_ingestion_service_for_model(
+        semantic_storage,
+        episode_storage,
+        embedder_double,
+        semantic_category,
+        model,
+    )
+
+    message_id = await add_history(episode_storage, content="normal message")
+    await semantic_storage.add_history_to_set(
+        set_id="user-non-context-error",
+        history_id=message_id,
+    )
+
+    await service._process_single_set("user-non-context-error")
+
+    assert await _collect(
+        semantic_storage.get_history_messages(
+            set_ids=["user-non-context-error"],
+            is_ingested=False,
+        )
+    ) == [message_id]
+
+
+@pytest.mark.asyncio
+async def test_process_single_set_does_not_mark_validation_error_mentioning_context_window_as_ingested(
+    ingestion_service: IngestionService,
+    semantic_storage: SemanticStorage,
+    episode_storage: EpisodeStorage,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    message_id = await add_history(
+        episode_storage,
+        content="User asked about context window size",
+    )
+    await semantic_storage.add_history_to_set(
+        set_id="user-validation-context-window",
+        history_id=message_id,
+    )
+
+    async def raise_validation_error(*_args, **_kwargs):
+        TypeAdapter(SemanticCommand).validate_python(
+            {"value": "User asked about context window size"}
+        )
+
+    monkeypatch.setattr(
+        "memmachine_server.semantic_memory.semantic_ingestion.llm_feature_update",
+        raise_validation_error,
+    )
+
+    await ingestion_service._process_single_set("user-validation-context-window")
+
+    assert await _collect(
+        semantic_storage.get_history_messages(
+            set_ids=["user-validation-context-window"],
+            is_ingested=False,
+        )
+    ) == [message_id]
+    assert (
+        await _collect(
+            semantic_storage.get_history_messages(
+                set_ids=["user-validation-context-window"],
+                is_ingested=True,
+            )
+        )
+        == []
+    )
+
+
+@pytest.mark.asyncio
+async def test_try_consolidate_retries_and_raises_validation_error_mentioning_context_window(
+    semantic_storage: SemanticStorage,
+    episode_storage: EpisodeStorage,
+    resource_retriever: MockResourceRetriever,
+    resources: Resources,
+    semantic_prompt: SemanticPrompt,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    service = IngestionService(
+        IngestionService.Params(
+            semantic_storage=semantic_storage,
+            history_store=episode_storage,
+            is_episode_live=every_episode_is_live,
+            resource_retriever=resource_retriever.get_resources,
+            consolidated_threshold=2,
+            debug_fail_loudly=True,
+        )
+    )
+
+    async def raise_validation_error(*_args, **_kwargs):
+        TypeAdapter(SemanticCommand).validate_python(
+            {"value": "User asked about context window size"}
+        )
+
+    llm_mock = AsyncMock(side_effect=raise_validation_error)
+    monkeypatch.setattr(
+        "memmachine_server.semantic_memory.semantic_ingestion.llm_consolidate_features",
+        llm_mock,
+    )
+
+    with pytest.raises(ValidationError):
+        await service._try_consolidate(
+            set_id="user-consolidate-validation-context-window",
+            features=[],
+            model=resources.language_model,
+            consolidation_prompt=semantic_prompt.consolidation_prompt,
+        )
+
+    assert llm_mock.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error_code", "error_message"),
+    [
+        pytest.param(
+            "ValidationException",
+            "Malformed input request: missing field",
+            id="bedrock-non-context-validation",
+        ),
+        pytest.param(
+            "ThrottlingException",
+            "Too many tokens, please wait before trying again.",
+            id="bedrock-throttling",
+        ),
+    ],
+)
+async def test_process_single_set_does_not_mark_non_context_bedrock_errors_as_ingested(
+    semantic_storage: SemanticStorage,
+    episode_storage: EpisodeStorage,
+    embedder_double: MockEmbedder,
+    semantic_category: SemanticCategory,
+    error_code: str,
+    error_message: str,
+):
+    boto3 = pytest.importorskip("boto3")
+    botocore_exceptions = pytest.importorskip("botocore.exceptions")
+    pytest.importorskip("instructor")
+
+    bedrock_client = boto3.client(
+        "bedrock-runtime",
+        region_name="us-east-1",
+        aws_access_key_id="test",
+        aws_secret_access_key="test",
+    )
+    client_error = botocore_exceptions.ClientError(
+        {"Error": {"Code": error_code, "Message": error_message}},
+        "Converse",
+    )
+    model = AmazonBedrockLanguageModel(
+        AmazonBedrockLanguageModelParams(
+            client=bedrock_client,
+            model_id="anthropic.claude-3-5-sonnet-20241022-v2:0",
+        )
+    )
+    service = _make_ingestion_service_for_model(
+        semantic_storage,
+        episode_storage,
+        embedder_double,
+        semantic_category,
+        model,
+    )
+
+    message_id = await add_history(episode_storage, content="normal message")
+    await semantic_storage.add_history_to_set(
+        set_id="user-bedrock-non-context",
+        history_id=message_id,
+    )
+
+    with patch.object(bedrock_client, "converse", side_effect=client_error):
+        await service._process_single_set("user-bedrock-non-context")
+
+    assert await _collect(
+        semantic_storage.get_history_messages(
+            set_ids=["user-bedrock-non-context"],
+            is_ingested=False,
+        )
+    ) == [message_id]
+
+
+@pytest.mark.asyncio
+async def test_deduplicate_features_skips_vllm_and_bedrock_context_length_errors_in_debug_mode(
+    semantic_storage: SemanticStorage,
+    episode_storage: EpisodeStorage,
+    embedder_double: MockEmbedder,
+    semantic_category: SemanticCategory,
+):
+    boto3 = pytest.importorskip("boto3")
+    botocore_exceptions = pytest.importorskip("botocore.exceptions")
+    pytest.importorskip("instructor")
+
+    mock_openai = MagicMock(spec=openai.AsyncOpenAI)
+    mock_openai.chat.completions.create = AsyncMock(
+        side_effect=_make_openai_bad_request(
+            (
+                "You passed 202753 input tokens and requested 0 output tokens. "
+                "However, the model's context length is only 202752 tokens, "
+                "resulting in a maximum input length of 202752 tokens."
+            ),
+            code=400,
+        )
+    )
+    vllm_model = OpenAIChatCompletionsLanguageModel(
+        OpenAIChatCompletionsLanguageModelParams(client=mock_openai, model="vllm-model")
+    )
+    vllm_resources = Resources(
+        embedder=embedder_double,
+        language_model=vllm_model,
+        semantic_categories=[semantic_category],
+    )
+    service = _make_ingestion_service_for_model(
+        semantic_storage,
+        episode_storage,
+        embedder_double,
+        semantic_category,
+        vllm_model,
+        debug_fail_loudly=True,
+    )
+
+    id1 = await semantic_storage.add_feature(
+        set_id="user-consolidate-providers",
+        category_name=semantic_category.name,
+        feature="feat_a",
+        value="value a",
+        tag="ctx_tag",
+        embedding=np.array([1.0, 0.0]),
+    )
+    id2 = await semantic_storage.add_feature(
+        set_id="user-consolidate-providers",
+        category_name=semantic_category.name,
+        feature="feat_b",
+        value="value b",
+        tag="ctx_tag",
+        embedding=np.array([0.0, 1.0]),
+    )
+    filter_str = (
+        f"set_id IN ('user-consolidate-providers') "
+        f"AND category_name IN ('{semantic_category.name}')"
+    )
+    memories = await _collect(
+        semantic_storage.get_feature_set(filter_expr=parse_filter(filter_str))
+    )
+
+    await service._deduplicate_features(
+        set_id="user-consolidate-providers",
+        memories=memories,
+        semantic_category=semantic_category,
+        resources=vllm_resources,
+    )
+    assert await semantic_storage.get_feature(id1) is not None
+    assert await semantic_storage.get_feature(id2) is not None
+
+    bedrock_client = boto3.client(
+        "bedrock-runtime",
+        region_name="us-east-1",
+        aws_access_key_id="test",
+        aws_secret_access_key="test",
+    )
+    bedrock_model = AmazonBedrockLanguageModel(
+        AmazonBedrockLanguageModelParams(
+            client=bedrock_client,
+            model_id="anthropic.claude-3-5-sonnet-20241022-v2:0",
+        )
+    )
+    bedrock_resources = Resources(
+        embedder=embedder_double,
+        language_model=bedrock_model,
+        semantic_categories=[semantic_category],
+    )
+    client_error = botocore_exceptions.ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "Input is too long for requested model.",
+            }
+        },
+        "Converse",
+    )
+    with patch.object(bedrock_client, "converse", side_effect=client_error):
+        await service._deduplicate_features(
+            set_id="user-consolidate-providers",
+            memories=memories,
+            semantic_category=semantic_category,
+            resources=bedrock_resources,
+        )
+    assert await semantic_storage.get_feature(id1) is not None
+    assert await semantic_storage.get_feature(id2) is not None
 
 
 @pytest.mark.asyncio

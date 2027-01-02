@@ -20,10 +20,10 @@ from typing import Any
 from openai.types.chat import ChatCompletion
 from pydantic import BaseModel, Field, InstanceOf
 
-from memmachine_server.common.data_types import ExternalServiceAPIError
 from memmachine_server.common.metrics_factory import MetricsFactory, OperationTracker
 from memmachine_server.common.optional_dependencies import requires_extra
 
+from .context_length import litellm_api_error
 from .openai_chat_completions_language_model import (
     OpenAIChatCompletionsLanguageModel,
 )
@@ -187,7 +187,7 @@ class LiteLLMLanguageModel(OpenAIChatCompletionsLanguageModel):
                         f"due to {type(e).__name__}: {e}"
                     )
                     logger.exception(error_message)
-                    raise ExternalServiceAPIError(error_message) from e
+                    raise litellm_api_error(error_message, e) from e
 
                 logger.info(
                     "[call uuid: %s] "

@@ -20,7 +20,10 @@ _fake_litellm.acompletion = AsyncMock()
 _original_litellm = sys.modules.get("litellm")
 sys.modules["litellm"] = _fake_litellm
 
-from memmachine_server.common.data_types import ExternalServiceAPIError  # noqa: E402
+from memmachine_server.common.data_types import (  # noqa: E402
+    ContextLengthExceededError,
+    ExternalServiceAPIError,
+)
 from memmachine_server.common.language_model.litellm_language_model import (  # noqa: E402
     LiteLLMLanguageModel,
     LiteLLMLanguageModelParams,
@@ -340,3 +343,57 @@ async def test_request_chat_completion_raises_import_error_when_litellm_absent(
             max_attempts=1,
             generate_response_call_uuid="uuid",
         )
+
+
+@pytest.mark.asyncio
+async def test_context_window_exceeded_error_raises_context_length_exceeded(
+    model_params: LiteLLMLanguageModelParams,
+) -> None:
+    context_error_cls = type("ContextWindowExceededError", (Exception,), {})
+    lm = LiteLLMLanguageModel(model_params)
+    with (
+        patch(
+            "litellm.acompletion",
+            new_callable=AsyncMock,
+            side_effect=context_error_cls("prompt is too long: 210000 > 200000"),
+        ),
+        pytest.raises(ContextLengthExceededError),
+    ):
+        await lm.generate_response(user_prompt="too long")
+
+
+@pytest.mark.asyncio
+async def test_bad_request_with_vllm_context_length_raises_context_length_exceeded(
+    model_params: LiteLLMLanguageModelParams,
+) -> None:
+    bad_request_cls = type("BadRequestError", (Exception,), {})
+    lm = LiteLLMLanguageModel(model_params)
+    with (
+        patch(
+            "litellm.acompletion",
+            new_callable=AsyncMock,
+            side_effect=bad_request_cls(
+                "However, the model's context length is only 202752 tokens"
+            ),
+        ),
+        pytest.raises(ContextLengthExceededError),
+    ):
+        await lm.generate_response(user_prompt="too long")
+
+
+@pytest.mark.asyncio
+async def test_non_context_bad_request_raises_plain_external_service_error(
+    model_params: LiteLLMLanguageModelParams,
+) -> None:
+    bad_request_cls = type("BadRequestError", (Exception,), {})
+    lm = LiteLLMLanguageModel(model_params)
+    with (
+        patch(
+            "litellm.acompletion",
+            new_callable=AsyncMock,
+            side_effect=bad_request_cls("invalid parameter"),
+        ),
+        pytest.raises(ExternalServiceAPIError) as exc_info,
+    ):
+        await lm.generate_response(user_prompt="hi")
+    assert not isinstance(exc_info.value, ContextLengthExceededError)

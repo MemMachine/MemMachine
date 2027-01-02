@@ -40,6 +40,8 @@ class LanguageModel(ABC):
                 The parsed response conforming to the specified output_format.
 
         Raises:
+            ContextLengthExceededError:
+                The prompt exceeds the language model's context length.
             ExternalServiceAPIError:
                 Errors from the underlying language model API.
             ValueError:
@@ -87,6 +89,8 @@ class LanguageModel(ABC):
                 and tool call outputs (if any).
 
         Raises:
+            ContextLengthExceededError:
+                The prompt exceeds the language model's context length.
             ExternalServiceAPIError:
                 Errors from the underlying embedding API.
             ValueError:
@@ -134,6 +138,8 @@ class LanguageModel(ABC):
                 LLM input token, and LLM output token.
 
         Raises:
+            ContextLengthExceededError:
+                The prompt exceeds the language model's context length.
             ExternalServiceAPIError:
                 Errors from the underlying embedding API.
             ValueError:
