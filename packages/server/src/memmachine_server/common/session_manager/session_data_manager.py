@@ -10,7 +10,7 @@ from memmachine_server.common.data_types import PropertyValue
 
 
 class SessionDataManager(ABC):
-    """Interface for managing session data and short-term memory."""
+    """Interface for managing session data."""
 
     @abstractmethod
     async def close(self) -> None:
@@ -100,28 +100,11 @@ class SessionDataManager(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    async def save_short_term_memory(
-        self,
-        session_key: str,
-        summary: str,
-        last_seq: int,
-        episode_num: int,
-    ) -> None:
-        """Save or update short-term memory data for a session."""
-        raise NotImplementedError
-
-    @abstractmethod
-    async def get_short_term_memory(self, session_key: str) -> tuple[str, int, int]:
-        """Retrieve short-term memory data for a session."""
-        raise NotImplementedError
-
-    @abstractmethod
     async def update_session_episodic_config(
         self,
         session_key: str,
         enabled: bool | None = None,
         long_term_memory_enabled: bool | None = None,
-        short_term_memory_enabled: bool | None = None,
     ) -> None:
         """
         Update episodic memory configuration flags for a session.
@@ -132,7 +115,6 @@ class SessionDataManager(ABC):
             session_key: The session key to update.
             enabled: Whether episodic memory is enabled overall.
             long_term_memory_enabled: Whether long-term memory is enabled.
-            short_term_memory_enabled: Whether short-term memory is enabled.
 
         Raises:
             SessionNotFoundError: If the session does not exist.

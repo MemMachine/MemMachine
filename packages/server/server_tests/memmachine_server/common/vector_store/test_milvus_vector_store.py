@@ -56,6 +56,9 @@ from memmachine_server.common.vector_store.milvus_vector_store import (
 from server_tests.memmachine_server.common.vector_store.declared_schema_contract import (
     DeclaredSchemaContract,
 )
+from server_tests.memmachine_server.common.vector_store.upsert_contract import (
+    UpsertContract,
+)
 
 VECTOR_STORE_NAME = "test_vector_store"
 VECTOR_DIM = 3
@@ -749,6 +752,12 @@ class TestUpsertAndQuery:
         stored = (await _stored(partition, [record.uuid]))[record.uuid]
         assert list(stored["vector"]) == old_vector
         assert stored["_p_name"] == "old"
+
+
+class TestUpsertContract(UpsertContract):
+    """The contract of `upsert`, against this store."""
+
+    settle = staticmethod(_settle)
 
 
 class TestDeclaredSchema(DeclaredSchemaContract):

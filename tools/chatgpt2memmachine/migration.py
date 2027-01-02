@@ -33,7 +33,6 @@ class MigrationHack:
         run_id: str | None = None,
         retry_failed: bool = False,
         resume: bool = False,
-        disable_stm_summary: bool = False,
     ):
         self.base_url = base_url
         self.verbose = verbose
@@ -109,7 +108,6 @@ class MigrationHack:
         if self.resume:
             self.stats["resume"] = True
             self.stats["resume_run_id"] = run_id
-        self.disable_stm_summary = disable_stm_summary
 
     def _load_previous_run_ids(self):
         """Load message IDs from success and error files of a previous run.
@@ -621,25 +619,8 @@ class MigrationHack:
 
     def migrate(self):
         """Load conversations and add them to MemMachine"""
-        # Disable short-term memory summarization if requested
-        if self.disable_stm_summary:
-            org = self.org_id or "universal"
-            proj = self.project_id or "universal"
-            self.rest_client.ensure_project(org, proj)
-            print("Disabling short-term memory summarization...")
-            self.rest_client.configure_short_term_memory(org, proj, enabled=False)
-            print("Short-term memory summarization disabled.")
-
         self.load_and_extract()
         self.add_memories()
-
-        # Re-enable short-term memory summarization after import
-        if self.disable_stm_summary:
-            print("Re-enabling short-term memory summarization...")
-            org = self.org_id or "universal"
-            proj = self.project_id or "universal"
-            self.rest_client.configure_short_term_memory(org, proj, enabled=True)
-            print("Short-term memory summarization re-enabled.")
 
 
 def get_args():
@@ -784,19 +765,6 @@ Examples:
         action="store_true",
         help="Skip messages that succeeded in a previous run. Requires --run-id to specify the previous run.",
     )
-    mode_group.add_argument(
-        "--disable-stm-summary",
-        action="store_true",
-        dest="disable_stm_summary",
-        default=True,
-        help="Disable short-term memory summarization during import to reduce LLM costs (default: enabled).",
-    )
-    mode_group.add_argument(
-        "--enable-stm-summary",
-        action="store_false",
-        dest="disable_stm_summary",
-        help="Keep short-term memory summarization enabled during import.",
-    )
 
     args = parser.parse_args()
 
@@ -863,7 +831,6 @@ if __name__ == "__main__":
         run_id=args.run_id,
         retry_failed=args.retry_failed,
         resume=args.resume,
-        disable_stm_summary=args.disable_stm_summary,
     )
 
     # Currently we always migrate full conversations without summarization

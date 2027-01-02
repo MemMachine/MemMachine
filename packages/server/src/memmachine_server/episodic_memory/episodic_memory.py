@@ -2,45 +2,36 @@
 Defines the core memory instance for a specific conversational context.
 
 This module provides the `EpisodicMemory` class, which acts as the primary
-orchestrator for an individual memory session. It integrates short-term
-(session) and long-term (declarative) memory stores to provide a unified
-interface for adding and retrieving conversational data.
+orchestrator for an individual memory session. It wraps long-term episodic
+memory storage to provide a unified interface for adding, deleting, and
+retrieving conversational episodes.
 
 Key responsibilities include:
 - Managing the lifecycle of the memory instance through reference counting.
-- Adding new conversational `Episode` objects to both session and declarative
-  memory.
-- Retrieving relevant context for a query by searching both memory types.
-- Interacting with a language model for memory-related tasks.
+- Adding new conversational `Episode` objects to long-term memory.
+- Retrieving relevant context for a query from long-term memory.
 - Each instance is managed by the `EpisodicMemoryManager`.
 """
 
-import asyncio
-import datetime
 import logging
 import time
-from collections.abc import Coroutine, Iterable
-from enum import StrEnum
-from typing import cast, get_args
+from collections.abc import Iterable
+from typing import get_args
 from uuid import UUID
 
-from pydantic import BaseModel, Field, InstanceOf, model_validator
+from pydantic import BaseModel, Field, InstanceOf
 
 from memmachine_server.common.data_types import PropertyValue
 from memmachine_server.common.episode_store import (
     Episode,
     EpisodeResponse,
 )
-from memmachine_server.common.episode_store.episode_model import episodes_to_string
 from memmachine_server.common.filter.filter_parser import (
     FilterExpr,
 )
 from memmachine_server.common.metrics_factory import MetricsFactory
 from memmachine_server.episodic_memory.long_term_memory.long_term_memory import (
     LongTermMemory,
-)
-from memmachine_server.episodic_memory.short_term_memory.short_term_memory import (
-    ShortTermMemory,
 )
 
 logger = logging.getLogger(__name__)
@@ -53,8 +44,7 @@ class EpisodicMemoryParams(BaseModel):
     Attributes:
         session_key (str): The unique identifier for the session.
         metrics_factory (MetricsFactory): The metrics factory.
-        long_term_memory (LongTermMemory): The long-term memory.
-        short_term_memory (ShortTermMemory): The short-term memory.
+        long_term_memory (LongTermMemory | None): The long-term memory.
         enabled (bool): Whether the episodic memory is enabled.
 
     """
@@ -72,36 +62,21 @@ class EpisodicMemoryParams(BaseModel):
         default=None,
         description="The long-term memory",
     )
-    short_term_memory: InstanceOf[ShortTermMemory] | None = Field(
-        default=None,
-        description="The short-term memory",
-    )
     enabled: bool = Field(
         default=True,
         description="Whether the episodic memory is enabled",
     )
-
-    @model_validator(mode="after")
-    def validate_memory_params(self) -> "EpisodicMemoryParams":
-        if not self.enabled:
-            return self
-        if self.short_term_memory is None and self.long_term_memory is None:
-            raise ValueError(
-                "At least one of short_term_memory or long_term_memory must be provided.",
-            )
-        return self
 
 
 class EpisodicMemory:
     """
     Represents a single, isolated memory instance for a specific session.
 
-    This class orchestrates the interaction between short-term (session)
-    memory and long-term (declarative) memory. It manages the lifecycle of
-    the memory, handles adding new information (episodes), and provides
-    methods to retrieve contextual information for queries.
+    This class orchestrates access to long-term episodic memory. It manages
+    the lifecycle of the memory, handles adding and deleting episodes, and
+    provides methods to retrieve contextual information for queries.
 
-    Each instance is tied to a unique session key
+    Each instance is tied to a unique session key.
     """
 
     def __init__(
@@ -109,7 +84,7 @@ class EpisodicMemory:
         params: EpisodicMemoryParams,
     ) -> None:
         """
-        Initialize a EpisodicMemory instance.
+        Initialize an EpisodicMemory instance.
 
         Args:
             params (EpisodicMemoryParams): Parameters for the EpisodicMemory.
@@ -118,15 +93,11 @@ class EpisodicMemory:
         self._closed = False
 
         self._session_key = params.session_key
-
-        self._short_term_memory: ShortTermMemory | None = params.short_term_memory
         self._long_term_memory: LongTermMemory | None = params.long_term_memory
 
         self._enabled = params.enabled
         if not self._enabled:
             return
-        if self._short_term_memory is None and self._long_term_memory is None:
-            raise ValueError("No memory is configured")
 
         metrics_manager = params.metrics_factory
         # Initialize metrics
@@ -148,30 +119,6 @@ class EpisodicMemory:
         )
 
     @property
-    def short_term_memory(self) -> ShortTermMemory | None:
-        """
-        Get the short-term memory of the episodic memory instance.
-
-        Returns:
-            The short-term memory of the episodic memory instance.
-
-        """
-        return self._short_term_memory
-
-    @short_term_memory.setter
-    def short_term_memory(self, value: ShortTermMemory | None) -> None:
-        """
-        Set the short-term memory of the episodic memory instance.
-
-        This makes the short term memory can be injected.
-
-        Args:
-            value: The new short-term memory of the episodic memory instance.
-
-        """
-        self._short_term_memory = value
-
-    @property
     def long_term_memory(self) -> LongTermMemory | None:
         """
         Get the long-term memory of the episodic memory instance.
@@ -187,7 +134,7 @@ class EpisodicMemory:
         """
         Set the long-term memory of the episodic memory instance.
 
-        This makes the long term memory can be injected.
+        This allows the long-term memory to be injected.
 
         Args:
             value: The new long-term memory of the episodic memory instance.
@@ -208,7 +155,7 @@ class EpisodicMemory:
 
     async def add_memory_episodes(self, episodes: list[Episode]) -> None:
         """
-        Add a new memory episode to both session and declarative memory.
+        Add new memory episodes to long-term memory.
 
         Args:
             episodes: Episode instances to ingest.
@@ -228,32 +175,16 @@ class EpisodicMemory:
                     if isinstance(value, get_args(PropertyValue)):
                         episode.filterable_metadata[key] = value
 
-        # Add the episode to both memory stores concurrently
-        tasks: list[Coroutine] = []
-        if self._short_term_memory:
-            tasks.append(self._short_term_memory.add_episodes(episodes))
         if self._long_term_memory:
-            tasks.append(self._long_term_memory.add_episodes(episodes))
-        await asyncio.gather(
-            *tasks,
-        )
+            await self._long_term_memory.add_episodes(episodes)
         end_time = time.monotonic_ns()
         delta = (end_time - start_time) / 1000000
         self._ingestion_latency_summary.observe(delta)
         self._ingestion_counter.increment()
 
     async def close(self) -> None:
-        """
-        Decrement the reference count and close the underlying memory stores.
-
-        When the reference count is zero, it closes the memory stores and
-        notifies the manager to remove this instance from its registry.
-        """
+        """Mark the episodic memory instance as closed."""
         self._closed = True
-        if not self._enabled:
-            return
-        if self._short_term_memory:
-            await self._short_term_memory.close()
 
     async def delete_episodes(self, uids: Iterable[UUID]) -> None:
         """Delete episodes by UID."""
@@ -261,58 +192,18 @@ class EpisodicMemory:
             return
 
         uids = list(uids)
-
-        delete_episodes_coroutines: list[Coroutine] = []
-        if self._short_term_memory:
-            delete_episodes_coroutines.extend(
-                self._short_term_memory.delete_episode(uid) for uid in uids
-            )
         if self._long_term_memory:
-            delete_episodes_coroutines.append(
-                self._long_term_memory.delete_episodes(uids)
-            )
-        await asyncio.gather(*delete_episodes_coroutines)
+            await self._long_term_memory.delete_episodes(uids)
 
     class QueryResponse(BaseModel):
-        """Aggregated search results from both long- and short-term memory."""
-
-        class ShortTermMemoryResponse(BaseModel):
-            """Aggregated search results from short-term memory."""
-
-            episodes: list[EpisodeResponse]
-            episode_summary: list[str]
+        """Search results from episodic memory."""
 
         class LongTermMemoryResponse(BaseModel):
-            """Aggregated search results from long-term memory."""
+            """Search results from long-term memory."""
 
             episodes: list[EpisodeResponse]
 
         long_term_memory: LongTermMemoryResponse
-        short_term_memory: ShortTermMemoryResponse
-
-    class QueryMode(StrEnum):
-        """Controls which memory backends are queried."""
-
-        BOTH = "both"
-        LONG_TERM_ONLY = "long_term_only"
-        SHORT_TERM_ONLY = "short_term_only"
-
-    async def _query_short_term_memory(
-        self,
-        *,
-        query: str,
-        limit: int,
-        property_filter: FilterExpr | None,
-    ) -> tuple[list[Episode], str]:
-        """Query short-term memory or return an empty result if unavailable."""
-        if self._short_term_memory is None:
-            return [], ""
-
-        return await self._short_term_memory.get_short_term_memory_context(
-            query,
-            limit=limit,
-            filters=property_filter,
-        )
 
     async def _query_long_term_memory(
         self,
@@ -343,30 +234,21 @@ class EpisodicMemory:
         expand_context: int = 0,
         score_threshold: float = -float("inf"),
         property_filter: FilterExpr | None = None,
-        mode: QueryMode = QueryMode.BOTH,
     ) -> QueryResponse | None:
         """
-        Retrieve relevant context for a given query from all memory stores.
-
-        It fetches episodes from both short-term (session) and long-term
-        (declarative) memory, deduplicates them, and returns them along with
-        any available summary.
+        Retrieve relevant context for a given query from long-term memory.
 
         Args:
             query: The query string to find context for.
-            limit: The maximum number of episodes to return. The limit is
-                   applied to both short and long term memories. The default
+            limit: The maximum number of episodes to return. The default
                    value is 20.
             expand_context: The number of additional episodes to include
-                            around each matched episode from long term memory.
+                            around each matched episode from long-term memory.
             score_threshold: Minimum score to consider a match.
-            property_filter: Properties to filter declarative memory searches.
-            mode: Which memory backends to query.
+            property_filter: Properties to filter episodic memory searches.
 
         Returns:
-            A tuple containing a list of short term memory Episode objects,
-            a list of long term memory Episode objects, and a
-            list of summary strings.
+            A QueryResponse containing matched episodes, or None when disabled.
 
         """
         if not self._enabled:
@@ -374,72 +256,13 @@ class EpisodicMemory:
         start_time = time.monotonic_ns()
         search_limit = limit if limit is not None else 20
 
-        short_episode: list[Episode] = []
-        short_summary = ""
-        scored_long_episodes: list[tuple[float, Episode]] = []
-
-        if mode is EpisodicMemory.QueryMode.BOTH:
-            if self._short_term_memory is None:
-                scored_long_episodes = await self._query_long_term_memory(
-                    query=query,
-                    limit=search_limit,
-                    expand_context=expand_context,
-                    score_threshold=score_threshold,
-                    property_filter=property_filter,
-                )
-            elif self._long_term_memory is None:
-                short_episode, short_summary = await self._query_short_term_memory(
-                    query=query,
-                    limit=search_limit,
-                    property_filter=property_filter,
-                )
-            else:
-                # Concurrently search both memory stores.
-                session_result, scored_long_episodes = await asyncio.gather(
-                    self._query_short_term_memory(
-                        query=query,
-                        limit=search_limit,
-                        property_filter=property_filter,
-                    ),
-                    self._query_long_term_memory(
-                        query=query,
-                        limit=search_limit,
-                        expand_context=expand_context,
-                        score_threshold=score_threshold,
-                        property_filter=property_filter,
-                    ),
-                )
-                short_episode, short_summary = session_result
-        elif mode is EpisodicMemory.QueryMode.LONG_TERM_ONLY:
-            scored_long_episodes = await self._query_long_term_memory(
-                query=query,
-                limit=search_limit,
-                expand_context=expand_context,
-                score_threshold=score_threshold,
-                property_filter=property_filter,
-            )
-        elif mode is EpisodicMemory.QueryMode.SHORT_TERM_ONLY:
-            short_episode, short_summary = await self._query_short_term_memory(
-                query=query,
-                limit=search_limit,
-                property_filter=property_filter,
-            )
-        else:
-            raise ValueError(
-                "Unsupported query mode."
-                f" Expected one of {[item.value for item in EpisodicMemory.QueryMode]},"
-                f" got {mode!r}."
-            )
-
-        # Deduplicate episodes from both memory stores, prioritizing
-        # short-term memory
-        episode_uid_set = {episode.uid for episode in short_episode}
-
-        unique_scored_long_episodes = []
-        for score, episode in scored_long_episodes:
-            if episode.uid not in episode_uid_set:
-                episode_uid_set.add(episode.uid)
-                unique_scored_long_episodes.append((score, episode))
+        scored_long_episodes = await self._query_long_term_memory(
+            query=query,
+            limit=search_limit,
+            expand_context=expand_context,
+            score_threshold=score_threshold,
+            property_filter=property_filter,
+        )
 
         end_time = time.monotonic_ns()
         delta = (end_time - start_time) / 1000000
@@ -447,90 +270,10 @@ class EpisodicMemory:
         self._query_counter.increment()
 
         return EpisodicMemory.QueryResponse(
-            short_term_memory=EpisodicMemory.QueryResponse.ShortTermMemoryResponse(
-                episodes=[
-                    EpisodeResponse(**episode.model_dump()) for episode in short_episode
-                ],
-                episode_summary=[short_summary],
-            ),
             long_term_memory=EpisodicMemory.QueryResponse.LongTermMemoryResponse(
                 episodes=[
                     EpisodeResponse(score=score, **episode.model_dump())
-                    for score, episode in unique_scored_long_episodes
+                    for score, episode in scored_long_episodes
                 ],
             ),
         )
-
-    async def formalize_query_with_context(
-        self,
-        query: str,
-        limit: int | None = None,
-        expand_context: int = 0,
-        score_threshold: float = -float("inf"),
-        property_filter: FilterExpr | None = None,
-    ) -> str:
-        """
-        Construct a finalized query string that includes context from memory.
-
-        The context (summary and recent episodes) is prepended to the original
-        query, formatted with XML-like tags for the language model to parse.
-
-        Args:
-            query: The original query string.
-            limit: The maximum number of episodes to include in the context.
-            expand_context: The number of additional episodes to include
-                            around each matched episode from long term memory.
-            score_threshold: Minimum score to include in the context.
-            property_filter: Properties to filter the search.
-
-        Returns:
-            A new query string enriched with context.
-
-        """
-        query_result = await self.query_memory(
-            query,
-            limit=limit,
-            expand_context=expand_context,
-            score_threshold=score_threshold,
-            property_filter=property_filter,
-        )
-        if query_result is None:
-            logger.warning("Query result is None in formalize_query_with_context")
-            return query
-
-        episodes = sorted(
-            query_result.short_term_memory.episodes
-            + query_result.long_term_memory.episodes,
-            key=lambda x: (cast(datetime.datetime, x.created_at), x.uid),
-        )
-
-        finalized_query = ""
-
-        # Add summary if it exists
-        if (
-            query_result.short_term_memory.episode_summary
-            and len(query_result.short_term_memory.episode_summary) > 0
-        ):
-            total_summary = ""
-            for summ in query_result.short_term_memory.episode_summary:
-                if not summ:
-                    continue
-                total_summary = total_summary + summ + "\n"
-            total_summary = total_summary.strip()
-            if total_summary:
-                finalized_query += "<Summary>\n"
-                finalized_query += total_summary
-                finalized_query += "\n</Summary>\n"
-
-        # Add episodes if they exist
-        if episodes and len(episodes) > 0:
-            finalized_query += "<Episodes>\n"
-            finalized_query += episodes_to_string(
-                episodes,
-            )
-            finalized_query += "</Episodes>\n"
-
-        # Append the original query
-        finalized_query += f"<Query>\n{query}\n</Query>"
-
-        return finalized_query

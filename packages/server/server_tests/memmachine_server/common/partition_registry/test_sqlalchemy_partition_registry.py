@@ -6,7 +6,7 @@ import logging
 import random
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -45,7 +45,6 @@ from memmachine_server.common.partition_registry.sqlalchemy_partition_registry i
     PurgeQueueRow,
     SQLAlchemyPartitionRegistry,
     SQLAlchemyPartitionRegistryParams,
-    _prefix_range_end,
 )
 from memmachine_server.common.sql import enable_sqlite_explicit_begin
 
@@ -2391,22 +2390,37 @@ BOUNDARY_CHARACTERS = [
 ]
 
 
-def test_a_prefixs_range_end_bounds_exactly_the_strings_with_the_prefix():
-    strings = [
+@pytest.mark.asyncio
+async def test_a_listing_returns_exactly_the_names_with_its_prefix_at_every_encoding_boundary(
+    sqlalchemy_engine, partition_namespace
+):
+    registry = await _registry(sqlalchemy_engine, partition_namespace)
+    names = [
         "".join(characters)
-        for length in range(4)
+        for length in range(1, 4)
         for characters in itertools.product(BOUNDARY_CHARACTERS, repeat=length)
     ]
-    encoded = {string: string.encode() for string in strings}
+    async with sqlalchemy_engine.begin() as connection:
+        await connection.execute(
+            insert(PartitionRow),
+            [
+                {
+                    "partition_namespace": partition_namespace,
+                    "partition_name": name,
+                    "partition_uuid": uuid4(),
+                    "live": True,
+                    "registered_at": datetime.now(UTC),
+                }
+                for name in names
+            ],
+        )
 
-    for prefix in (string for string in strings if len(string) <= 2):
-        range_end = _prefix_range_end(prefix)
-        encoded_range_end = None if range_end is None else range_end.encode()
-        for string in strings:
-            in_range = encoded[prefix] <= encoded[string] and (
-                encoded_range_end is None or encoded[string] < encoded_range_end
-            )
-            assert in_range == string.startswith(prefix), (prefix, string)
+    for prefix in (name for name in names if len(name) <= 2):
+        listed = await registry.list_partitions(prefix=prefix, limit=len(names))
+
+        assert [partition.partition_name for partition in listed] == sorted(
+            (name for name in names if name.startswith(prefix)), key=str.encode
+        ), prefix
 
 
 @pytest.mark.asyncio

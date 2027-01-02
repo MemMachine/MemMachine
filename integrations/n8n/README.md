@@ -122,8 +122,8 @@ The Main Node provides two actions: Store a message and Enrich with context.
 
   ```json
   {
-    "episodic_memory": "All episodic memories, including short-term and long-term",
-    "shortTermMemory": "Short-term episodic memory results",
+    "episodic_memory": "All episodic memories",
+    "shortTermMemory": "Always empty",
     "longTermMemory": "Long-term episodic memory results",
     "semantic_memory": "All semantic memory results",
     "context": "Formatted memory context generated from search results",
@@ -146,7 +146,7 @@ The AI Memory Node connects directly to the AI agent’s memory port in n8n work
 | enableMemoryTemplate  | boolean | false              | Whether to format the memory context using a template.                                           |
 | memoryContextTemplate | string  | `default template` | Template for formatting the memory context.                                                      |
 | historyCount          | number  | 5                  | Number of recent episodic memories to include when formatting the memory context.                |
-| shortTermCount        | number  | 10                 | Number of additional short-term episodic memories to include when formatting the memory context. |
+| shortTermCount        | number  | 10                 | Number of episodic memories after the first `historyCount` to put in the template's short-term section. |
 
 > `default template` refers to the system’s built-in memory context template. Users may override it with a custom template.
 
@@ -156,7 +156,7 @@ The AI Memory Node connects directly to the AI agent’s memory port in n8n work
 
   ```json
   {
-    "chat_history": "Array of episodic memories (short-term and long-term), limited by contextWindowLength"
+    "chat_history": "Array of episodic memories, limited by contextWindowLength"
   }
   ```
 

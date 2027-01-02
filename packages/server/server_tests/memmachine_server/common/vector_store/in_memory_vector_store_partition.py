@@ -30,6 +30,7 @@ from memmachine_server.common.vector_store.data_types import (
 from memmachine_server.common.vector_store.utils import (
     validate_declared_properties,
     validate_supported_filter,
+    validate_unique_record_uuids,
 )
 
 # ---------------------------------------------------------------------------
@@ -135,6 +136,7 @@ class InMemoryVectorStorePartition(VectorStorePartition):
 
     async def upsert(self, *, records: Iterable[Record]) -> None:
         records = list(records)
+        validate_unique_record_uuids(records)
         for record in records:
             validate_declared_properties(
                 record.properties, self._store_schema.indexed_properties

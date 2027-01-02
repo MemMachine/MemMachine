@@ -54,7 +54,8 @@ class VectorStorePartition(ABC):
 
         Args:
             records (Iterable[Record]):
-                Iterable of records to upsert.
+                Iterable of records to upsert. Each record must have a distinct
+                UUID.
 
         Raises:
             PropertyTypeMismatchError:
@@ -64,7 +65,9 @@ class VectorStorePartition(ABC):
                 If a record carries a key the store has not declared;
                 raised before anything is sent.
             ValueError:
-                If a record's vector does not have the store's dimensions.
+                If a record's vector does not have the store's dimensions, or
+                if two records have the same UUID; raised before anything is
+                sent.
         """
         raise NotImplementedError
 

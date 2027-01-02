@@ -1,4 +1,4 @@
-"""Manages database for session config and short term data."""
+"""Manages database for session config."""
 
 import json
 import os
@@ -9,13 +9,11 @@ from pydantic import JsonValue
 from sqlalchemy import (
     JSON,
     Connection,
-    ForeignKeyConstraint,
     Integer,
     PrimaryKeyConstraint,
     String,
     and_,
     func,
-    insert,
     inspect,
     select,
     text,
@@ -29,7 +27,6 @@ from sqlalchemy.orm import (
     DeclarativeBase,
     Mapped,
     mapped_column,
-    relationship,
 )
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -81,24 +78,6 @@ class SessionDataManagerSQL(SessionDataManager):
             String, default="active", server_default=text("'active'")
         )
         __table_args__ = (PrimaryKeyConstraint("session_key"),)
-        short_term_memory_data = relationship(
-            "ShortTermMemoryData",
-            cascade="all, delete-orphan",
-        )
-
-    class ShortTermMemoryData(Base):  # pylint: disable=too-few-public-methods
-        """ORM model for short term memory data (session_key is the primary key)."""
-
-        __tablename__ = "short_term_memory_data"
-        session_key: Mapped[StringKeyColumn]
-        summary: Mapped[StringColumn]
-        last_seq: Mapped[IntColumn]
-        episode_num: Mapped[IntColumn]
-        timestamp: Mapped[IntColumn]
-        __table_args__ = (
-            PrimaryKeyConstraint("session_key"),
-            ForeignKeyConstraint(["session_key"], ["sessions.session_key"]),
-        )
 
     def __init__(
         self,
@@ -390,84 +369,11 @@ class SessionDataManagerSQL(SessionDataManager):
             sessions = await dbsession.execute(stmt)
             return list(sessions.scalars().all())
 
-    @timed("save_short_term_memory")
-    async def save_short_term_memory(
-        self,
-        session_key: str,
-        summary: str,
-        last_seq: int,
-        episode_num: int,
-    ) -> None:
-        """Save or update short-term memory data for a session."""
-        async with write_session(self._async_session) as dbsession:
-            # Query for an existing session with the same ID
-            sessions = await dbsession.execute(
-                select(self.SessionConfig).where(
-                    self.SessionConfig.session_key == session_key,
-                ),
-            )
-            session = sessions.first()
-            if session is None:
-                raise SessionNotFoundError(session_key)
-            short_term_datas = await dbsession.execute(
-                select(self.ShortTermMemoryData).where(
-                    self.ShortTermMemoryData.session_key == session_key,
-                ),
-            )
-            short_term_data = short_term_datas.scalars().first()
-            if short_term_data is not None:
-                update_stmt = (
-                    update(self.ShortTermMemoryData)
-                    .where(self.ShortTermMemoryData.session_key == session_key)
-                    .values(
-                        summary=summary,
-                        last_seq=last_seq,
-                        episode_num=episode_num,
-                        timestamp=int(os.times()[4]),
-                    )
-                )
-                await dbsession.execute(update_stmt)
-            else:
-                insert_stmt = insert(self.ShortTermMemoryData).values(
-                    session_key=session_key,
-                    summary=summary,
-                    last_seq=last_seq,
-                    episode_num=episode_num,
-                    timestamp=int(os.times()[4]),
-                )
-                await dbsession.execute(insert_stmt)
-
-    @timed("get_short_term_memory")
-    async def get_short_term_memory(self, session_key: str) -> tuple[str, int, int]:
-        """Retrieve the short-term memory data for a session."""
-        async with self._async_session() as dbsession:
-            short_term_data = (
-                (
-                    await dbsession.execute(
-                        select(self.ShortTermMemoryData).where(
-                            self.ShortTermMemoryData.session_key == session_key,
-                        ),
-                    )
-                )
-                .scalars()
-                .first()
-            )
-            if short_term_data is None:
-                raise ValueError(
-                    f"""session {session_key} does not have short term memory""",
-                )
-            return (
-                short_term_data.summary,
-                short_term_data.episode_num,
-                short_term_data.last_seq,
-            )
-
     async def update_session_episodic_config(
         self,
         session_key: str,
         enabled: bool | None = None,
         long_term_memory_enabled: bool | None = None,
-        short_term_memory_enabled: bool | None = None,
     ) -> None:
         """Update episodic memory configuration flags for a session."""
         async with write_session(self._async_session) as dbsession:
@@ -490,8 +396,6 @@ class SessionDataManagerSQL(SessionDataManager):
                 param_data["enabled"] = enabled
             if long_term_memory_enabled is not None:
                 param_data["long_term_memory_enabled"] = long_term_memory_enabled
-            if short_term_memory_enabled is not None:
-                param_data["short_term_memory_enabled"] = short_term_memory_enabled
 
             # Update the session
             update_stmt = (

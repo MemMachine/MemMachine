@@ -37,8 +37,6 @@ from memmachine_server.common.vector_store.data_types import (
     VectorStoreSchema,
 )
 from memmachine_server.common.vector_store.qdrant_vector_store import (
-    _PAYLOAD_PARTITION_UUID,
-    _PAYLOAD_RECORD_UUID,
     QdrantVectorStore,
     QdrantVectorStoreParams,
     QdrantVectorStorePartition,
@@ -48,6 +46,9 @@ from server_tests.memmachine_server.common.vector_store.declared_schema_contract
 )
 from server_tests.memmachine_server.common.vector_store.partition_lifecycle_contract import (
     PartitionLifecycleContract,
+)
+from server_tests.memmachine_server.common.vector_store.upsert_contract import (
+    UpsertContract,
 )
 
 VECTOR_STORE_NAME = "test_vector_store"
@@ -59,6 +60,11 @@ INDEXED_PROPERTIES: dict[str, PropertyType] = {
     "active": bool,
     "created_at": datetime,
 }
+
+# The payload keys stored on every Qdrant point, written out so that a change
+# to the stored keys fails these tests.
+_PAYLOAD_PARTITION_UUID = "sys-partition_uuid"
+_PAYLOAD_RECORD_UUID = "sys-record_uuid"
 
 
 async def _stored_uuids(partition) -> set[UUID]:
@@ -491,6 +497,15 @@ async def test_a_purge_raises_a_delete_error(error: Exception):
 
     with pytest.raises(type(error)):
         await store.purge_partition(uuid4())
+
+
+class TestUpsertContract(UpsertContract):
+    """The contract of `upsert`, against this store."""
+
+    @staticmethod
+    async def settle(partition) -> None:
+        # A Qdrant write returns once applied, so reads reflect it already.
+        pass
 
 
 # ── Filters ──

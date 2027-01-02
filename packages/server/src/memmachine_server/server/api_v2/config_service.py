@@ -16,11 +16,9 @@ from memmachine_common.api.config_spec import (
     ResourcesStatus,
     ResourceStatus,
     SemanticMemoryConfigResponse,
-    ShortTermMemoryConfigResponse,
     UpdateEpisodicMemorySpec,
     UpdateLongTermMemorySpec,
     UpdateSemanticMemorySpec,
-    UpdateShortTermMemorySpec,
 )
 from pydantic import SecretStr
 
@@ -255,34 +253,6 @@ def _apply_ltm_updates(
     return changes
 
 
-def _apply_stm_updates(
-    em: EpisodicMemoryConfPartial,
-    spec_stm: UpdateShortTermMemorySpec,
-) -> list[str]:
-    """Apply short-term memory updates and return change descriptions."""
-    from memmachine_server.common.configuration.episodic_config import (
-        ShortTermMemoryConfPartial,
-    )
-
-    stm = em.short_term_memory
-    if stm is None:
-        stm = ShortTermMemoryConfPartial()
-        em.short_term_memory = stm
-
-    changes: list[str] = []
-    if spec_stm.llm_model is not None:
-        stm.llm_model = spec_stm.llm_model
-        changes.append(
-            f"episodic_memory.short_term_memory.llm_model={spec_stm.llm_model}"
-        )
-    if spec_stm.message_capacity is not None:
-        stm.message_capacity = spec_stm.message_capacity
-        changes.append(
-            f"episodic_memory.short_term_memory.message_capacity={spec_stm.message_capacity}"
-        )
-    return changes
-
-
 def _apply_episodic_memory_updates(
     em: EpisodicMemoryConfPartial,
     spec: UpdateEpisodicMemorySpec,
@@ -292,18 +262,11 @@ def _apply_episodic_memory_updates(
 
     if spec.long_term_memory is not None:
         changes.extend(_apply_ltm_updates(em, spec.long_term_memory))
-    if spec.short_term_memory is not None:
-        changes.extend(_apply_stm_updates(em, spec.short_term_memory))
 
     if spec.long_term_memory_enabled is not None:
         em.long_term_memory_enabled = spec.long_term_memory_enabled
         changes.append(
             f"episodic_memory.long_term_memory_enabled={spec.long_term_memory_enabled}"
-        )
-    if spec.short_term_memory_enabled is not None:
-        em.short_term_memory_enabled = spec.short_term_memory_enabled
-        changes.append(
-            f"episodic_memory.short_term_memory_enabled={spec.short_term_memory_enabled}"
         )
     if spec.enabled is not None:
         em.enabled = spec.enabled
@@ -650,19 +613,8 @@ class ConfigService:
             em.long_term_memory_enabled,
         )
 
-        stm_config = ShortTermMemoryConfigResponse(
-            llm_model=em.short_term_memory.llm_model if em.short_term_memory else None,
-            message_capacity=em.short_term_memory.message_capacity
-            if em.short_term_memory
-            else None,
-            enabled=em.short_term_memory_enabled
-            if em.short_term_memory_enabled is not None
-            else True,
-        )
-
         return EpisodicMemoryConfigResponse(
             long_term_memory=ltm_config,
-            short_term_memory=stm_config,
             enabled=em.enabled if em.enabled is not None else True,
         )
 
@@ -691,21 +643,6 @@ class ConfigService:
             em.long_term_memory_enabled,
         )
 
-    def get_short_term_memory_config(self) -> ShortTermMemoryConfigResponse:
-        """Get the current short-term memory configuration."""
-        config = self._resource_manager.config
-        em = config.episodic_memory
-
-        return ShortTermMemoryConfigResponse(
-            llm_model=em.short_term_memory.llm_model if em.short_term_memory else None,
-            message_capacity=em.short_term_memory.message_capacity
-            if em.short_term_memory
-            else None,
-            enabled=em.short_term_memory_enabled
-            if em.short_term_memory_enabled is not None
-            else True,
-        )
-
     def update_long_term_memory_config(
         self,
         spec: UpdateLongTermMemorySpec,
@@ -726,32 +663,6 @@ class ConfigService:
         if enabled is not None:
             em.long_term_memory_enabled = enabled
             changes.append(f"long_term_memory_enabled={enabled}")
-
-        if changes:
-            self._persist_config()
-            return "Updated: " + ", ".join(changes)
-        return "No changes applied."
-
-    def update_short_term_memory_config(
-        self,
-        spec: UpdateShortTermMemorySpec,
-        enabled: bool | None = None,
-    ) -> str:
-        """
-        Update short-term memory configuration.
-
-        Only supplied (non-None) fields are updated; the rest stay unchanged.
-        Returns a human-readable summary of what was changed.
-        """
-        config = self._resource_manager.config
-        em = config.episodic_memory
-        changes: list[str] = []
-
-        changes.extend(_apply_stm_updates(em, spec))
-
-        if enabled is not None:
-            em.short_term_memory_enabled = enabled
-            changes.append(f"short_term_memory_enabled={enabled}")
 
         if changes:
             self._persist_config()
