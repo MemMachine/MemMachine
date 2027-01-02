@@ -14,6 +14,9 @@ from memmachine_server.common.embedder import Embedder
 from memmachine_server.common.episode_store import Episode, EpisodeStorage
 from memmachine_server.common.filter.filter_parser import And, Comparison
 from memmachine_server.common.language_model import LanguageModel
+from memmachine_server.common.language_model.context_length import (
+    is_context_length_exceeded_error,
+)
 from memmachine_server.semantic_memory.semantic_llm import (
     LLMReducedFeature,
     SemanticConsolidateMemoryRes,
@@ -43,27 +46,6 @@ class _ConsolidationContextLengthError(Exception):
     from genuine consolidation failure, so that `debug_fail_loudly` does not
     raise for scenarios the feature-update path already handles silently.
     """
-
-
-def _is_context_length_exceeded_error(error: Exception) -> bool:
-    seen: set[int] = set()
-    current: BaseException | None = error
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        code = getattr(current, "code", None)
-        if isinstance(code, str) and code.lower() == "context_length_exceeded":
-            return True
-
-        message = str(current).lower()
-        if (
-            "context_length_exceeded" in message
-            or "exceeds the context window" in message
-        ):
-            return True
-
-        current = current.__cause__ or current.__context__
-
-    return False
 
 
 class IngestionService:
@@ -255,7 +237,7 @@ class IngestionService:
                         update_prompt=semantic_category.prompt.update_prompt,
                     )
                 except Exception as err:
-                    if _is_context_length_exceeded_error(err):
+                    if is_context_length_exceeded_error(err):
                         logger.warning(
                             "Skipping message %s for semantic type %s due to non-retryable context length error",
                             message.uid,
@@ -457,7 +439,7 @@ class IngestionService:
                     consolidate_prompt=consolidation_prompt,
                 )
             except Exception as err:
-                if _is_context_length_exceeded_error(err):
+                if is_context_length_exceeded_error(err):
                     logger.warning(
                         "Skipping consolidation for set %s due to non-retryable context length error",
                         set_id,

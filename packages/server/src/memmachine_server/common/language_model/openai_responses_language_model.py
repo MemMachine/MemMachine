@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field, InstanceOf
 from memmachine_server.common.data_types import ExternalServiceAPIError
 from memmachine_server.common.metrics_factory import MetricsFactory, OperationTracker
 
+from .context_length import openai_api_error
 from .language_model import LanguageModel
 
 T = TypeVar("T")
@@ -166,10 +167,10 @@ class OpenAIResponsesLanguageModel(LanguageModel):
                 error_message = (
                     f"[call uuid: {generate_response_call_uuid}] "
                     "Giving up generating response "
-                    f"due to non-retryable {type(e).__name__}"
+                    f"due to non-retryable {type(e).__name__}: {e}"
                 )
                 logger.exception(error_message)
-                raise ExternalServiceAPIError(error_message) from e
+                raise openai_api_error(error_message, e) from e
 
             self._collect_usage_metrics(response)
 
@@ -299,10 +300,10 @@ class OpenAIResponsesLanguageModel(LanguageModel):
                         f"[call uuid: {generate_response_call_uuid}] "
                         "Giving up generating response "
                         f"after failed attempt {attempt} "
-                        f"due to non-retryable {type(e).__name__}"
+                        f"due to non-retryable {type(e).__name__}: {e}"
                     )
                     logger.exception(error_message)
-                    raise ExternalServiceAPIError(error_message) from e
+                    raise openai_api_error(error_message, e) from e
 
             if response is None:
                 raise RuntimeError("OpenAI response was not generated")
